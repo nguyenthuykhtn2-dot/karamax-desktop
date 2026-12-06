@@ -106,7 +106,7 @@ function buildPhraseSpotterCandidates(pool) {
         if (ranges.length >= 2) {
           for (const [a, b] of ranges) {
             const sub = formatSubClause(words.slice(a, b).join(" "));
-            if (b - a >= 3 && sub) pushCand(sub, baseIdx);
+            if (b - a >= 4 && sub) pushCand(sub, baseIdx);
           }
         }
       }
@@ -115,7 +115,7 @@ function buildPhraseSpotterCandidates(pool) {
         if (clauses.length >= 2) {
           for (const cl of clauses) {
             const cw = cl.split(/\s+/).filter(Boolean);
-            if (cw.length >= 3 && cw.length < words.length) {
+            if (cw.length >= 4 && cw.length < words.length) {
               pushCand(cl, baseIdx);
             }
           }
@@ -130,27 +130,51 @@ function mergeRecoveredLinesIntoTimeline(existingLines, recoveredLines) {
     return { lines: existingLines, addedCount: 0 };
   }
   const base = existingLines.map((l) => ({ ...l }));
+  const officialNormsInBase = /* @__PURE__ */ new Set(
+    base.filter((ex) => !ex._isWhisperFallback && ex.text).map((ex) => normalizeVi(ex.text)).filter(Boolean)
+  );
   const accepted = [];
   for (const rec of recoveredLines) {
     if (!rec || !rec.text || !rec.text.trim()) continue;
     const rSt = Number(rec.startTime);
     const rEt = Number(rec.endTime);
     if (!Number.isFinite(rSt) || !Number.isFinite(rEt) || rEt <= rSt + 0.12) continue;
+    const recNorm = normalizeVi(rec.text);
+    const recWc = recNorm ? recNorm.split(" ").filter(Boolean).length : 0;
+    const recDur = rEt - rSt;
+    // Reject weak short fragment false positives (e.g. 3-word tail fragments hallucinated onto guitar/bass solos)
+    if (recWc <= 4) {
+      const llr = typeof rec.acousticLlr === "number" ? rec.acousticLlr : null;
+      const psim = typeof rec.phoneticSim === "number" ? rec.phoneticSim : null;
+      const conf = typeof rec.lineConfidence === "number" ? rec.lineConfidence : null;
+      if ((llr !== null && llr < -0.58) || (psim !== null && psim < 0.42) || (conf !== null && conf < 0.68)) {
+        continue;
+      }
+      // If this short fragment already exists as an aligned official line AND sits isolated inside a long gap (>= 4s from neighbors), skip it
+      if (recNorm && officialNormsInBase.has(recNorm)) {
+        let nearestGap = Infinity;
+        for (const ex of base) {
+          if (ex._isWhisperFallback) continue;
+          const gap = Math.max(rSt - ex.endTime, ex.startTime - rEt);
+          if (gap < nearestGap) nearestGap = gap;
+        }
+        if (nearestGap >= 4.0) continue;
+      }
+    }
     const conflictsOfficial = base.some((ex) => {
       if (ex._isWhisperFallback) return false;
       const ov = Math.min(rEt, ex.endTime) - Math.max(rSt, ex.startTime);
       if (ov > 0) {
-        const minDur = Math.max(0.25, Math.min(rEt - rSt, ex.endTime - ex.startTime));
+        const minDur = Math.max(0.25, Math.min(recDur, ex.endTime - ex.startTime));
         if (ov / minDur >= 0.35) return true;
       }
       // Prevent accidental back-to-back duplicate insertion of the exact same official line during hole recovery
-      const recNorm = normalizeVi(rec.text);
       const exNorm = normalizeVi(ex.text);
-      if (recNorm && recNorm === exNorm && recNorm.split(" ").length >= 4) {
+      if (recNorm && recNorm === exNorm && recWc >= 2) {
         const edgeGap = Math.max(rSt - ex.endTime, ex.startTime - rEt);
-        const recDur = rEt - rSt;
         const exDur = ex.endTime - ex.startTime;
-        if (edgeGap <= 0.85 && (recDur < 2.2 || exDur < 2.2)) {
+        const maxDupGap = recWc <= 4 ? 3.0 : 0.85;
+        if (edgeGap <= maxDupGap && (recDur < 2.2 || exDur < 2.2 || recWc <= 4)) {
           return true;
         }
       }
@@ -160,11 +184,11 @@ function mergeRecoveredLinesIntoTimeline(existingLines, recoveredLines) {
     const conflictsAccepted = accepted.some((ac) => {
       const ov = Math.min(rEt, ac.endTime) - Math.max(rSt, ac.startTime);
       if (ov > 0.2) return true;
-      const recNorm = normalizeVi(rec.text);
       const acNorm = normalizeVi(ac.text);
-      if (recNorm && recNorm === acNorm && recNorm.split(" ").length >= 4) {
+      if (recNorm && recNorm === acNorm && recWc >= 2) {
         const edgeGap = Math.max(rSt - ac.endTime, ac.startTime - rEt);
-        if (edgeGap <= 0.85 && (rEt - rSt < 2.2 || ac.endTime - ac.startTime < 2.2)) {
+        const maxDupGap = recWc <= 4 ? 3.5 : 0.85;
+        if (edgeGap <= maxDupGap && (recDur < 2.2 || ac.endTime - ac.startTime < 2.2 || recWc <= 4)) {
           return true;
         }
       }

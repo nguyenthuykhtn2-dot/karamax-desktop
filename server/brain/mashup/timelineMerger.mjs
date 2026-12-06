@@ -607,12 +607,41 @@ function buildHoleRecoverySpecs(holes, alignedLines, candidatePool, defaultRole 
     const addCand = (lines, source, trackName) => {
       const clean = lines.map((l) => l.trim()).filter(Boolean);
       if (clean.length === 0) return;
+      // Never inject tiny < 4-word single-line fragments (e.g. "Làm hai phần") into instrumental gaps
+      if (clean.length === 1 && tokenizeLyricWords(clean[0]).length < 4) return;
       const key = clean.map((l) => normalizeVi(l)).join(" || ");
       if (!key || seenCandKeys.has(key)) return;
       seenCandKeys.add(key);
       for (const cl of clean) usedLineNorms.add(normalizeVi(cl));
       candidates.push({ lines: clean, source, trackName });
     };
+    // If prevLine and nextLine are already consecutive official lines in the same song (zero missing lines between them,
+    // including when splitLongLyricLines split the previous/next line into prefix/suffix chunks),
+    // skip hole recovery completely so guitar/bass solos or crowd shouts never get hallucinated lyrics!
+    const lineMatchesEdge = (alignedText, officialText, side) => {
+      if (lineTextMatchRatio(alignedText, officialText) >= 0.72) return true;
+      const aNorm = normalizeVi(alignedText);
+      const oNorm = normalizeVi(officialText);
+      if (!aNorm || !oNorm || aNorm.split(" ").length < 3) return false;
+      return side === "end" ? oNorm.endsWith(aNorm) : oNorm.startsWith(aNorm);
+    };
+    const isConsecutiveOfficialBoundary = Boolean(
+      prevLine && nextLine && catalog.some((song) => {
+        const ols = song.officialLines;
+        for (let idx = 0; idx + 1 < ols.length; idx++) {
+          if (
+            lineMatchesEdge(prevLine.text, ols[idx].text, "end") &&
+            lineMatchesEdge(nextLine.text, ols[idx + 1].text, "start")
+          ) {
+            return true;
+          }
+        }
+        return false;
+      })
+    );
+    if (isConsecutiveOfficialBoundary) {
+      continue;
+    }
     const neighborSongKeys = /* @__PURE__ */ new Set();
     if (nextLine) {
       for (const song of catalog) {
