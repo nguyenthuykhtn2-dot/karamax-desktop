@@ -47,8 +47,12 @@
       'select:has(option[value="large-v3-turbo"]) option[value="small"],',
       'select:has(option[value="large-v3-turbo"]) option[value="qwen3-asr-1.7b-lyrics-vi"],',
       'select:has(option[value="large-v3-turbo"]) option[value="phowhisper-medium"],',
-      'select:has(option[value="large-v3-turbo"]) option[value="phowhisper-large"] {',
+      'select:has(option[value="large-v3-turbo"]) option[value="phowhisper-large"],',
+      'button[title*="(.kax"] {',
       "  display: none !important;",
+      "}",
+      ".ks-menu {",
+      "  min-width: 295px !important;",
       "}"
     ].join("\n");
     (document.head || document.documentElement).appendChild(style);
@@ -56,11 +60,11 @@
 
   function rewriteUiText(raw) {
     if (typeof raw !== "string") return raw;
-    if (!/karastudio|mms_fa|meta\s+mms|lyric-align|wav2vec2|roformer\s+gpu\s*\/\s*mdx|whisper\s+large-v3/i.test(raw)) {
+    if (!/karastudio|mms_fa|meta\s+mms|lyric-align|wav2vec2|roformer\s+gpu\s*\/\s*mdx|whisper\s+large-v3|\.KAX|After Effects/i.test(raw)) {
       return raw;
     }
     // Never rewrite filesystem paths or internal identifiers (e.g. KaraStudioAI_Data, KaraStudio_Output)
-    if (/[\\/]/.test(raw) && !/RoFormer\s+GPU\s*\/\s*MDX/i.test(raw)) {
+    if (/[\\/]/.test(raw) && !/RoFormer\s+GPU\s*\/\s*MDX|\.KMX\s*\/\s*\.KAX|Premiere\s*\/\s*After Effects/i.test(raw)) {
       return raw;
     }
     if (/KaraStudio(?:AI_Data|_Output|_Audio|_CapCut)/i.test(raw)) {
@@ -79,6 +83,10 @@
     next = next.replace(/\bMeta\s+MMS_FA\b/gi, "Karamax Sync Pro");
     next = next.replace(/\bMMS_FA\b/gi, "Karamax Sync Pro");
     next = next.replace(/\bWav2Vec2-VN\b/gi, "Karamax Sync Pro");
+    // Streamline File menu labels & remove .KAX export branding
+    next = next.replace(/\(\.KMX\s*\/\s*\.KAX\s*\/\s*\.KAS\s*\/\s*\.ASS\s*\/\s*\.LRC\s*\/\s*\.SRT\)/gi, "(.KMX / .ASS / .LRC / .SRT)");
+    next = next.replace(/Lưu Karamax \(\.kmx — Premiere \/ After Effects\)\.\.\./gi, "Lưu Karamax (.kmx — Premiere / AE)...");
+    next = next.replace(/Cài Plugin Adobe \(Premiere \/ After Effects\)\.\.\./gi, "Cài Plugin Adobe (Premiere / AE)...");
     return next;
   }
 

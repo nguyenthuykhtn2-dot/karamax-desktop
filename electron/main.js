@@ -619,12 +619,12 @@ electron.ipcMain.handle("dialog:saveSubtitle", async (_e, defaultName) => {
   const targetName = defaultName || "Karaoke_Subtitles.kmx";
   const low = targetName.toLowerCase();
   const kmxFilter = { name: "Karamax Studio Native (.kmx — Premiere Pro / After Effects)", extensions: ["kmx"] };
-  const kaxFilter = { name: "Karamax Legacy (.kax)", extensions: ["kax"] };
-  const kasFilter = { name: "Karamax Subtitle JSON (.kas — Full Style)", extensions: ["kas"] };
   const assFilter = { name: "Aegisub Karaoke (.ass)", extensions: ["ass"] };
   const lrcFilter = { name: "Enhanced LRC (.lrc)", extensions: ["lrc"] };
   const srtFilter = { name: "SubRip (.srt)", extensions: ["srt"] };
-  const filters = low.endsWith(".kmx") ? [kmxFilter, kaxFilter, kasFilter, assFilter, lrcFilter, srtFilter] : low.endsWith(".kax") ? [kaxFilter, kmxFilter, kasFilter, assFilter, lrcFilter, srtFilter] : low.endsWith(".kas") ? [kasFilter, kmxFilter, kaxFilter, assFilter, lrcFilter, srtFilter] : [assFilter, kmxFilter, kaxFilter, kasFilter, lrcFilter, srtFilter];
+  const filters = low.endsWith(".kmx")
+    ? [kmxFilter, assFilter, lrcFilter, srtFilter]
+    : [assFilter, kmxFilter, lrcFilter, srtFilter];
   const res = await electron.dialog.showSaveDialog(mainWindow, {
     title: "Lưu / Xuất phụ đề Karaoke",
     defaultPath: targetName,
