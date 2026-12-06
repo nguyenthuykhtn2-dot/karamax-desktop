@@ -4,6 +4,17 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.2.0] - 2026-12-06 (GĐ 5: Đóng Gói Chống Dịch Ngược — `utilityProcess`, V8 Bytecode `.jsc`, `app.asar` & Electron Fuses)
+
+### Thêm mới
+- Chuyển hoàn toàn tiến trình Backend trong `electron/main.js` sang **`electron.utilityProcess.fork()`** thông qua `electron/utilityBootstrap.cjs` và `startBackendServerFromUtility()` trong `server/index.mjs`, loại bỏ 100% `ELECTRON_RUN_AS_NODE=1` và bổ sung IPC tắt sạch không để tiến trình treo.
+- Bổ sung `shared/runtimePaths.mjs` (`resolveUnpackedRoot`, `resolveSafeCwd`) và cập nhật toàn bộ đường dẫn chạy công cụ ngoài (`python_worker/separate.py`, `ffmpeg`, `public/fonts`, `nle_bridge`, `@napi-rs/canvas`) để hoạt động trơn tru khi đóng gói `resources/app.asar` + `app.asar.unpacked`.
+- Bổ sung biên dịch **`licenseGuard.mjs` (+ `entitlementPolicy.mjs`) sang mã byte nhị phân V8 (`out/server/licenseGuard.jsc`)** qua `scripts/compile_v8_bytecode.cjs` & `server/local/bytecodeLoader.mjs` (đồng bộ đúng ABI V8 của Electron `33.4.11`, không còn mã nguồn kiểm tra Ed25519 dạng văn bản trong bản phát hành).
+- Bổ sung `scripts/build_release.mjs` (`npm run build:release`): dựng bản thương mại sạch tại `J:\AITUDONGHOA.VN\Karamax_Release_Staging` (`~272.8 MB`, `app.asar` `6.39 MB`), gỡ bỏ 100% `server/brain/`, `runtime/` (`[NT 30K]`), toàn bộ script AI đám mây, file `.cpp/.rc/.ps1/.obj/.lib/.exp/.bak`, 53 gói `locales/` thừa và các dev deps (`react`, `lucide-react`, `zustand`, `esbuild`, `@electron/*`, `resedit`); đóng gói `app.asar`, nhúng mã băm SHA-256 PE resource `INTEGRITY / ELECTRONASAR` qua `resedit` và khóa toàn bộ **Electron Fuses** (`RunAsNode=false`, `EnableNodeOptionsEnvironmentVariable=false`, `EnableNodeCliInspectArguments=false`, `EnableEmbeddedAsarIntegrityValidation=true`, `OnlyLoadAppFromAsar=true`).
+- Bổ sung bộ kiểm thử bảo mật & chống chỉnh sửa tự động `scripts/verify_release.mjs` (`npm run verify:release`) đạt **7/7 PASS** (quét 0 rò rỉ trên đĩa & trong ASAR, kiểm tra mã byte V8 `KMXB`, kiểm tra Fuses & PE hash, chặn `ELECTRON_RUN_AS_NODE=1`, khởi chạy thật `Karamax.exe` từ `app.asar` qua `utilityProcess` + `licenseGuard.jsc` khóa HTTP `402 PRO_REQUIRED`, sửa thử 1 byte `app.asar` bị tự hủy ngay lập tức, bỏ qua thư mục giả `resources/app/`).
+
+---
+
 ## [1.1.2] - 2026-12-06 (Vá lỗi bộ lọc khoảng lặng đầu câu bỏ sót chữ đầu có thanh nặng / ngân dài)
 
 ### Sửa lỗi

@@ -41,10 +41,19 @@ function readRegistryInstallDir() {
   return null;
 }
 
+function resolveBridgeRoot(projectRoot) {
+  const raw = String(projectRoot || "").trim();
+  if (/\.asar$/i.test(raw)) {
+    return raw.replace(/\.asar$/i, ".asar.unpacked");
+  }
+  return raw;
+}
+
 export function getAdobePluginStatus(projectRoot) {
-  const builtPrmPath = path.join(projectRoot, "nle_bridge", "adobe_prm", "build", PRM_FILENAME);
+  const root = resolveBridgeRoot(projectRoot);
+  const builtPrmPath = path.join(root, "nle_bridge", "adobe_prm", "build", PRM_FILENAME);
   const installedPrmPath = path.join(MEDIACORE_DIR, PRM_FILENAME);
-  const frameServerPath = path.join(projectRoot, "nle_bridge", "frame_server", "server.mjs");
+  const frameServerPath = path.join(root, "nle_bridge", "frame_server", "server.mjs");
 
   const hasBuiltPrm = fs.existsSync(builtPrmPath);
   const isInstalled = fs.existsSync(installedPrmPath);
@@ -72,7 +81,8 @@ export function getAdobePluginStatus(projectRoot) {
 }
 
 export function installAdobePlugin(projectRoot) {
-  const builtPrmPath = path.join(projectRoot, "nle_bridge", "adobe_prm", "build", PRM_FILENAME);
+  const root = resolveBridgeRoot(projectRoot);
+  const builtPrmPath = path.join(root, "nle_bridge", "adobe_prm", "build", PRM_FILENAME);
   if (!fs.existsSync(builtPrmPath)) {
     throw new Error(`Chưa tìm thấy tệp plugin đã biên dịch tại: ${builtPrmPath}`);
   }
@@ -96,7 +106,7 @@ export function installAdobePlugin(projectRoot) {
     : fs.existsSync("C:\\Program Files\\nodejs\\node.exe")
       ? "C:\\Program Files\\nodejs\\node.exe"
       : "node.exe";
-  spawnSync("reg", ["add", "HKCU\\Software\\KaramaxStudio", "/v", "InstallDir", "/t", "REG_SZ", "/d", projectRoot, "/f"], {
+  spawnSync("reg", ["add", "HKCU\\Software\\KaramaxStudio", "/v", "InstallDir", "/t", "REG_SZ", "/d", root, "/f"], {
     windowsHide: true,
     timeout: 3000
   });
@@ -108,7 +118,7 @@ export function installAdobePlugin(projectRoot) {
   return {
     success: true,
     installedPrmPath: destPath,
-    installDir: projectRoot,
+    installDir: root,
     nodeExe,
     adobeApps: detectAdobeApps()
   };

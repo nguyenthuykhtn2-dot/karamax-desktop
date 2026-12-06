@@ -886,7 +886,7 @@ export function createStreamExportRouter(ctx = {}) {
       ffmpegArgs.push(outputPath);
 
       const proc = spawn(ffmpegBin, ffmpegArgs, {
-        cwd: ctx?.projectRoot || process.cwd(),
+        cwd: ctx?.safeCwd || ctx?.unpackedRoot || ctx?.projectRoot || process.cwd(),
         windowsHide: true,
         stdio: ["pipe", "ignore", "pipe"]
       });

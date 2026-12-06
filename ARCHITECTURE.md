@@ -213,18 +213,36 @@ Mọi thay đổi ở cả bản Dev máy nhà lẫn GPU Cloud Server **BẮT BU
 
 ---
 
-## 6. Lệnh Build & Kiểm Thử Chuẩn
+## 6. Đóng Gói Chống Dịch Ngược & Phát Hành Thương Mại (GĐ 5)
+
+1. **`electron.utilityProcess.fork()` thay cho `ELECTRON_RUN_AS_NODE=1`**:
+   - `electron/main.js` khởi chạy Backend qua `electron.utilityProcess.fork(out/server/utilityBootstrap.cjs)` với `cwd = unpackedRoot` và giao tiếp tắt sạch qua `parentPort`, cho phép khóa cứng Fuse `RunAsNode: false`.
+   - `shared/runtimePaths.mjs` tự chuyển đổi đường dẫn `app.asar` → `app.asar.unpacked` cho mọi tiến trình ngoài (`python_worker/separate.py`, `ffmpeg`, `public/fonts`, `nle_bridge/KaramaxImporter.prm`, `@napi-rs/canvas`).
+2. **Bảo vệ `licenseGuard` bằng V8 Bytecode (`licenseGuard.jsc`)**:
+   - `scripts/build_release.mjs` biên dịch `server/local/licenseGuard.mjs` + `shared/entitlementPolicy.mjs` bằng chính runtime V8 của `Karamax.exe` (Electron `33.4.11`, trước khi khóa Fuse) thành tệp nhị phân `KMXB` `out/server/licenseGuard.jsc` (`~17.8 KB`), nạp lúc chạy qua `server/local/bytecodeLoader.mjs`.
+3. **Đóng gói `app.asar`, PE Integrity & Electron Fuses**:
+   - Bản thương mại (`npm run build:release` → `J:\AITUDONGHOA.VN\Karamax_Release_Staging`) chỉ giữ `vi.pak` + `en-US.pak`, 3 script tách nhạc Local (`separate.py`, `mel_band_roformer.py`, `onnx_patcher.py`), `KaramaxImporter.prm` đã biên dịch và `node_modules` chỉ gồm runtime của `express`/`cors`/`multer`.
+   - Nhúng tài nguyên Windows PE `INTEGRITY / ELECTRONASAR` chứa SHA-256 phần header của `resources\app.asar` qua `resedit` và khóa bộ Fuses: `RunAsNode=false`, `EnableNodeOptionsEnvironmentVariable=false`, `EnableNodeCliInspectArguments=false`, `EnableEmbeddedAsarIntegrityValidation=true`, `OnlyLoadAppFromAsar=true`.
+
+---
+
+## 7. Lệnh Build & Kiểm Thử Chuẩn
 
 ```powershell
 # Build bản Dev máy nhà (đầy đủ server/local + server/brain + electron)
-node scripts/build-server.mjs --target=dev
+npm run build:dev
 
-# Build bản Client Thương Mại (LOẠI BỎ hoàn toàn server/brain, dùng cloudAlignClient)
-node scripts/build-server.mjs --target=client-commercial
+# Kiểm tra sạch nhánh Client Thương Mại (brain=0)
+npm run check:client
+
+# Đóng gói & kiểm thử bảo mật bản Client Thương Mại (ASAR + V8 bytecode + Fuses)
+npm run build:release
+npm run verify:release
 
 # Kiểm tra syntax toàn bộ server + electron
 node --check out/main/index.js
 node --check out/preload/index.cjs
+node --check out/server/utilityBootstrap.cjs
 Get-ChildItem out/server/*.mjs | ForEach-Object { node --check $_.FullName }
 
 # Kiểm tra Python worker & regression [NT 30K]

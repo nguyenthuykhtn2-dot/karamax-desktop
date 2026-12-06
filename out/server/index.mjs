@@ -3941,6 +3941,38 @@ function createLicenseGuard({ accountStore }) {
   };
 }
 
+// shared/runtimePaths.mjs
+import fs4 from "fs";
+import path4 from "path";
+function resolveUnpackedRoot(projectRoot) {
+  const envUnpacked = String(process.env.KARASTUDIO_UNPACKED_ROOT || "").trim();
+  if (envUnpacked && fs4.existsSync(envUnpacked)) {
+    return envUnpacked;
+  }
+  const raw = String(projectRoot || "").trim();
+  if (/\.asar$/i.test(raw)) {
+    const candidate = raw.replace(/\.asar$/i, ".asar.unpacked");
+    if (fs4.existsSync(candidate)) return candidate;
+    return path4.dirname(raw);
+  }
+  return raw;
+}
+function resolveSafeCwd(projectRoot) {
+  const unpacked = resolveUnpackedRoot(projectRoot);
+  if (unpacked && fs4.existsSync(unpacked)) {
+    try {
+      if (fs4.statSync(unpacked).isDirectory()) return unpacked;
+    } catch {
+    }
+  }
+  const raw = String(projectRoot || "").trim();
+  if (raw) {
+    const parent = path4.dirname(raw);
+    if (fs4.existsSync(parent)) return parent;
+  }
+  return process.cwd();
+}
+
 // server/local/projects.mjs
 import fs9 from "fs";
 import path10 from "path";
@@ -5675,9 +5707,11 @@ import os32 from "os";
 import path13 from "path";
 function createServerContext(options) {
   const projectRoot = options.projectRoot;
+  const unpackedRoot = resolveUnpackedRoot(projectRoot);
+  const safeCwd = resolveSafeCwd(projectRoot);
   const sayaSubNotFoundError = options.sayaSubNotFoundError || "Không tìm thấy trình mở tệp (SayaSub2.exe) trên máy.";
-  const udLayout = initUserDataLayout(projectRoot);
-  migrateLegacyUserData(projectRoot, udLayout);
+  const udLayout = initUserDataLayout(unpackedRoot);
+  migrateLegacyUserData(unpackedRoot, udLayout);
   const dataRoot = udLayout.dataRoot;
   const tempDir = udLayout.tempDir;
   const outputDir = udLayout.outputDir;
@@ -5925,8 +5959,8 @@ function createServerContext(options) {
     return merged;
   }
   const prefetchManager = new ParallelPrefetchManager();
-  const hwProfile = detectHardwareProfile(projectRoot, tempDir);
-  const fontLibrary = new FontLibraryManager(projectRoot, udLayout.fontsDir);
+  const hwProfile = detectHardwareProfile(unpackedRoot, tempDir);
+  const fontLibrary = new FontLibraryManager(unpackedRoot, udLayout.fontsDir);
   const projectStore = new ProjectWorkspaceStore(dataRoot);
   const templateStore = new TemplateStore(dataRoot);
   const accountStore = createAccountStore({ dataRoot, loadConfig });
@@ -6059,9 +6093,9 @@ data: ${JSON.stringify(event)}
   const activeDaemonArgs = /* @__PURE__ */ new Set();
   const activeSessionRefs = /* @__PURE__ */ new Map();
   const pythonDaemon = new PythonDaemonManager({
-    projectRoot,
-    resolvePythonBin: () => resolvePythonBinary(projectRoot, loadConfig().pythonBinOverride),
-    buildEnv: () => buildPythonWorkerEnv(projectRoot),
+    projectRoot: unpackedRoot,
+    resolvePythonBin: () => resolvePythonBinary(unpackedRoot, loadConfig().pythonBinOverride),
+    buildEnv: () => buildPythonWorkerEnv(unpackedRoot),
     redactSecret: (text) => redactSecretText(text)
   });
   function extractSessionIdFromPath(targetPath) {
@@ -6233,6 +6267,8 @@ data: ${JSON.stringify(event)}
   }
   return {
     projectRoot,
+    unpackedRoot,
+    safeCwd,
     dataRoot,
     udLayout,
     tempDir,
@@ -7582,7 +7618,7 @@ function createAccountRouter(ctx) {
 
 // server/local/routes/projects.mjs
 import { Router as Router4 } from "express";
-import fs4 from "fs";
+import fs7 from "fs";
 import path20 from "path";
 function createProjectsRouter(ctx) {
   const router = Router4();
@@ -7725,18 +7761,18 @@ function createProjectsRouter(ctx) {
   const introPresetsFile = path20.join(ctx.projectStore.projectsDir, "intro_card_presets.json");
   const readIntroPresetsSafe = () => {
     try {
-      if (!fs4.existsSync(introPresetsFile)) return [];
-      const parsed = JSON.parse(fs4.readFileSync(introPresetsFile, "utf8"));
+      if (!fs7.existsSync(introPresetsFile)) return [];
+      const parsed = JSON.parse(fs7.readFileSync(introPresetsFile, "utf8"));
       return Array.isArray(parsed) ? parsed : Array.isArray(parsed?.presets) ? parsed.presets : [];
     } catch {
       return [];
     }
   };
   const writeIntroPresetsSafe = (list) => {
-    fs4.mkdirSync(path20.dirname(introPresetsFile), { recursive: true });
+    fs7.mkdirSync(path20.dirname(introPresetsFile), { recursive: true });
     const tmpFile = `${introPresetsFile}.tmp.${process.pid}.${Date.now()}`;
-    fs4.writeFileSync(tmpFile, JSON.stringify({ version: 1, updatedAt: Date.now(), presets: list }, null, 2), "utf8");
-    fs4.renameSync(tmpFile, introPresetsFile);
+    fs7.writeFileSync(tmpFile, JSON.stringify({ version: 1, updatedAt: Date.now(), presets: list }, null, 2), "utf8");
+    fs7.renameSync(tmpFile, introPresetsFile);
   };
   router.get("/api/intro-presets", (_req, res) => {
     try {
@@ -9032,7 +9068,7 @@ function scheduleKaraokeSlots(lines, options) {
 }
 
 // server/local/assGenerator.mjs
-import fs7 from "fs";
+import fs72 from "fs";
 import { createRequire as createRequireAss } from "module";
 import path202 from "path";
 import { fileURLToPath } from "url";
@@ -9141,7 +9177,7 @@ function getAssSkiaMeasureCtx() {
     const serverDir = path202.dirname(fileURLToPath(import.meta.url));
     const appRoot = path202.resolve(serverDir, "..", "..");
     const frameServerPkg = path202.join(appRoot, "nle_bridge", "frame_server", "package.json");
-    if (!fs7.existsSync(frameServerPkg)) return null;
+    if (!fs72.existsSync(frameServerPkg)) return null;
     const reqCanvas = createRequireAss(frameServerPkg);
     const { createCanvas, GlobalFonts } = reqCanvas("@napi-rs/canvas");
     const fontDirs = [
@@ -9151,9 +9187,9 @@ function getAssSkiaMeasureCtx() {
       path202.join(process.env.LOCALAPPDATA || "", "Microsoft", "Windows", "Fonts")
     ];
     for (const dir of fontDirs) {
-      if (!dir || !fs7.existsSync(dir)) continue;
+      if (!dir || !fs72.existsSync(dir)) continue;
       try {
-        for (const f of fs7.readdirSync(dir)) {
+        for (const f of fs72.readdirSync(dir)) {
           if (/\.(ttf|otf|ttc)$/i.test(f)) {
             try {
               GlobalFonts.registerFromPath(path202.join(dir, f));
@@ -11044,7 +11080,9 @@ async function renderKaraokeVideo(req, ctx) {
     const needsScale = hasVisualVideo && !(visualMeta.width === targetW && visualMeta.height === targetH);
     const scaleFilter = needsScale ? `scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=${targetW}:${targetH}:(ow-iw)/2:(oh-ih)/2,setsar=1` : hasVisualVideo ? "setsar=1" : "";
     const outFps = Number(req.fps) > 0 ? Number(req.fps) : Math.round(visualMeta.fps || 30) || 30;
-    const publicFontsDir = path15.join(ctx.projectRoot, "public", "fonts");
+    const runtimeRoot = ctx.unpackedRoot || ctx.projectRoot;
+    const safeCwd = ctx.safeCwd || runtimeRoot;
+    const publicFontsDir = path15.join(runtimeRoot, "public", "fonts");
     let resolvedFontsDir = fs14.existsSync(publicFontsDir) ? publicFontsDir : "";
     const requestedFonts = /* @__PURE__ */ new Set();
     const pushFont = (f) => {
@@ -11092,7 +11130,7 @@ async function renderKaraokeVideo(req, ctx) {
     const forceFreeWatermark = Boolean(req.forceKaramaxFreeWatermark && !isAlphaMode);
     const canUseNvencCuda = forceFreeWatermark ? false : requestedFormatMode === "mp4_hevc" || requestedFormatMode === "mov_hevc" ? Boolean(ctx.hwProfile?.hasHevcNvenc) : !isAlphaMode && Boolean(ctx.hwProfile?.hasNvenc);
     const skiaPlan = req.forceAssRenderer === true || Math.abs(visualOffsetSec) >= 0.01 ? null : await prepareSkiaVideoPlan({
-      projectRoot: ctx.projectRoot,
+      projectRoot: runtimeRoot,
       lyricsLines: normalizedLyrics,
       subtitleStyle: req.subtitleStyle || {},
       resolvedStyle,
@@ -11256,7 +11294,7 @@ async function renderKaraokeVideo(req, ctx) {
             targetLRA: loudSpec.targetLRA,
             registerProcess: ctx.registerProcess,
             jobId: req.jobId,
-            cwd: ctx.projectRoot
+            cwd: safeCwd
           });
           if (stats) {
             finalAudioGraph = appendLoudnormPass2(
@@ -11303,8 +11341,8 @@ async function renderKaraokeVideo(req, ctx) {
     }
     if (forceFreeWatermark) {
       const wmFontCandidates = [
-        path15.join(ctx.projectRoot, "public", "fonts", "BeVietnamPro-Bold.ttf"),
-        path15.join(ctx.projectRoot, "public", "fonts", "Inter-Bold.ttf"),
+        path15.join(runtimeRoot, "public", "fonts", "BeVietnamPro-Bold.ttf"),
+        path15.join(runtimeRoot, "public", "fonts", "Inter-Bold.ttf"),
         "C:\\Windows\\Fonts\\seguisb.ttf",
         "C:\\Windows\\Fonts\\segoeui.ttf",
         "C:\\Windows\\Fonts\\arial.ttf"
@@ -11342,14 +11380,14 @@ async function renderKaraokeVideo(req, ctx) {
     };
     const runEncodeAttempt = (videoCodecArgs, overrideSpec = null) => skiaPlan ? skiaPlan.renderToFfmpeg({
       ffmpegArgs: buildFullArgs(videoCodecArgs, overrideSpec),
-      cwd: ctx.projectRoot,
+      cwd: safeCwd,
       registerProcess: ctx.registerProcess,
       onProgress: ctx.onProgress,
       jobId: req.jobId,
       graphSpec: overrideSpec || skiaPlan.primarySpec
     }) : runFfmpegEncode(
       buildFullArgs(videoCodecArgs),
-      ctx.projectRoot,
+      safeCwd,
       totalDuration,
       ctx.registerProcess,
       ctx.onProgress,
@@ -11767,7 +11805,7 @@ function createExportRouter(ctx) {
     try {
       const cfg = ctx.loadConfig();
       const result = await renderKaraokeVideo(renderBody, {
-        projectRoot: ctx.projectRoot,
+        projectRoot: ctx.unpackedRoot || ctx.projectRoot,
         tempDir: ctx.tempDir,
         defaultExportDir: cfg.exportDir || ctx.defaultExportDir,
         hwProfile: ctx.hwProfile,
@@ -11810,14 +11848,14 @@ function createExportRouter(ctx) {
   });
   router.get("/api/nle/adobe-plugin-status", (_req, res) => {
     try {
-      return res.json(getAdobePluginStatus(ctx.projectRoot));
+      return res.json(getAdobePluginStatus(ctx.unpackedRoot || ctx.projectRoot));
     } catch (err) {
       return res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
     }
   });
   router.post("/api/nle/install-adobe-plugin", (_req, res) => {
     try {
-      const result = installAdobePlugin(ctx.projectRoot);
+      const result = installAdobePlugin(ctx.unpackedRoot || ctx.projectRoot);
       return res.json(result);
     } catch (err) {
       return res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
@@ -11859,7 +11897,7 @@ function createExportRouter(ctx) {
     await ctx.renderSemaphore.acquire(jobId || null, 5);
     try {
       const result = await exportProjectToCapCut(req.body || {}, {
-        projectRoot: ctx.projectRoot,
+        projectRoot: ctx.unpackedRoot || ctx.projectRoot,
         tempDir: ctx.tempDir,
         hwProfile: ctx.hwProfile,
         resolveFontFiles: (family) => ctx.fontLibrary.resolveFontFilesForFamily(family),
@@ -11885,7 +11923,7 @@ function createExportRouter(ctx) {
 import { verifyElevenLabsApiKey } from "./parallelPipeline.mjs";
 import { spawn as spawn42 } from "child_process";
 import { Router as Router6 } from "express";
-import fs72 from "fs";
+import fs73 from "fs";
 import path8 from "path";
 function createAiLocalRouter(ctx) {
   const router = Router6();
@@ -11902,7 +11940,7 @@ function createAiLocalRouter(ctx) {
     res.setTimeout(9e5);
     const { audioPath, videoPath, jobId, chainLyrics = true } = req.body || {};
     let targetAudio = audioPath ? String(audioPath) : "";
-    if ((!targetAudio || !fs72.existsSync(targetAudio)) && videoPath && fs72.existsSync(String(videoPath))) {
+    if ((!targetAudio || !fs73.existsSync(targetAudio)) && videoPath && fs73.existsSync(String(videoPath))) {
       const fallbackWav = path8.join(ctx.tempDir, `audio_source_${Date.now()}_${Math.floor(Math.random() * 9999)}.wav`);
       try {
         targetAudio = await extractAudioWav(String(videoPath), fallbackWav);
@@ -11910,7 +11948,7 @@ function createAiLocalRouter(ctx) {
         return res.status(500).json({ error: `Failed to extract audio: ${err instanceof Error ? err.message : String(err)}` });
       }
     }
-    if (!targetAudio || !fs72.existsSync(targetAudio)) {
+    if (!targetAudio || !fs73.existsSync(targetAudio)) {
       return res.status(400).json({ error: `Source audio file not found: ${targetAudio}` });
     }
     ctx.updateJobProgress(jobId, { separateProgress: 3, separateMsg: "Waiting for AI GPU slot..." });
@@ -11930,12 +11968,14 @@ function createAiLocalRouter(ctx) {
     let outputSessionRef = null;
     try {
       const cfg = ctx.loadConfig();
-      const pyBin = resolvePythonBinary(ctx.projectRoot, cfg.pythonBinOverride);
-      const pyScript = path8.join(ctx.projectRoot, "python_worker", "separate.py");
+      const runtimeRoot = ctx.unpackedRoot || ctx.projectRoot;
+      const safeCwd = ctx.safeCwd || runtimeRoot;
+      const pyBin = resolvePythonBinary(runtimeRoot, cfg.pythonBinOverride);
+      const pyScript = path8.join(runtimeRoot, "python_worker", "separate.py");
       const sessionId = `session_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       outputSessionRef = ctx.acquireActiveSession(sessionId);
       const sessionDir = path8.join(ctx.tempDir, sessionId);
-      fs72.mkdirSync(sessionDir, { recursive: true });
+      fs73.mkdirSync(sessionDir, { recursive: true });
       const enableDryVocal = req.body?.enableDryVocal !== void 0 ? Boolean(req.body.enableDryVocal) : cfg.enableDryVocal !== false;
       const effectiveVocalEngine = req.body?.vocalEngine || cfg.vocalEngine || "auto";
       const effectiveStemFormat = ctx.normalizeStemFormat(req.body?.stemFormat ?? cfg.stemFormat);
@@ -11959,7 +11999,7 @@ function createAiLocalRouter(ctx) {
         mapDaemonResult: (parsed) => {
           const inst = String(parsed.instrumental || "");
           const voc = String(parsed.vocals || "");
-          if (!inst || !fs72.existsSync(inst)) {
+          if (!inst || !fs73.existsSync(inst)) {
             throw new Error("Daemon separation missing instrumental output");
           }
           return {
@@ -11973,8 +12013,8 @@ function createAiLocalRouter(ctx) {
         fallbackSpawn: () => new Promise((resolve, reject) => {
           const proc = ctx.registerSubprocess(
             spawn42(pyBin, sepArgs, {
-              cwd: ctx.projectRoot,
-              env: buildPythonWorkerEnv(ctx.projectRoot),
+              cwd: safeCwd,
+              env: buildPythonWorkerEnv(runtimeRoot),
               windowsHide: true
             }),
             jobId
@@ -12016,7 +12056,7 @@ function createAiLocalRouter(ctx) {
           });
           proc.on("error", reject);
           proc.on("close", (code) => {
-            if (finalPayload && fs72.existsSync(finalPayload.instrumental)) {
+            if (finalPayload && fs73.existsSync(finalPayload.instrumental)) {
               resolve(finalPayload);
             } else {
               reject(
@@ -12029,9 +12069,9 @@ function createAiLocalRouter(ctx) {
         })
       });
       releaseAi(true);
-      if (result.vocalsDry && fs72.existsSync(result.vocalsDry)) {
+      if (result.vocalsDry && fs73.existsSync(result.vocalsDry)) {
         try {
-          fs72.writeFileSync(
+          fs73.writeFileSync(
             path8.join(path8.dirname(result.vocalsDry), "vocals_dry.meta.json"),
             JSON.stringify({ engine: result.dryEngine || result.engine || effectiveVocalEngine }),
             "utf8"
@@ -12042,7 +12082,7 @@ function createAiLocalRouter(ctx) {
       ctx.updateJobProgress(jobId, { separateProgress: 100, separateMsg: "Beat separation complete!" });
       const instPeaks = extractWavPeaks(result.instrumental, 300);
       const vocalPeaks = extractWavPeaks(result.vocals, 300);
-      const hasDry = Boolean(result.vocalsDry && fs72.existsSync(result.vocalsDry));
+      const hasDry = Boolean(result.vocalsDry && fs73.existsSync(result.vocalsDry));
       return res.json({
         success: true,
         instrumentalPath: result.instrumental,
@@ -12115,7 +12155,7 @@ import { spawn as spawn8 } from "child_process";
 import crypto5 from "crypto";
 import { Router as Router7 } from "express";
 import fs19 from "fs";
-import path4 from "path";
+import path5 from "path";
 import { inferCloudAsrLanguageCode, resolveElevenLabsModel as resolveElevenLabsModel2, transcribeWithElevenLabsScribe } from "./parallelPipeline.mjs";
 var MAX_CLOUD_AUDIO_BYTES = 11 * 1024 * 1024;
 function compressAudioToMp3Base64(audioPath, tempDir, { startTime = null, endTime = null, registerProcess = null, jobId = null } = {}) {
@@ -12124,7 +12164,7 @@ function compressAudioToMp3Base64(audioPath, tempDir, { startTime = null, endTim
       return reject(new Error(`Không tìm thấy tệp âm thanh vocal: ${audioPath || "(trống)"}`));
     }
     const ffmpegBin = ensureFfmpegPath() || "ffmpeg";
-    const outPath = path4.join(tempDir, `cloud_vocal_${Date.now()}_${crypto5.randomBytes(4).toString("hex")}.mp3`);
+    const outPath = path5.join(tempDir, `cloud_vocal_${Date.now()}_${crypto5.randomBytes(4).toString("hex")}.mp3`);
     const args = ["-y", "-hide_banner", "-loglevel", "error"];
     const hasWindow = Number.isFinite(Number(startTime)) && Number.isFinite(Number(endTime)) && Number(endTime) > Number(startTime) + 0.1;
     if (hasWindow) {
@@ -12262,7 +12302,7 @@ function createCloudAlignRouter(ctx) {
     }
     const cfg = ctx.loadConfig();
     const customLyricsText = sanitizeHomoglyphsAndUnicode(String(body.customLyricsText || ""));
-    const songHint = String(body.videoTitle || body.fileName || body.songTitle || path4.basename(targetAudio)).normalize("NFC").replace(/\.(mp4|wav|flac|mp3|m4a|aac|ogg|mkv|flv|webm)$/i, "").trim();
+    const songHint = String(body.videoTitle || body.fileName || body.songTitle || path5.basename(targetAudio)).normalize("NFC").replace(/\.(mp4|wav|flac|mp3|m4a|aac|ogg|mkv|flv|webm)$/i, "").trim();
     const effectiveKtvLeadMs = body.ktvLeadMs !== void 0 && Number.isFinite(Number(body.ktvLeadMs)) ? Number(body.ktvLeadMs) : cfg.ktvLeadMs ?? 15;
     const useEleven = body.useElevenLabsScribe !== void 0 ? Boolean(body.useElevenLabsScribe) : Boolean(cfg.useElevenLabsScribe);
     const useGemini = useEleven ? false : body.useGeminiAudio !== void 0 ? Boolean(body.useGeminiAudio) : Boolean(cfg.useGeminiAudio);
@@ -12347,7 +12387,7 @@ function createCloudAlignRouter(ctx) {
         options: {
           songTitle: songHint,
           videoTitle: body.videoTitle || songHint,
-          fileName: body.fileName || path4.basename(targetAudio),
+          fileName: body.fileName || path5.basename(targetAudio),
           lyricSource: body.lyricSource || (customLyricsText ? "custom" : "auto"),
           mashupTitlesText: String(body.mashupTitlesText || ""),
           enableForcedAlign: body.enableForcedAlign !== false,
@@ -15388,7 +15428,7 @@ function alignLrclibWithWhisper(lrclibData, whisperLines, defaultRole = "Nam", o
 
 // server/brain/loiNhacSong.mjs
 import fs42 from "fs";
-import path5 from "path";
+import path52 from "path";
 var LNS_INDEX_URL = "https://www.loinhacsong.pro/wp-content/uploads/lnspro-lyrics/lnsplr.json";
 var LNS_SONG_BASE = "https://www.loinhacsong.pro/loi-bai-hat/";
 var INDEX_TTL_MS = DEFAULT_LYRICS_CACHE_TTL_MS;
@@ -15421,8 +15461,8 @@ function prepareIndexItems(raw) {
 }
 async function loadLoiNhacSongIndex(tempDir) {
   const now = Date.now();
-  const storeKey = tempDir ? path5.resolve(tempDir) : "__default__";
-  const cachePath = tempDir ? path5.join(tempDir, "loinhacsong_index.json") : "";
+  const storeKey = tempDir ? path52.resolve(tempDir) : "__default__";
+  const cachePath = tempDir ? path52.join(tempDir, "loinhacsong_index.json") : "";
   let diskMtimeMs = -1;
   if (cachePath && fs42.existsSync(cachePath)) {
     try {
@@ -15600,7 +15640,7 @@ async function fetchLoiNhacSongPageCached(item, tempDir, timeoutMs = 4500, cache
   if (!slugKey) return null;
   const nowMs = cacheOptions?.now ? cacheOptions.now() : Date.now();
   const ttlMs = cacheOptions?.ttlMs ?? DEFAULT_LYRICS_CACHE_TTL_MS;
-  const cacheFile = tempDir ? path5.join(tempDir, "loinhacsong_pages_cache.json") : "";
+  const cacheFile = tempDir ? path52.join(tempDir, "loinhacsong_pages_cache.json") : "";
   const cacheKey = hashLyricsCacheKey("lns:page", slugKey);
   if (cacheFile) {
     const entries = loadSharedDiskCache(cacheFile, nowMs);
@@ -16002,7 +16042,7 @@ import { Router as Router8 } from "express";
 // server/brain/routes/aiWorkerRunners.mjs
 import { spawn as spawn43 } from "child_process";
 import crypto23 from "crypto";
-import fs73 from "fs";
+import fs74 from "fs";
 import path82 from "path";
 function createAiWorkerRunners(ctx) {
   function formatOfflineAsrLabel(modelName) {
@@ -16033,11 +16073,11 @@ function createAiWorkerRunners(ctx) {
         "--ctc-engine",
         effectiveCtcForAsr
       ];
-      if (lyricsHintJsonPath && fs73.existsSync(lyricsHintJsonPath)) {
+      if (lyricsHintJsonPath && fs74.existsSync(lyricsHintJsonPath)) {
         cliArgs.push("--lyrics-json", lyricsHintJsonPath);
       }
       if (hotwordsPath && hotwordsText) {
-        fs73.writeFileSync(hotwordsPath, hotwordsText, "utf8");
+        fs74.writeFileSync(hotwordsPath, hotwordsText, "utf8");
         cliArgs.push("--hotwords-file", hotwordsPath);
       }
       if (promptText) {
@@ -16054,7 +16094,7 @@ function createAiWorkerRunners(ctx) {
           lyricsMsg: msg || "Aligning vocals..."
         }),
         mapDaemonResult: () => {
-          if (!fs73.existsSync(outJson)) {
+          if (!fs74.existsSync(outJson)) {
             throw new Error("Daemon transcribe did not write output JSON");
           }
         },
@@ -16094,8 +16134,8 @@ function createAiWorkerRunners(ctx) {
       if (ctx.pythonDaemon.isJobCancelled(jobId)) {
         throw new DaemonCancelledError();
       }
-      if (fs73.existsSync(outJson)) {
-        const raw = JSON.parse(fs73.readFileSync(outJson, "utf8"));
+      if (fs74.existsSync(outJson)) {
+        const raw = JSON.parse(fs74.readFileSync(outJson, "utf8"));
         if (Array.isArray(raw) && raw.length > 0) {
           return raw;
         }
@@ -16106,14 +16146,14 @@ function createAiWorkerRunners(ctx) {
       for (const fp of [outJson, hotwordsPath]) {
         if (!fp) continue;
         try {
-          if (fs73.existsSync(fp)) fs73.unlinkSync(fp);
+          if (fs74.existsSync(fp)) fs74.unlinkSync(fp);
         } catch {
         }
       }
     }
   }
   async function runTargetedHoleWhisper(vocalsPath, holeSpecs, modelName, promptText, jobId, priority = 11) {
-    if (!vocalsPath || !fs73.existsSync(vocalsPath) || holeSpecs.length === 0) return [];
+    if (!vocalsPath || !fs74.existsSync(vocalsPath) || holeSpecs.length === 0) return [];
     ctx.updateJobProgress(jobId, {
       lyricsProgress: 68,
       lyricsMsg: `Quét bổ sung ${holeSpecs.length} đoạn giọng hát còn thiếu lời...`
@@ -16123,7 +16163,7 @@ function createAiWorkerRunners(ctx) {
     const holesJson = path82.join(ctx.tempDir, `whisper_holes_in_${suffix}.json`);
     const outJson = path82.join(ctx.tempDir, `whisper_holes_out_${suffix}.json`);
     try {
-      fs73.writeFileSync(
+      fs74.writeFileSync(
         holesJson,
         JSON.stringify(
           holeSpecs.map((h) => ({
@@ -16157,7 +16197,7 @@ function createAiWorkerRunners(ctx) {
         jobId,
         timeoutMs: 3e5,
         mapDaemonResult: () => {
-          if (!fs73.existsSync(outJson)) {
+          if (!fs74.existsSync(outJson)) {
             throw new Error("Daemon targeted hole whisper did not write output JSON");
           }
         },
@@ -16177,8 +16217,8 @@ function createAiWorkerRunners(ctx) {
       if (ctx.pythonDaemon.isJobCancelled(jobId)) {
         throw new DaemonCancelledError();
       }
-      if (fs73.existsSync(outJson)) {
-        const raw = JSON.parse(fs73.readFileSync(outJson, "utf8"));
+      if (fs74.existsSync(outJson)) {
+        const raw = JSON.parse(fs74.readFileSync(outJson, "utf8"));
         if (Array.isArray(raw)) {
           return raw;
         }
@@ -16188,14 +16228,14 @@ function createAiWorkerRunners(ctx) {
       ctx.aiSemaphore.release();
       for (const fp of [holesJson, outJson]) {
         try {
-          if (fs73.existsSync(fp)) fs73.unlinkSync(fp);
+          if (fs74.existsSync(fp)) fs74.unlinkSync(fp);
         } catch {
         }
       }
     }
   }
   async function ensureDryVocalsForAi(vocalsPath, enableDryVocal, jobId, vocalEngineOverride, priority = 8) {
-    if (!enableDryVocal || !vocalsPath || !fs73.existsSync(vocalsPath)) return vocalsPath;
+    if (!enableDryVocal || !vocalsPath || !fs74.existsSync(vocalsPath)) return vocalsPath;
     const baseLower = path82.basename(vocalsPath).toLowerCase();
     if (baseLower === "vocals_dry.wav" || baseLower === "vocals_dry.flac") return vocalsPath;
     const cfg = ctx.loadConfig();
@@ -16209,12 +16249,12 @@ function createAiWorkerRunners(ctx) {
     const siblingDry = path82.join(vocalsDir, `vocals_dry${preferredExt}`);
     const siblingMeta = path82.join(vocalsDir, "vocals_dry.meta.json");
     try {
-      const existingDry = siblingCandidates.find((p) => fs73.existsSync(p) && fs73.statSync(p).size > 16e3);
+      const existingDry = siblingCandidates.find((p) => fs74.existsSync(p) && fs74.statSync(p).size > 16e3);
       if (existingDry) {
         let metaEngine = "";
-        if (fs73.existsSync(siblingMeta)) {
+        if (fs74.existsSync(siblingMeta)) {
           try {
-            metaEngine = String(JSON.parse(fs73.readFileSync(siblingMeta, "utf8"))?.engine || "");
+            metaEngine = String(JSON.parse(fs74.readFileSync(siblingMeta, "utf8"))?.engine || "");
           } catch {
             metaEngine = "";
           }
@@ -16259,7 +16299,7 @@ function createAiWorkerRunners(ctx) {
           if (res.engine) {
             resolvedDryEngine = String(res.engine);
           }
-          if (!fs73.existsSync(siblingDry)) {
+          if (!fs74.existsSync(siblingDry)) {
             throw new Error("Daemon dereverb did not produce vocals_dry output");
           }
         },
@@ -16298,9 +16338,9 @@ function createAiWorkerRunners(ctx) {
           proc.on("close", () => resolve());
         })
       });
-      if (fs73.existsSync(siblingDry) && fs73.statSync(siblingDry).size > 16e3) {
+      if (fs74.existsSync(siblingDry) && fs74.statSync(siblingDry).size > 16e3) {
         try {
-          fs73.writeFileSync(siblingMeta, JSON.stringify({ engine: resolvedDryEngine }), "utf8");
+          fs74.writeFileSync(siblingMeta, JSON.stringify({ engine: resolvedDryEngine }), "utf8");
         } catch {
         }
         return siblingDry;
@@ -16313,13 +16353,13 @@ function createAiWorkerRunners(ctx) {
     return vocalsPath;
   }
   async function runCtcPhraseSpotter(vocalsPath, mode, payload, ctcEngine = "wav2vec2_vi", jobId, priority = 11) {
-    if (!vocalsPath || !fs73.existsSync(vocalsPath)) return null;
+    if (!vocalsPath || !fs74.existsSync(vocalsPath)) return null;
     await ctx.aiSemaphore.acquire(jobId || null, priority);
     const suffix = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const inJson = path82.join(ctx.tempDir, `spotter_in_${suffix}.json`);
     const outJson = path82.join(ctx.tempDir, `spotter_out_${suffix}.json`);
     try {
-      fs73.writeFileSync(inJson, JSON.stringify(payload), "utf8");
+      fs74.writeFileSync(inJson, JSON.stringify(payload), "utf8");
       const cfg = ctx.loadConfig();
       const pyBin = resolvePythonBinary(ctx.projectRoot, cfg.pythonBinOverride);
       const pyScript = path82.join(ctx.projectRoot, "python_worker", "ctc_phrase_spotter.py");
@@ -16349,7 +16389,7 @@ function createAiWorkerRunners(ctx) {
           }
         },
         mapDaemonResult: () => {
-          if (!fs73.existsSync(outJson)) {
+          if (!fs74.existsSync(outJson)) {
             throw new Error("Daemon ctc_spot did not write output JSON");
           }
         },
@@ -16389,8 +16429,8 @@ function createAiWorkerRunners(ctx) {
       if (ctx.pythonDaemon.isJobCancelled(jobId)) {
         throw new DaemonCancelledError();
       }
-      if (fs73.existsSync(outJson)) {
-        return JSON.parse(fs73.readFileSync(outJson, "utf8"));
+      if (fs74.existsSync(outJson)) {
+        return JSON.parse(fs74.readFileSync(outJson, "utf8"));
       }
       return null;
     } catch (err) {
@@ -16400,14 +16440,14 @@ function createAiWorkerRunners(ctx) {
       ctx.aiSemaphore.release();
       for (const fp of [inJson, outJson]) {
         try {
-          if (fs73.existsSync(fp)) fs73.unlinkSync(fp);
+          if (fs74.existsSync(fp)) fs74.unlinkSync(fp);
         } catch {
         }
       }
     }
   }
   async function runAcousticRepeatMatcher(vocalsPath, lines, jobId) {
-    if (!vocalsPath || !fs73.existsSync(vocalsPath) || lines.length < 5) {
+    if (!vocalsPath || !fs74.existsSync(vocalsPath) || lines.length < 5) {
       return { lines, repairedEvents: [] };
     }
     ctx.updateJobProgress(jobId, {
@@ -16418,7 +16458,7 @@ function createAiWorkerRunners(ctx) {
     const inJson = path82.join(ctx.tempDir, `dtw_in_${suffix}.json`);
     const outJson = path82.join(ctx.tempDir, `dtw_out_${suffix}.json`);
     try {
-      fs73.writeFileSync(inJson, JSON.stringify(lines), "utf8");
+      fs74.writeFileSync(inJson, JSON.stringify(lines), "utf8");
       const cfg = ctx.loadConfig();
       const pyBin = resolvePythonBinary(ctx.projectRoot, cfg.pythonBinOverride);
       const pyScript = path82.join(ctx.projectRoot, "python_worker", "acoustic_repeat_match.py");
@@ -16433,7 +16473,7 @@ function createAiWorkerRunners(ctx) {
           if (Array.isArray(rpcRes.repairedEvents)) {
             repairedEvents = rpcRes.repairedEvents;
           }
-          if (!fs73.existsSync(outJson)) {
+          if (!fs74.existsSync(outJson)) {
             throw new Error("Daemon acoustic_repeat did not write output JSON");
           }
         },
@@ -16470,8 +16510,8 @@ function createAiWorkerRunners(ctx) {
       if (ctx.pythonDaemon.isJobCancelled(jobId)) {
         throw new DaemonCancelledError();
       }
-      if (fs73.existsSync(outJson)) {
-        const raw = JSON.parse(fs73.readFileSync(outJson, "utf8"));
+      if (fs74.existsSync(outJson)) {
+        const raw = JSON.parse(fs74.readFileSync(outJson, "utf8"));
         if (Array.isArray(raw) && raw.length > 0) {
           return { lines: raw, repairedEvents };
         }
@@ -16483,14 +16523,14 @@ function createAiWorkerRunners(ctx) {
     } finally {
       for (const fp of [inJson, outJson]) {
         try {
-          if (fs73.existsSync(fp)) fs73.unlinkSync(fp);
+          if (fs74.existsSync(fp)) fs74.unlinkSync(fp);
         } catch {
         }
       }
     }
   }
   async function runCtcForcedAligner(vocalsPath, lines, mode = "anchored", ktvLeadMs = 15, jobId, holeSpecs, options) {
-    if (!vocalsPath || !fs73.existsSync(vocalsPath)) return null;
+    if (!vocalsPath || !fs74.existsSync(vocalsPath)) return null;
     if (mode !== "stanzas" && lines.length === 0) return null;
     if (mode === "stanzas" && (!options?.stanzas || options.stanzas.length === 0)) return null;
     const cfg = ctx.loadConfig();
@@ -16509,7 +16549,7 @@ function createAiWorkerRunners(ctx) {
     const stanzasJson = mode === "stanzas" && options?.stanzas ? path82.join(ctx.tempDir, `ctc_stanzas_${suffix}.json`) : null;
     const holeCandJson = mode === "anchored" && holeSpecs && holeSpecs.length > 0 ? path82.join(ctx.tempDir, `ctc_holes_${suffix}.json`) : null;
     try {
-      fs73.writeFileSync(inJson, JSON.stringify(lines), "utf8");
+      fs74.writeFileSync(inJson, JSON.stringify(lines), "utf8");
       const pyBin = resolvePythonBinary(ctx.projectRoot, cfg.pythonBinOverride);
       const pyScript = path82.join(ctx.projectRoot, "python_worker", "ctc_forced_align.py");
       const cliArgs = [
@@ -16530,11 +16570,11 @@ function createAiWorkerRunners(ctx) {
         cliArgs.push("--region-start", String(options.regionStart), "--region-end", String(options.regionEnd));
       }
       if (stanzasJson && options?.stanzas) {
-        fs73.writeFileSync(stanzasJson, JSON.stringify(options.stanzas), "utf8");
+        fs74.writeFileSync(stanzasJson, JSON.stringify(options.stanzas), "utf8");
         cliArgs.push("--stanzas-json", stanzasJson);
       }
       if (holeCandJson && holeSpecs) {
-        fs73.writeFileSync(
+        fs74.writeFileSync(
           holeCandJson,
           JSON.stringify(
             holeSpecs.map((h) => ({
@@ -16549,7 +16589,7 @@ function createAiWorkerRunners(ctx) {
         );
         cliArgs.push("--hole-candidates-json", holeCandJson);
       }
-      if (options?.beatAudioPath && fs73.existsSync(options.beatAudioPath)) {
+      if (options?.beatAudioPath && fs74.existsSync(options.beatAudioPath)) {
         cliArgs.push("--beat-audio", options.beatAudioPath);
         const beatHash = crypto23.createHash("sha1").update(String(options.beatAudioPath)).digest("hex").slice(0, 12);
         const beatCachePath = options.beatGridJsonPath || path82.join(ctx.tempDir, `beat_grid_${beatHash}.json`);
@@ -16572,7 +16612,7 @@ function createAiWorkerRunners(ctx) {
           lyricsMsg: msg || "CTC Forced Alignment..."
         }),
         mapDaemonResult: () => {
-          if (!fs73.existsSync(outJson)) {
+          if (!fs74.existsSync(outJson)) {
             throw new Error("Daemon ctc_align did not write output JSON");
           }
         },
@@ -16612,8 +16652,8 @@ function createAiWorkerRunners(ctx) {
       if (ctx.pythonDaemon.isJobCancelled(jobId)) {
         throw new DaemonCancelledError();
       }
-      if (fs73.existsSync(outJson)) {
-        const raw = JSON.parse(fs73.readFileSync(outJson, "utf8"));
+      if (fs74.existsSync(outJson)) {
+        const raw = JSON.parse(fs74.readFileSync(outJson, "utf8"));
         if (Array.isArray(raw) && raw.length > 0) {
           return raw;
         }
@@ -16624,7 +16664,7 @@ function createAiWorkerRunners(ctx) {
       for (const fp of [inJson, outJson, holeCandJson, stanzasJson]) {
         if (!fp) continue;
         try {
-          if (fs73.existsSync(fp)) fs73.unlinkSync(fp);
+          if (fs74.existsSync(fp)) fs74.unlinkSync(fp);
         } catch {
         }
       }
@@ -16637,7 +16677,7 @@ function createAiWorkerRunners(ctx) {
       reqBody?.audioPath
     ];
     for (const c of candidates) {
-      if (typeof c === "string" && c.trim() && fs73.existsSync(c)) {
+      if (typeof c === "string" && c.trim() && fs74.existsSync(c)) {
         return c;
       }
     }
@@ -16645,7 +16685,7 @@ function createAiWorkerRunners(ctx) {
       const dir = path82.dirname(targetAudio);
       for (const name of ["instrumental.wav", "instrumental.flac", "no_vocals.wav", "no_vocals.flac"]) {
         const sibling = path82.join(dir, name);
-        if (fs73.existsSync(sibling)) return sibling;
+        if (fs74.existsSync(sibling)) return sibling;
       }
     }
     return void 0;
@@ -17643,7 +17683,7 @@ function applyRegionAntiHallucinationAndBoundaryShield(lines, opts = {}) {
 // server/brain/routes/aiRegionRoutes.mjs
 import { inferCloudAsrLanguageCode as inferCloudAsrLanguageCode2, resolveElevenLabsModel as resolveElevenLabsModel3, transcribeWithElevenLabsScribe as transcribeWithElevenLabsScribe2 } from "./parallelPipeline.mjs";
 import { spawn as spawn44 } from "child_process";
-import fs74 from "fs";
+import fs75 from "fs";
 import path83 from "path";
 function registerAiRegionRoutes(router, ctx, runners) {
   const { formatOfflineAsrLabel, runWhisperAligner, runTargetedHoleWhisper, ensureDryVocalsForAi, runCtcPhraseSpotter, runCtcForcedAligner, resolveBeatAudioPath } = runners;
@@ -17652,7 +17692,7 @@ function registerAiRegionRoutes(router, ctx, runners) {
       const body = req.body || {};
       const cfg = ctx.loadConfig();
       const rawAudioPath = String(body.audioPath || body.vocalsPath || "");
-      const hasAudio = Boolean(rawAudioPath && fs74.existsSync(rawAudioPath));
+      const hasAudio = Boolean(rawAudioPath && fs75.existsSync(rawAudioPath));
       const lyricSource = String(body.lyricSource || "auto");
       const mashupTitlesText = String(body.mashupTitlesText || "");
       const songHint = String(body.videoTitle || body.fileName || body.songTitle || (rawAudioPath ? path83.basename(rawAudioPath) : "")).normalize("NFC").replace(/\.(mp4|wav|flac|mp3|m4a|aac|ogg|mkv|flv|webm)$/i, "").trim();
@@ -17744,7 +17784,7 @@ function registerAiRegionRoutes(router, ctx, runners) {
         jobId
       } = req.body || {};
       const targetAudio = String(vocalsPath || audioPath || "");
-      if (!targetAudio || !fs74.existsSync(targetAudio)) {
+      if (!targetAudio || !fs75.existsSync(targetAudio)) {
         return res.status(400).json({ success: false, error: `Không tìm thấy file âm thanh để ép nhịp: ${targetAudio}` });
       }
       sessionRef = ctx.acquireActiveSession(targetAudio);
@@ -17845,7 +17885,7 @@ function registerAiRegionRoutes(router, ctx, runners) {
         jobId
       } = req.body || {};
       const targetAudio = String(vocalsPath || audioPath || "");
-      if (!targetAudio || !fs74.existsSync(targetAudio)) {
+      if (!targetAudio || !fs75.existsSync(targetAudio)) {
         return res.status(400).json({ success: false, error: `Không tìm thấy file âm thanh để tạo sub vùng chọn: ${targetAudio}` });
       }
       const rStart = Number(startTime);
@@ -17894,7 +17934,7 @@ function registerAiRegionRoutes(router, ctx, runners) {
           const aiExt = path83.extname(aiAudio);
           for (const candExt of [aiExt, ".wav", ".flac"]) {
             const sibWet = path83.join(aiDir, `vocals${candExt}`);
-            if (sibWet !== aiAudio && fs74.existsSync(sibWet)) {
+            if (sibWet !== aiAudio && fs75.existsSync(sibWet)) {
               const dryOnly = extractSingleVocalActivityMap(aiAudio, 0.05);
               const wetOnly = extractSingleVocalActivityMap(sibWet, 0.05);
               if (dryOnly && wetOnly) {
@@ -17946,7 +17986,7 @@ function registerAiRegionRoutes(router, ctx, runners) {
         ];
         const proc = spawn44("ffmpeg", ffArgs, { windowsHide: true });
         proc.on("error", () => resolve(false));
-        proc.on("close", (code) => resolve(code === 0 && fs74.existsSync(clipWavPath) && fs74.statSync(clipWavPath).size > 512));
+        proc.on("close", (code) => resolve(code === 0 && fs75.existsSync(clipWavPath) && fs75.statSync(clipWavPath).size > 512));
       });
       if (!slicedOk) {
         return res.status(500).json({ success: false, error: "Không thể cắt đoạn âm thanh bằng FFmpeg." });
@@ -17990,7 +18030,7 @@ function registerAiRegionRoutes(router, ctx, runners) {
             { windowsHide: true }
           );
           proc.on("error", () => resolve(false));
-          proc.on("close", (code) => resolve(code === 0 && fs74.existsSync(condPath) && fs74.statSync(condPath).size > 512));
+          proc.on("close", (code) => resolve(code === 0 && fs75.existsSync(condPath) && fs75.statSync(condPath).size > 512));
         });
         if (condOk) {
           asrClipWavPath = condPath;
@@ -18508,9 +18548,9 @@ function registerAiRegionRoutes(router, ctx, runners) {
       ctx.releaseExtraSecrets(reqSecrets);
       ctx.releaseActiveSession(sessionRef);
       for (const tmpClip of [clipWavPath, asrClipWavPath]) {
-        if (tmpClip && fs74.existsSync(tmpClip)) {
+        if (tmpClip && fs75.existsSync(tmpClip)) {
           try {
-            fs74.unlinkSync(tmpClip);
+            fs75.unlinkSync(tmpClip);
           } catch {
           }
         }
@@ -18534,7 +18574,7 @@ function registerAiRegionRoutes(router, ctx, runners) {
         jobId
       } = req.body || {};
       const targetAudio = String(vocalsPath || audioPath || "");
-      if (!targetAudio || !fs74.existsSync(targetAudio)) {
+      if (!targetAudio || !fs75.existsSync(targetAudio)) {
         return res.status(400).json({ success: false, error: `Không tìm thấy file giọng hát: ${targetAudio}` });
       }
       sessionRef = ctx.acquireActiveSession(targetAudio);
@@ -18580,7 +18620,7 @@ function registerAiRegionRoutes(router, ctx, runners) {
       const cfg = ctx.loadConfig();
       const { vocalsPath, audioPath, stanzas, ctcEngine, ktvLeadMs, enableDryVocal, vocalEngine, jobId } = req.body || {};
       const targetAudio = String(vocalsPath || audioPath || "");
-      if (!targetAudio || !fs74.existsSync(targetAudio)) {
+      if (!targetAudio || !fs75.existsSync(targetAudio)) {
         return res.status(400).json({ success: false, error: `Không tìm thấy file giọng hát: ${targetAudio}` });
       }
       sessionRef = ctx.acquireActiveSession(targetAudio);
@@ -18647,7 +18687,7 @@ function registerAiRegionRoutes(router, ctx, runners) {
         jobId
       } = req.body || {};
       const targetAudio = String(vocalsPath || "");
-      if (!targetAudio || !fs74.existsSync(targetAudio)) {
+      if (!targetAudio || !fs75.existsSync(targetAudio)) {
         return res.status(400).json({ success: false, error: `Vocals audio not found: ${targetAudio}` });
       }
       sessionRef = ctx.acquireActiveSession(targetAudio);
@@ -20655,7 +20695,7 @@ function mergeHoleWordsIntoWhisperLines(baseWhisperLines, holeResults, defaultRo
 // server/brain/routes/aiLyricsRoute.mjs
 import { buildLearningPriors, learnFromCloudTeacherRun, runPass2SelfCorrection } from "./aiSelfLearning.mjs";
 import { inferCloudAsrLanguageCode as inferCloudAsrLanguageCode3, resolveElevenLabsModel as resolveElevenLabsModel4, transcribeWithElevenLabsScribe as transcribeWithElevenLabsScribe3 } from "./parallelPipeline.mjs";
-import fs75 from "fs";
+import fs76 from "fs";
 import path84 from "path";
 function registerAiLyricsRoute(router, ctx, runners) {
   const { formatOfflineAsrLabel, runWhisperAligner, runTargetedHoleWhisper, ensureDryVocalsForAi, runCtcPhraseSpotter, runAcousticRepeatMatcher, runCtcForcedAligner, resolveBeatAudioPath } = runners;
@@ -20696,7 +20736,7 @@ function registerAiLyricsRoute(router, ctx, runners) {
     const customLyricsText = sanitizeHomoglyphsAndUnicode(String(rawCustomLyricsText || ""));
     const effectiveIsBatch = Boolean(isBatch);
     const targetAudio = String(vocalsPath || "");
-    if (!targetAudio || !fs75.existsSync(targetAudio)) {
+    if (!targetAudio || !fs76.existsSync(targetAudio)) {
       return res.status(400).json({ success: false, error: `Vocals audio not found: ${targetAudio}` });
     }
     const cfg = ctx.loadConfig();
@@ -20740,7 +20780,7 @@ function registerAiLyricsRoute(router, ctx, runners) {
       const titleMatchesHint = cachedWords.size === 0 || hintWords.size === 0 || shared / Math.max(1, Math.min(hintWords.size, cachedWords.size)) >= 0.5;
       if (titleMatchesHint) {
         hintJsonPath = path84.join(ctx.tempDir, `lrc_hint_${Date.now()}.json`);
-        fs75.writeFileSync(hintJsonPath, JSON.stringify(cachedLrc), "utf8");
+        fs76.writeFileSync(hintJsonPath, JSON.stringify(cachedLrc), "utf8");
       }
     }
     const lyricsSessionRef = ctx.acquireActiveSession(targetAudio);
@@ -21912,9 +21952,9 @@ function registerAiLyricsRoute(router, ctx, runners) {
     } finally {
       ctx.releaseExtraSecrets(reqSecrets);
       ctx.releaseActiveSession(lyricsSessionRef);
-      if (hintJsonPath && fs75.existsSync(hintJsonPath)) {
+      if (hintJsonPath && fs76.existsSync(hintJsonPath)) {
         try {
-          fs75.unlinkSync(hintJsonPath);
+          fs76.unlinkSync(hintJsonPath);
         } catch {
         }
       }
@@ -22110,8 +22150,10 @@ function createServerApp(options) {
     terminateAllSubprocesses: ctx.terminateAllSubprocesses
   };
 }
-var isDirectRun = process.argv[1] && path21.resolve(process.argv[1]).toLowerCase() === path21.resolve(fileURLToPath2(import.meta.url)).toLowerCase();
-if (isDirectRun) {
+var utilityServerStarted = false;
+function startBackendServerFromUtility() {
+  if (utilityServerStarted) return;
+  utilityServerStarted = true;
   process.on("uncaughtException", (err) => {
     console.error("[Karamax Backend] Uncaught exception:", err?.stack || err);
   });
@@ -22122,21 +22164,45 @@ if (isDirectRun) {
   const instance = createServerApp();
   const server = instance.app.listen(PORT, "127.0.0.1", () => {
     console.log(`[Karamax] Backend listening on http://127.0.0.1:${PORT}`);
+    try {
+      process.parentPort?.postMessage({ type: "ready", port: PORT });
+    } catch {
+    }
   });
   server.timeout = 0;
   server.keepAliveTimeout = 6e5;
   server.headersTimeout = 605e3;
-  process.on("SIGINT", () => {
-    instance.terminateAllSubprocesses();
-    process.exit(0);
-  });
-  process.on("SIGTERM", () => {
-    instance.terminateAllSubprocesses();
-    process.exit(0);
-  });
+  const gracefulExit = () => {
+    try {
+      instance.terminateAllSubprocesses();
+    } catch {
+    }
+    try {
+      server.close(() => process.exit(0));
+    } catch {
+      process.exit(0);
+    }
+    setTimeout(() => process.exit(0), 1200).unref();
+  };
+  process.on("SIGINT", gracefulExit);
+  process.on("SIGTERM", gracefulExit);
+  try {
+    process.parentPort?.on("message", (event) => {
+      if (event?.data?.type === "shutdown") {
+        gracefulExit();
+      }
+    });
+  } catch {
+  }
+  return { server, instance };
+}
+var isDirectRun = process.argv[1] && path21.resolve(process.argv[1]).toLowerCase() === path21.resolve(fileURLToPath2(import.meta.url)).toLowerCase();
+if (isDirectRun) {
+  startBackendServerFromUtility();
 }
 export {
   SAYASUB_NOT_FOUND_ERROR,
   createServerApp,
-  isAllowedLocalOrigin
+  isAllowedLocalOrigin,
+  startBackendServerFromUtility
 };

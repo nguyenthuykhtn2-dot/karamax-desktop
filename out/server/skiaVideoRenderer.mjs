@@ -34,7 +34,12 @@ function getSearchRoots(projectRoot) {
     if (!r) return;
     const norm = path.resolve(r);
     if (!roots.includes(norm)) roots.push(norm);
+    if (/\.asar$/i.test(norm)) {
+      const unpacked = norm.replace(/\.asar$/i, ".asar.unpacked");
+      if (!roots.includes(unpacked)) roots.push(unpacked);
+    }
   };
+  add(process.env.KARASTUDIO_UNPACKED_ROOT);
   add(APP_ROOT_FALLBACK);
   add(projectRoot);
   return roots;

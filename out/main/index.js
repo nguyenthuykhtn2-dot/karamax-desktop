@@ -28,7 +28,10 @@ electron.app.setName(APP_NAME);
 if (process.platform === "win32") {
   electron.app.setAppUserModelId("app.karastudio.ai");
 }
-const dedicatedUserData = path.join(electron.app.getPath("appData"), "KaraStudioAI_Data");
+const customUserData = (process.env.KARASTUDIO_USER_DATA || "").trim();
+const dedicatedUserData = customUserData
+  ? path.resolve(customUserData)
+  : path.join(electron.app.getPath("appData"), "KaraStudioAI_Data");
 const logsDir = path.join(dedicatedUserData, "logs");
 const backendLogPath = path.join(logsDir, "backend.log");
 const keystorePath = path.join(dedicatedUserData, ".keystore.dpapi");
@@ -51,6 +54,14 @@ function getProjectRoot() {
     return electron.app.getAppPath();
   }
   return path.resolve(__dirname, "..", "..");
+}
+function getUnpackedRoot(projectRoot) {
+  if (/\.asar$/i.test(projectRoot)) {
+    const candidate = projectRoot.replace(/\.asar$/i, ".asar.unpacked");
+    if (fs.existsSync(candidate)) return candidate;
+    return path.dirname(projectRoot);
+  }
+  return projectRoot;
 }
 function checkPortOpen(port, timeoutMs = 100) {
   return new Promise((resolve) => {
@@ -286,6 +297,9 @@ async function startBackendServer() {
     attachLocalApiSecurityHooks();
   }
   const projectRoot = getProjectRoot();
+  const unpackedRoot = getUnpackedRoot(projectRoot);
+  const safeCwd = fs.existsSync(unpackedRoot) ? unpackedRoot : path.dirname(projectRoot);
+  const utilityBootstrap = path.join(projectRoot, "out", "server", "utilityBootstrap.cjs");
   const bundledServer = path.join(projectRoot, "out", "server", "index.mjs");
   const devServer = path.join(projectRoot, "server", "index.mjs");
   const gpuFingerprint = await collectGpuFingerprint();
@@ -296,18 +310,26 @@ async function startBackendServer() {
     KARASTUDIO_API_TOKEN: API_TOKEN,
     ...masterKeyHex ? { KARASTUDIO_SECRET_KEY: masterKeyHex } : {},
     KARASTUDIO_PROJECT_ROOT: projectRoot,
+    KARASTUDIO_UNPACKED_ROOT: unpackedRoot,
     KARASTUDIO_USER_DATA: dedicatedUserData,
-    ...gpuFingerprint ? { KARASTUDIO_GPU_FINGERPRINT: gpuFingerprint } : {},
-    ...electron.app.isPackaged ? { ELECTRON_RUN_AS_NODE: "1" } : {}
+    KARASTUDIO_UTILITY_PROCESS: "1",
+    ...gpuFingerprint ? { KARASTUDIO_GPU_FINGERPRINT: gpuFingerprint } : {}
   };
-  appendBackendLog("main", `Starting Karamax backend on 127.0.0.1:${activePort} (packaged=${electron.app.isPackaged})`);
-  const targetScript = fs.existsSync(bundledServer) ? bundledServer : devServer;
-  const nodeBin = electron.app.isPackaged ? process.execPath : "node";
-  serverProc = child_process.spawn(nodeBin, [targetScript], {
-    cwd: projectRoot,
+  delete env.ELECTRON_RUN_AS_NODE;
+  appendBackendLog(
+    "main",
+    `Starting Karamax backend via utilityProcess.fork on 127.0.0.1:${activePort} (packaged=${electron.app.isPackaged}, asar=${/\.asar$/i.test(projectRoot)})`
+  );
+  const targetScript = fs.existsSync(utilityBootstrap)
+    ? utilityBootstrap
+    : fs.existsSync(bundledServer)
+      ? bundledServer
+      : devServer;
+  serverProc = electron.utilityProcess.fork(targetScript, [], {
+    cwd: safeCwd,
     env,
-    stdio: ["ignore", "pipe", "pipe"],
-    windowsHide: true
+    stdio: "pipe",
+    serviceName: "KaramaxBackend"
   });
   if (serverProc.stdout) {
     serverProc.stdout.on("data", (chunk) => appendBackendLog("stdout", chunk));
@@ -315,18 +337,25 @@ async function startBackendServer() {
   if (serverProc.stderr) {
     serverProc.stderr.on("data", (chunk) => appendBackendLog("stderr", chunk));
   }
-  serverProc.on("close", (code, signal) => {
+  serverProc.on("message", (msg) => {
+    if (msg && msg.type === "ready") {
+      appendBackendLog("main", `Backend utilityProcess ready on port ${msg.port || activePort} (pid=${serverProc?.pid || 0})`);
+    }
+  });
+  serverProc.on("exit", (code) => {
     if (!isTerminating) {
-      appendBackendLog("main", `Backend exited unexpectedly (code=${code}, signal=${signal || "none"})`);
+      appendBackendLog("main", `Backend utilityProcess exited unexpectedly (code=${code})`);
       const now = Date.now();
       backendRestartTimes = backendRestartTimes.filter((ts) => now - ts < 60000);
       backendRestartTimes.push(now);
       if (backendRestartTimes.length > MAX_RESTARTS_PER_MIN) {
         appendBackendLog("main", `Restart limit (${MAX_RESTARTS_PER_MIN}/60s) exceeded. Stopping auto-restart.`);
-        electron.dialog.showErrorBox(
-          `${APP_NAME} — Lỗi khởi chạy Backend`,
-          `Dịch vụ nền của ${APP_NAME} đã dừng bất thường quá ${MAX_RESTARTS_PER_MIN} lần trong 1 phút.\n\nVui lòng kiểm tra file nhật ký tại:\n${backendLogPath}`
-        );
+        if (process.env.KARASTUDIO_HEADLESS_SMOKE !== "1") {
+          electron.dialog.showErrorBox(
+            `${APP_NAME} — Lỗi khởi chạy Backend`,
+            `Dịch vụ nền của ${APP_NAME} đã dừng bất thường quá ${MAX_RESTARTS_PER_MIN} lần trong 1 phút.\n\nVui lòng kiểm tra file nhật ký tại:\n${backendLogPath}`
+          );
+        }
         return;
       }
       setTimeout(() => {
@@ -344,8 +373,21 @@ async function cleanQuit() {
   isTerminating = true;
   appendBackendLog("main", "cleanQuit initiated: sending graceful shutdown...");
   await requestGracefulShutdown(activePort, 1500);
-  if (serverProc?.pid) {
-    killTree(serverProc.pid);
+  if (serverProc) {
+    try {
+      serverProc.postMessage({ type: "shutdown" });
+    } catch {
+      // ignore
+    }
+    const pid = serverProc.pid;
+    try {
+      serverProc.kill();
+    } catch {
+      // ignore
+    }
+    if (pid) {
+      killTree(pid);
+    }
     serverProc = null;
   }
   electron.app.exit(0);
@@ -772,12 +814,89 @@ electron.app.on("second-instance", () => {
     mainWindow.focus();
   }
 });
+function httpProbeJson(port, method, reqPath, headers, bodyObj) {
+  return new Promise((resolve) => {
+    const payload = bodyObj !== void 0 ? JSON.stringify(bodyObj) : "";
+    const reqHeaders = { ...headers };
+    if (payload) {
+      reqHeaders["Content-Type"] = "application/json";
+      reqHeaders["Content-Length"] = String(Buffer.byteLength(payload));
+    }
+    const req = http.request(
+      { hostname: "127.0.0.1", port, path: reqPath, method, headers: reqHeaders, timeout: 4000 },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          const raw = Buffer.concat(chunks).toString("utf8");
+          let json = null;
+          try {
+            json = JSON.parse(raw);
+          } catch {
+            // ignore non-json
+          }
+          resolve({ status: res.statusCode || 0, json, raw });
+        });
+      }
+    );
+    req.on("timeout", () => {
+      req.destroy();
+      resolve({ status: 0, json: null, raw: "timeout" });
+    });
+    req.on("error", (e) => resolve({ status: 0, json: null, raw: e.message }));
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+async function runHeadlessReleaseSmoke() {
+  const projectRoot = getProjectRoot();
+  const healthNoAuth = await httpProbeJson(activePort, "GET", "/api/system/health", {});
+  const healthWithAuth = await httpProbeJson(activePort, "GET", "/api/system/health", { "X-App-Token": API_TOKEN });
+  const accountStatus = await httpProbeJson(activePort, "GET", "/api/account/status", { "X-App-Token": API_TOKEN });
+  const proGate4k = await httpProbeJson(
+    activePort,
+    "POST",
+    "/api/export/render",
+    { "X-App-Token": API_TOKEN },
+    { width: 3840, height: 2160, fps: 60, allowFreeWatermark: false }
+  );
+  const report = {
+    ok:
+      healthNoAuth.status === 401 &&
+      healthWithAuth.status === 200 &&
+      accountStatus.status === 200 &&
+      proGate4k.status === 402 &&
+      proGate4k.json?.code === "PRO_REQUIRED",
+    packaged: electron.app.isPackaged,
+    asar: /\.asar$/i.test(projectRoot),
+    projectRoot,
+    unpackedRoot: getUnpackedRoot(projectRoot),
+    port: activePort,
+    utilityPid: serverProc?.pid || 0,
+    healthNoAuth: healthNoAuth.status,
+    healthWithAuth: healthWithAuth.status,
+    accountStatus: accountStatus.status,
+    proGate4kStatus: proGate4k.status,
+    proGate4kCode: proGate4k.json?.code || ""
+  };
+  const outPath = (process.env.KARASTUDIO_SMOKE_OUT || "").trim();
+  if (outPath) {
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    fs.writeFileSync(outPath, JSON.stringify(report, null, 2), "utf8");
+  }
+  appendBackendLog("main", `Headless smoke result: ${JSON.stringify(report)}`);
+  await cleanQuit();
+}
 electron.app.whenReady().then(async () => {
   try {
     electron.Menu.setApplicationMenu(null);
   } catch {
   }
   await startBackendServer();
+  if (process.env.KARASTUDIO_HEADLESS_SMOKE === "1") {
+    await runHeadlessReleaseSmoke();
+    return;
+  }
   createWindow();
   electron.app.on("activate", () => {
     if (electron.BrowserWindow.getAllWindows().length === 0) createWindow();

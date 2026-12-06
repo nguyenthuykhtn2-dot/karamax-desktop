@@ -307,7 +307,7 @@ function createExportRouter(ctx) {
     try {
       const cfg = ctx.loadConfig();
       const result = await renderKaraokeVideo(renderBody, {
-        projectRoot: ctx.projectRoot,
+        projectRoot: ctx.unpackedRoot || ctx.projectRoot,
         tempDir: ctx.tempDir,
         defaultExportDir: cfg.exportDir || ctx.defaultExportDir,
         hwProfile: ctx.hwProfile,
@@ -350,14 +350,14 @@ function createExportRouter(ctx) {
   });
   router.get("/api/nle/adobe-plugin-status", (_req, res) => {
     try {
-      return res.json(getAdobePluginStatus(ctx.projectRoot));
+      return res.json(getAdobePluginStatus(ctx.unpackedRoot || ctx.projectRoot));
     } catch (err) {
       return res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
     }
   });
   router.post("/api/nle/install-adobe-plugin", (_req, res) => {
     try {
-      const result = installAdobePlugin(ctx.projectRoot);
+      const result = installAdobePlugin(ctx.unpackedRoot || ctx.projectRoot);
       return res.json(result);
     } catch (err) {
       return res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
@@ -399,7 +399,7 @@ function createExportRouter(ctx) {
     await ctx.renderSemaphore.acquire(jobId || null, 5);
     try {
       const result = await exportProjectToCapCut(req.body || {}, {
-        projectRoot: ctx.projectRoot,
+        projectRoot: ctx.unpackedRoot || ctx.projectRoot,
         tempDir: ctx.tempDir,
         hwProfile: ctx.hwProfile,
         resolveFontFiles: (family) => ctx.fontLibrary.resolveFontFilesForFamily(family),
