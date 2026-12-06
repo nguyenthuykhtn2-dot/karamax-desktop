@@ -13557,6 +13557,26 @@ function alignOfficialSliceToAcoustic(officialLines, acousticWords, defaultRole,
           isParodiedWord[lastK] = 0;
         }
       }
+      const firstK = remaining[0];
+      const nextK = remaining[1];
+      const headWordStep = nextK - firstK;
+      const headAcStep = mappedAcousticIdx[nextK] - mappedAcousticIdx[firstK];
+      const headDt = acousticWords[mappedAcousticIdx[nextK]].startTime - acousticWords[mappedAcousticIdx[firstK]].endTime;
+      if (headWordStep === 1 && (headAcStep >= 3 && headDt >= 0.65 || headDt >= 1.25) && mappedPairSim[firstK] < 0.78) {
+        const candidateAdj = mappedAcousticIdx[nextK] - 1;
+        const alreadyTaken = mappedAcousticIdx.includes(candidateAdj);
+        if (candidateAdj >= 0 && !alreadyTaken && acousticWords[mappedAcousticIdx[nextK]].startTime - acousticWords[candidateAdj].endTime < 0.6 && wordSimilarity(officialWords[firstK].text, acousticWords[candidateAdj].text) >= 0.55) {
+          mappedAcousticIdx[firstK] = candidateAdj;
+          isParodiedWord[firstK] = isTrueParodySubstitution(
+            officialWords[firstK].text,
+            cleanAcousticToken(acousticWords[candidateAdj].text)
+          ) ? 1 : 0;
+        } else {
+          mappedAcousticIdx[firstK] = -1;
+          isParodiedWord[firstK] = 0;
+          matchedCount = Math.max(0, matchedCount - 1);
+        }
+      }
     }
   }
   const minRatio = options.minMatchRatio ?? 0.22;
@@ -15148,18 +15168,36 @@ function alignLrclibWithWhisper(lrclibData, whisperLines, defaultRole = "Nam", o
     const { runStart, runEnd, match } = bestHit;
     const matchGlobalStart = runStart + match.segStart;
     const matchGlobalEnd = runStart + match.segEnd;
+    const startLineWords = tokenizeLyricWords(officialLines[match.startLine]?.text || "");
+    const prevLineWords = match.startLine > 0 ? tokenizeLyricWords(officialLines[match.startLine - 1]?.text || "") : [];
+    const leadRefWords = [...prevLineWords.slice(-3), ...startLineWords.slice(0, 3)];
     let padStart = matchGlobalStart;
     for (let step = 0; step < 4 && padStart > runStart; step++) {
       const prev = padStart - 1;
       if (acousticConsumed[prev] || blockedRepeat[prev]) break;
-      if (acousticWords[padStart].startTime - acousticWords[prev].endTime > 4) break;
+      const pauseGap = acousticWords[padStart].startTime - acousticWords[prev].endTime;
+      if (pauseGap > 4) break;
+      if (pauseGap > 0.35) {
+        const prevTxt = acousticWords[prev].text;
+        const strongLeadMatch = leadRefWords.some((rw) => wordSimilarity(rw, prevTxt) >= 0.72);
+        if (!strongLeadMatch) break;
+      }
       padStart = prev;
     }
+    const endLineWords = tokenizeLyricWords(officialLines[match.endLine]?.text || "");
+    const nextLineWords = match.endLine + 1 < officialLines.length ? tokenizeLyricWords(officialLines[match.endLine + 1]?.text || "") : [];
+    const tailRefWords = [...endLineWords.slice(-3), ...nextLineWords.slice(0, 3)];
     let padEnd = matchGlobalEnd;
     for (let step = 0; step < 4 && padEnd < runEnd; step++) {
       const next = padEnd + 1;
       if (acousticConsumed[next] || blockedRepeat[next]) break;
-      if (acousticWords[next].startTime - acousticWords[padEnd].endTime > 4) break;
+      const pauseGap = acousticWords[next].startTime - acousticWords[padEnd].endTime;
+      if (pauseGap > 4) break;
+      if (pauseGap > 0.35) {
+        const nextTxt = acousticWords[next].text;
+        const strongTailMatch = tailRefWords.some((rw) => wordSimilarity(rw, nextTxt) >= 0.72);
+        if (!strongTailMatch) break;
+      }
       padEnd = next;
     }
     const sliceStartLine = padStart < matchGlobalStart ? Math.max(0, match.startLine - 1) : match.startLine;
@@ -21297,7 +21335,7 @@ function registerAiLyricsRoute(router, ctx, runners) {
             delete cleaned._songTag;
             return cleaned;
           });
-          if (activePoolIsMashup) {
+          if (activePoolIsMashup || activePoolIsCustom || hasOfflineFallbackLines) {
             officialMatchedLines = finalLines.filter((l) => !l._isWhisperFallback);
           }
           methodUsed += ` + Acoustic DTW (${dtwRes.repairedEvents.length} đoạn lặp)`;

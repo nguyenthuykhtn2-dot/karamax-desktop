@@ -4,6 +4,18 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.1.1] - 2026-12-06 (Vá lỗi Khớp lời Ballad chậm, Custom-Paste DTW/CTC Audit & `padStart`)
+
+### Sửa lỗi
+- **`python_worker/acoustic_repeat_match.py`**: phân biệt nốt ngân cuối câu tự nhiên ở nhạc ballad chậm (`last_dur <= 7.5s`) với câu bị kéo giãn lỗi trong `line_is_anomalous()`, bảo vệ điệp khúc đã khớp chính xác khỏi bị DTW ghi đè nhầm, và loại bỏ câu trùng mép đầu/cuối khi Whisper kéo sớm chữ đầu điệp khúc.
+- **`server/brain/routes/aiLyricsRoute.mjs`**: làm mới `officialMatchedLines` sau bước Acoustic DTW cho cả chế độ `custom-paste` và nhánh fallback offline (trước đây chỉ cập nhật cho Mashup), chấm dứt lỗi đánh nhầm toàn bộ câu điệp khúc DTW là `_isWhisperFallback: true` dẫn tới CTC Audit xóa mất chữ/câu thật.
+- **`python_worker/ctc_phrase_spotter.py`**: siết điều kiện gộp cặp dòng trong Pre-Pass 2A (`_try_snap_fallback_indices`) bắt buộc phủ qua trung điểm của cả hai dòng và đạt tối thiểu 70% số từ, đồng thời chặn cắt cụt dòng đầy đủ về vế con ngắn hơn khi dòng gốc đã khớp cao.
+- **`server/brain/lyricsAligner.mjs` & `server/brain/alignerCommon.mjs`**: chặn `padStart`/`padEnd` vượt qua khoảng lấy hơi `> 0.35s` để cướp từ của câu khác đứng trước (giúp giữ nguyên các câu hát khác lời ở điệp khúc live thay vì làm mất câu và kéo sớm 2,5 giây), kèm bộ lọc đối xứng gỡ từ đầu câu nhảy xa bất thường.
+- **`python_worker/ctc_common.py`**: nới giới hạn kéo ngân cho âm tiết mở/mũi giữ dài giữa câu trước khoảng nghỉ rộng (`>= 1.40s`) theo đúng năng lượng vocal thực tế.
+- Đã đồng bộ 1:1 toàn bộ lõi sửa lỗi sang `Karamax_CloudServer/gpu_worker/vendor` và xác nhận `benchmark_regression.py` đạt **4/4 PASS (100.00%)**.
+
+---
+
 ## [1.1.0] - 2026-12-06 (GĐ 4: Kết Nối CloudServer, Đăng Nhập Google/Web & Khóa Bản Quyền 5 Cửa Ed25519)
 
 ### Thêm mới

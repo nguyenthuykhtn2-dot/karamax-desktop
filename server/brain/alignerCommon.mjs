@@ -1034,6 +1034,26 @@ function alignOfficialSliceToAcoustic(officialLines, acousticWords, defaultRole,
           isParodiedWord[lastK] = 0;
         }
       }
+      const firstK = remaining[0];
+      const nextK = remaining[1];
+      const headWordStep = nextK - firstK;
+      const headAcStep = mappedAcousticIdx[nextK] - mappedAcousticIdx[firstK];
+      const headDt = acousticWords[mappedAcousticIdx[nextK]].startTime - acousticWords[mappedAcousticIdx[firstK]].endTime;
+      if (headWordStep === 1 && ((headAcStep >= 3 && headDt >= 0.65) || headDt >= 1.25) && mappedPairSim[firstK] < 0.78) {
+        const candidateAdj = mappedAcousticIdx[nextK] - 1;
+        const alreadyTaken = mappedAcousticIdx.includes(candidateAdj);
+        if (candidateAdj >= 0 && !alreadyTaken && acousticWords[mappedAcousticIdx[nextK]].startTime - acousticWords[candidateAdj].endTime < 0.6 && wordSimilarity(officialWords[firstK].text, acousticWords[candidateAdj].text) >= 0.55) {
+          mappedAcousticIdx[firstK] = candidateAdj;
+          isParodiedWord[firstK] = isTrueParodySubstitution(
+            officialWords[firstK].text,
+            cleanAcousticToken(acousticWords[candidateAdj].text)
+          ) ? 1 : 0;
+        } else {
+          mappedAcousticIdx[firstK] = -1;
+          isParodiedWord[firstK] = 0;
+          matchedCount = Math.max(0, matchedCount - 1);
+        }
+      }
     }
   }
   const minRatio = options.minMatchRatio ?? 0.22;

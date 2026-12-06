@@ -1487,12 +1487,23 @@ def run_spot_holes_mode(
             )
             ex0_et = float(existing_lines[i0].get("endTime", fb_et))
             ex1_st = float(existing_lines[i1].get("startTime", fb_st))
+            ex0_mid = 0.5 * (fb_st + ex0_et)
+            ex1_mid = 0.5 * (ex1_st + fb_et)
 
             best_snap: Optional[Dict[str, Any]] = None
             for is_nbr, psim_w, ce in snap_shortlist:
                 wc = len(ce["words"])
-                if len(indices) >= 2 and wc < max(5, int(len(fb_toks) * 0.62)):
+                if len(indices) >= 2 and wc < max(5, int(len(fb_toks) * 0.70)):
                     continue
+                if len(indices) == 1 and ce.get("isSubClause") and len(fb_toks) >= 6 and wc <= len(fb_toks) - 2:
+                    parent_ce = full_parent_by_key.get((ce["songId"], ce["lineIdx"]))
+                    if parent_ce is not None and len(parent_ce["words"]) > wc:
+                        p_sim = max(
+                            score_phonetic_subsequence(parent_ce["words"], fb_toks),
+                            score_phonetic_subsequence(fb_toks, parent_ce["words"]),
+                        )
+                        if p_sim >= 0.65:
+                            continue
                 c_llr, c_st, c_et, _ = score_candidate_with_pronoun_tolerance(
                     rel_b, bf0, frame_sec, ce["words"], vocab, blank_id, tokenizer_fn
                 )
@@ -1501,7 +1512,11 @@ def run_spot_holes_mode(
                 c_dur = c_et - c_st
                 if c_dur < max(0.42, wc * 0.105):
                     continue
-                if len(indices) >= 2 and not (c_st <= ex0_et + 0.10 and c_et >= ex1_st - 0.10):
+                if len(indices) >= 2 and not (
+                    c_st <= ex0_mid + 0.15
+                    and c_et >= ex1_mid - 0.15
+                    and c_dur >= (fb_et - fb_st) * 0.58
+                ):
                     continue
                 c_heard = [
                     w["text"]
