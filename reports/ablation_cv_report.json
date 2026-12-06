@@ -1,0 +1,980 @@
+{
+  "status": "success",
+  "elapsedSec": 218.13,
+  "weightsPath": "C:\\Users\\ezycloudx-admin\\Downloads\\KARASTUDIO_RTX5090_ALL_IN_ONE\\karastudio_joint_scoring_upgrade\\karastudio_src\\python_worker\\joint_weights.json",
+  "weightsSizeBytes": 22906,
+  "source": "trained_pipeline_real_audio_calibrated_ctc",
+  "isNativeCtcOnly": false,
+  "dataset": {
+    "records": 321,
+    "uniqueSongGroups": 226,
+    "totalSyllables": 7082,
+    "listwiseExamples": 7635
+  },
+  "l2GridSearch": [
+    {
+      "l2": 0.002,
+      "cv_mae_ms": 23.27,
+      "cv_pct_le_50ms": 91.06
+    },
+    {
+      "l2": 0.01,
+      "cv_mae_ms": 24.22,
+      "cv_pct_le_50ms": 90.38
+    },
+    {
+      "l2": 0.03,
+      "cv_mae_ms": 25.03,
+      "cv_pct_le_50ms": 89.55
+    },
+    {
+      "l2": 0.08,
+      "cv_mae_ms": 25.64,
+      "cv_pct_le_50ms": 88.96
+    },
+    {
+      "l2": 0.2,
+      "cv_mae_ms": 26.26,
+      "cv_pct_le_50ms": 88.25
+    }
+  ],
+  "bestL2": 0.002,
+  "ablationOutOfFold": {
+    "ctc_only": {
+      "count": 7082,
+      "mae_ms": 28.88,
+      "bias_ms": -10.69,
+      "p50_ms": 17.8,
+      "p90_ms": 66.3,
+      "pct_le_30ms": 72.08,
+      "pct_le_50ms": 85.87,
+      "pct_gt_80ms": 7.79,
+      "pct_gt_100ms": 5.66,
+      "pass2_triggered_records": 0,
+      "rubato_records": 0,
+      "rubato_pass2_violations": 0,
+      "rhythm_cohorts": {
+        "rhythmic_gt_035": {
+          "count": 4410,
+          "mae_ms": 28.0,
+          "p50_ms": 17.46,
+          "p90_ms": 61.68,
+          "pct_le_30ms": 72.88,
+          "pct_le_50ms": 86.6
+        },
+        "rubato_le_035": {
+          "count": 2672,
+          "mae_ms": 30.33,
+          "p50_ms": 18.15,
+          "p90_ms": 71.41,
+          "pct_le_30ms": 70.77,
+          "pct_le_50ms": 84.66
+        }
+      },
+      "per_class": {
+        "fric": {
+          "count": 2492,
+          "mae_ms": 30.83,
+          "p50_ms": 18.99,
+          "p90_ms": 68.83,
+          "pct_le_30ms": 69.3,
+          "pct_le_50ms": 84.75
+        },
+        "stop": {
+          "count": 2076,
+          "mae_ms": 27.43,
+          "p50_ms": 16.6,
+          "p90_ms": 63.29,
+          "pct_le_30ms": 74.37,
+          "pct_le_50ms": 87.14
+        },
+        "son": {
+          "count": 1706,
+          "mae_ms": 28.79,
+          "p50_ms": 18.42,
+          "p90_ms": 65.29,
+          "pct_le_30ms": 71.75,
+          "pct_le_50ms": 85.75
+        },
+        "vow": {
+          "count": 808,
+          "mae_ms": 26.81,
+          "p50_ms": 15.58,
+          "p90_ms": 62.46,
+          "pct_le_30ms": 75.49,
+          "pct_le_50ms": 86.26
+        }
+      }
+    },
+    "rules": {
+      "count": 7082,
+      "mae_ms": 32.15,
+      "bias_ms": -14.73,
+      "p50_ms": 20.2,
+      "p90_ms": 71.74,
+      "pct_le_30ms": 65.25,
+      "pct_le_50ms": 81.84,
+      "pct_gt_80ms": 8.43,
+      "pct_gt_100ms": 5.87,
+      "pass2_triggered_records": 0,
+      "rubato_records": 0,
+      "rubato_pass2_violations": 0,
+      "rhythm_cohorts": {
+        "rhythmic_gt_035": {
+          "count": 4410,
+          "mae_ms": 31.53,
+          "p50_ms": 20.05,
+          "p90_ms": 69.19,
+          "pct_le_30ms": 65.6,
+          "pct_le_50ms": 82.31
+        },
+        "rubato_le_035": {
+          "count": 2672,
+          "mae_ms": 33.18,
+          "p50_ms": 20.33,
+          "p90_ms": 75.04,
+          "pct_le_30ms": 64.67,
+          "pct_le_50ms": 81.06
+        }
+      },
+      "per_class": {
+        "fric": {
+          "count": 2492,
+          "mae_ms": 39.2,
+          "p50_ms": 28.99,
+          "p90_ms": 77.12,
+          "pct_le_30ms": 51.68,
+          "pct_le_50ms": 75.16
+        },
+        "stop": {
+          "count": 2076,
+          "mae_ms": 26.67,
+          "p50_ms": 15.73,
+          "p90_ms": 61.72,
+          "pct_le_30ms": 75.87,
+          "pct_le_50ms": 87.62
+        },
+        "son": {
+          "count": 1706,
+          "mae_ms": 30.29,
+          "p50_ms": 19.05,
+          "p90_ms": 70.14,
+          "pct_le_30ms": 69.11,
+          "pct_le_50ms": 83.64
+        },
+        "vow": {
+          "count": 808,
+          "mae_ms": 28.42,
+          "p50_ms": 17.15,
+          "p90_ms": 67.22,
+          "pct_le_30ms": 71.66,
+          "pct_le_50ms": 83.79
+        }
+      }
+    },
+    "joint_pass1": {
+      "count": 7082,
+      "mae_ms": 23.62,
+      "bias_ms": -5.31,
+      "p50_ms": 15.8,
+      "p90_ms": 48.0,
+      "pct_le_30ms": 77.84,
+      "pct_le_50ms": 90.74,
+      "pct_gt_80ms": 4.6,
+      "pct_gt_100ms": 3.19,
+      "pass2_triggered_records": 0,
+      "rubato_records": 0,
+      "rubato_pass2_violations": 0,
+      "rhythm_cohorts": {
+        "rhythmic_gt_035": {
+          "count": 4410,
+          "mae_ms": 23.02,
+          "p50_ms": 15.56,
+          "p90_ms": 45.99,
+          "pct_le_30ms": 78.48,
+          "pct_le_50ms": 91.59
+        },
+        "rubato_le_035": {
+          "count": 2672,
+          "mae_ms": 24.62,
+          "p50_ms": 16.0,
+          "p90_ms": 52.47,
+          "pct_le_30ms": 76.8,
+          "pct_le_50ms": 89.34
+        }
+      },
+      "per_class": {
+        "fric": {
+          "count": 2492,
+          "mae_ms": 25.16,
+          "p50_ms": 17.99,
+          "p90_ms": 51.25,
+          "pct_le_30ms": 73.48,
+          "pct_le_50ms": 89.37
+        },
+        "stop": {
+          "count": 2076,
+          "mae_ms": 19.57,
+          "p50_ms": 13.02,
+          "p90_ms": 35.11,
+          "pct_le_30ms": 85.55,
+          "pct_le_50ms": 95.04
+        },
+        "son": {
+          "count": 1706,
+          "mae_ms": 25.71,
+          "p50_ms": 16.68,
+          "p90_ms": 54.08,
+          "pct_le_30ms": 75.32,
+          "pct_le_50ms": 88.74
+        },
+        "vow": {
+          "count": 808,
+          "mae_ms": 24.89,
+          "p50_ms": 15.66,
+          "p90_ms": 54.6,
+          "pct_le_30ms": 76.86,
+          "pct_le_50ms": 88.12
+        }
+      }
+    },
+    "joint_pass2": {
+      "count": 7082,
+      "mae_ms": 23.27,
+      "bias_ms": -5.07,
+      "p50_ms": 15.4,
+      "p90_ms": 46.82,
+      "pct_le_30ms": 78.35,
+      "pct_le_50ms": 91.06,
+      "pct_gt_80ms": 4.39,
+      "pct_gt_100ms": 3.09,
+      "pass2_triggered_records": 203,
+      "rubato_records": 118,
+      "rubato_pass2_violations": 0,
+      "rhythm_cohorts": {
+        "rhythmic_gt_035": {
+          "count": 4410,
+          "mae_ms": 22.47,
+          "p50_ms": 14.91,
+          "p90_ms": 44.05,
+          "pct_le_30ms": 79.25,
+          "pct_le_50ms": 92.09
+        },
+        "rubato_le_035": {
+          "count": 2672,
+          "mae_ms": 24.59,
+          "p50_ms": 16.16,
+          "p90_ms": 52.14,
+          "pct_le_30ms": 76.87,
+          "pct_le_50ms": 89.37
+        }
+      },
+      "per_class": {
+        "fric": {
+          "count": 2492,
+          "mae_ms": 24.97,
+          "p50_ms": 17.8,
+          "p90_ms": 50.87,
+          "pct_le_30ms": 73.8,
+          "pct_le_50ms": 89.61
+        },
+        "stop": {
+          "count": 2076,
+          "mae_ms": 19.29,
+          "p50_ms": 13.02,
+          "p90_ms": 34.66,
+          "pct_le_30ms": 86.22,
+          "pct_le_50ms": 95.33
+        },
+        "son": {
+          "count": 1706,
+          "mae_ms": 24.68,
+          "p50_ms": 16.18,
+          "p90_ms": 51.08,
+          "pct_le_30ms": 76.61,
+          "pct_le_50ms": 89.57
+        },
+        "vow": {
+          "count": 808,
+          "mae_ms": 25.23,
+          "p50_ms": 15.96,
+          "p90_ms": 55.31,
+          "pct_le_30ms": 75.87,
+          "pct_le_50ms": 87.75
+        }
+      }
+    }
+  },
+  "realHoldoutEvaluation": {
+    "sixSessionAudit": [
+      {
+        "sessionId": "session_1796030338044_7p314",
+        "title": "Tất Cả Là Hồng Ân -- St Lm. Huy Hoàng -- Tb Sr Hoàng Phương Dòng MTG Vinh -- Official MV Thánh Ca",
+        "durationSec": 351.457,
+        "bpm": 62.5,
+        "sanityPassed": true,
+        "vocalOverlap": 0.9975,
+        "rho": 0.1945,
+        "pass2Used": false,
+        "maxBeatDeltaMs": 0.0
+      },
+      {
+        "sessionId": "session_1796140603312_zfr6a",
+        "title": "PHÁO - PHỐ KHÔNG BUỒN (ft. ĐÀM VĨNH HƯNG) - OFFICIAL VISUALIZER",
+        "durationSec": 197.741,
+        "bpm": 95.24,
+        "sanityPassed": true,
+        "vocalOverlap": 1.0,
+        "rho": 0.1144,
+        "pass2Used": false,
+        "maxBeatDeltaMs": 0.0
+      },
+      {
+        "sessionId": "session_1796204632052_d0wy5",
+        "title": "Gọi Đò",
+        "durationSec": 323.631,
+        "bpm": 120.0,
+        "sanityPassed": true,
+        "vocalOverlap": 1.0,
+        "rho": 0.1482,
+        "pass2Used": false,
+        "maxBeatDeltaMs": 0.0
+      },
+      {
+        "sessionId": "session_1796205162108_5iuqg",
+        "title": "VỀ ĐÂU MÁI TÓC NGƯỜI THƯƠNG (#VĐMTNT) - KHÁNH AN BOLERO - MUSIC VIDEO OFFICIAL 4K",
+        "durationSec": 314.863,
+        "bpm": 125.0,
+        "sanityPassed": true,
+        "vocalOverlap": 1.0,
+        "rho": 0.044,
+        "pass2Used": false,
+        "maxBeatDeltaMs": 0.0
+      },
+      {
+        "sessionId": "session_1796206806971_sv4mi",
+        "title": "MASHUP ROCK THIỆP HỒNG - TÓC TIÊN, MAIQUINN, MUỘII, YEOLAN, ĐÀO TỬ A1J x DTAP - LSX 2025",
+        "durationSec": 337.711,
+        "bpm": 76.92,
+        "sanityPassed": true,
+        "vocalOverlap": 1.0,
+        "rho": 0.0445,
+        "pass2Used": false,
+        "maxBeatDeltaMs": 0.0
+      },
+      {
+        "sessionId": "session_1796206980268_9kxxg",
+        "title": "VIẾT TIẾP CÂU CHUYỆN HÒA BÌNH - TÙNG DƯƠNG - CONCERT QUỐC GIA TỔ QUỐC TRONG TIM",
+        "durationSec": 357.077,
+        "bpm": 65.22,
+        "sanityPassed": true,
+        "vocalOverlap": 1.0,
+        "rho": 0.0783,
+        "pass2Used": false,
+        "maxBeatDeltaMs": 0.0
+      }
+    ],
+    "aggregate4Way": {
+      "ctc_only": {
+        "mode": "ctc_only",
+        "count": 1765,
+        "mae_ms": 39.06,
+        "bias_ms": -11.8,
+        "p50_ms": 19.0,
+        "p90_ms": 91.0,
+        "pct_le_30ms": 66.4,
+        "pct_le_50ms": 82.32,
+        "pct_gt_80ms": 11.39,
+        "pct_gt_100ms": 9.18,
+        "pass2_triggered_records": 0,
+        "rubato_records": 0,
+        "rubato_pass2_violations": 0,
+        "rhythm_cohorts": {
+          "rhythmic_gt_035": {
+            "count": 0,
+            "mae_ms": 0.0,
+            "p50_ms": 0.0,
+            "p90_ms": 0.0,
+            "pct_le_30ms": 0.0,
+            "pct_le_50ms": 0.0
+          },
+          "rubato_le_035": {
+            "count": 1765,
+            "mae_ms": 39.06,
+            "p50_ms": 19.0,
+            "p90_ms": 91.0,
+            "pct_le_30ms": 66.4,
+            "pct_le_50ms": 82.32
+          }
+        },
+        "per_class": {
+          "fric": {
+            "count": 665,
+            "mae_ms": 36.56,
+            "p50_ms": 22.0,
+            "p90_ms": 80.0,
+            "pct_le_30ms": 60.45,
+            "pct_le_50ms": 80.9
+          },
+          "stop": {
+            "count": 527,
+            "mae_ms": 25.33,
+            "p50_ms": 14.0,
+            "p90_ms": 38.4,
+            "pct_le_30ms": 80.83,
+            "pct_le_50ms": 93.74
+          },
+          "son": {
+            "count": 409,
+            "mae_ms": 49.3,
+            "p50_ms": 20.0,
+            "p90_ms": 170.6,
+            "pct_le_30ms": 66.75,
+            "pct_le_50ms": 79.95
+          },
+          "vow": {
+            "count": 164,
+            "mae_ms": 67.79,
+            "p50_ms": 39.5,
+            "p90_ms": 162.0,
+            "pct_le_30ms": 43.29,
+            "pct_le_50ms": 57.32
+          }
+        },
+        "per_genre": {
+          "Mashup Rock Thiệp Hồng (Rock/Mashup)": {
+            "count": 567,
+            "mae_ms": 34.4,
+            "p50_ms": 18.0,
+            "p90_ms": 70.4,
+            "pct_le_50ms": 86.77
+          },
+          "Pháo - Phố Không Buồn (Rap nhanh)": {
+            "count": 617,
+            "mae_ms": 33.6,
+            "p50_ms": 17.0,
+            "p90_ms": 64.0,
+            "pct_le_50ms": 87.36
+          },
+          "Tất Cả Là Hồng Ân (Thánh ca chậm)": {
+            "count": 381,
+            "mae_ms": 60.94,
+            "p50_ms": 28.0,
+            "p90_ms": 176.0,
+            "pct_le_50ms": 64.83
+          },
+          "Về Đâu Mái Tóc Người Thương (Bolero chậm)": {
+            "count": 200,
+            "mae_ms": 27.43,
+            "p50_ms": 21.0,
+            "p90_ms": 54.3,
+            "pct_le_50ms": 87.5
+          }
+        }
+      },
+      "rules": {
+        "mode": "rules",
+        "count": 1765,
+        "mae_ms": 42.02,
+        "bias_ms": -16.13,
+        "p50_ms": 21.0,
+        "p90_ms": 100.0,
+        "pct_le_30ms": 61.59,
+        "pct_le_50ms": 78.02,
+        "pct_gt_80ms": 12.58,
+        "pct_gt_100ms": 10.03,
+        "pass2_triggered_records": 0,
+        "rubato_records": 0,
+        "rubato_pass2_violations": 0,
+        "rhythm_cohorts": {
+          "rhythmic_gt_035": {
+            "count": 0,
+            "mae_ms": 0.0,
+            "p50_ms": 0.0,
+            "p90_ms": 0.0,
+            "pct_le_30ms": 0.0,
+            "pct_le_50ms": 0.0
+          },
+          "rubato_le_035": {
+            "count": 1765,
+            "mae_ms": 42.02,
+            "p50_ms": 21.0,
+            "p90_ms": 100.0,
+            "pct_le_30ms": 61.59,
+            "pct_le_50ms": 78.02
+          }
+        },
+        "per_class": {
+          "fric": {
+            "count": 665,
+            "mae_ms": 42.93,
+            "p50_ms": 30.0,
+            "p90_ms": 94.8,
+            "pct_le_30ms": 50.38,
+            "pct_le_50ms": 72.33
+          },
+          "stop": {
+            "count": 527,
+            "mae_ms": 25.21,
+            "p50_ms": 13.0,
+            "p90_ms": 40.0,
+            "pct_le_30ms": 80.83,
+            "pct_le_50ms": 93.36
+          },
+          "son": {
+            "count": 409,
+            "mae_ms": 51.04,
+            "p50_ms": 21.0,
+            "p90_ms": 181.2,
+            "pct_le_30ms": 64.3,
+            "pct_le_50ms": 77.02
+          },
+          "vow": {
+            "count": 164,
+            "mae_ms": 69.9,
+            "p50_ms": 44.0,
+            "p90_ms": 162.0,
+            "pct_le_30ms": 38.41,
+            "pct_le_50ms": 54.27
+          }
+        },
+        "per_genre": {
+          "Mashup Rock Thiệp Hồng (Rock/Mashup)": {
+            "count": 567,
+            "mae_ms": 37.82,
+            "p50_ms": 20.0,
+            "p90_ms": 77.0,
+            "pct_le_50ms": 81.13
+          },
+          "Pháo - Phố Không Buồn (Rap nhanh)": {
+            "count": 617,
+            "mae_ms": 36.14,
+            "p50_ms": 20.0,
+            "p90_ms": 72.4,
+            "pct_le_50ms": 82.98
+          },
+          "Tất Cả Là Hồng Ân (Thánh ca chậm)": {
+            "count": 381,
+            "mae_ms": 65.1,
+            "p50_ms": 30.0,
+            "p90_ms": 186.0,
+            "pct_le_50ms": 61.42
+          },
+          "Về Đâu Mái Tóc Người Thương (Bolero chậm)": {
+            "count": 200,
+            "mae_ms": 28.14,
+            "p50_ms": 18.4,
+            "p90_ms": 60.0,
+            "pct_le_50ms": 85.5
+          }
+        }
+      },
+      "joint_pass1": {
+        "mode": "joint_pass1",
+        "count": 1765,
+        "mae_ms": 37.73,
+        "bias_ms": -8.17,
+        "p50_ms": 19.0,
+        "p90_ms": 85.8,
+        "pct_le_30ms": 67.82,
+        "pct_le_50ms": 83.4,
+        "pct_gt_80ms": 10.37,
+        "pct_gt_100ms": 8.56,
+        "pass2_triggered_records": 0,
+        "rubato_records": 0,
+        "rubato_pass2_violations": 0,
+        "rhythm_cohorts": {
+          "rhythmic_gt_035": {
+            "count": 0,
+            "mae_ms": 0.0,
+            "p50_ms": 0.0,
+            "p90_ms": 0.0,
+            "pct_le_30ms": 0.0,
+            "pct_le_50ms": 0.0
+          },
+          "rubato_le_035": {
+            "count": 1765,
+            "mae_ms": 37.73,
+            "p50_ms": 19.0,
+            "p90_ms": 85.8,
+            "pct_le_30ms": 67.82,
+            "pct_le_50ms": 83.4
+          }
+        },
+        "per_class": {
+          "fric": {
+            "count": 665,
+            "mae_ms": 34.08,
+            "p50_ms": 21.0,
+            "p90_ms": 67.0,
+            "pct_le_30ms": 63.01,
+            "pct_le_50ms": 83.61
+          },
+          "stop": {
+            "count": 527,
+            "mae_ms": 24.89,
+            "p50_ms": 13.0,
+            "p90_ms": 39.4,
+            "pct_le_30ms": 82.35,
+            "pct_le_50ms": 93.55
+          },
+          "son": {
+            "count": 409,
+            "mae_ms": 48.66,
+            "p50_ms": 20.0,
+            "p90_ms": 166.0,
+            "pct_le_30ms": 66.75,
+            "pct_le_50ms": 79.95
+          },
+          "vow": {
+            "count": 164,
+            "mae_ms": 66.48,
+            "p50_ms": 40.0,
+            "p90_ms": 153.4,
+            "pct_le_30ms": 43.29,
+            "pct_le_50ms": 58.54
+          }
+        },
+        "per_genre": {
+          "Mashup Rock Thiệp Hồng (Rock/Mashup)": {
+            "count": 567,
+            "mae_ms": 34.34,
+            "p50_ms": 19.0,
+            "p90_ms": 66.4,
+            "pct_le_50ms": 86.42
+          },
+          "Pháo - Phố Không Buồn (Rap nhanh)": {
+            "count": 617,
+            "mae_ms": 31.78,
+            "p50_ms": 17.0,
+            "p90_ms": 57.0,
+            "pct_le_50ms": 88.98
+          },
+          "Tất Cả Là Hồng Ân (Thánh ca chậm)": {
+            "count": 381,
+            "mae_ms": 59.46,
+            "p50_ms": 27.0,
+            "p90_ms": 176.0,
+            "pct_le_50ms": 66.93
+          },
+          "Về Đâu Mái Tóc Người Thương (Bolero chậm)": {
+            "count": 200,
+            "mae_ms": 24.29,
+            "p50_ms": 18.0,
+            "p90_ms": 50.1,
+            "pct_le_50ms": 89.0
+          }
+        }
+      },
+      "joint_pass2": {
+        "mode": "joint_pass2",
+        "count": 1765,
+        "mae_ms": 37.73,
+        "bias_ms": -8.17,
+        "p50_ms": 19.0,
+        "p90_ms": 85.8,
+        "pct_le_30ms": 67.82,
+        "pct_le_50ms": 83.4,
+        "pct_gt_80ms": 10.37,
+        "pct_gt_100ms": 8.56,
+        "pass2_triggered_records": 0,
+        "rubato_records": 4,
+        "rubato_pass2_violations": 0,
+        "rhythm_cohorts": {
+          "rhythmic_gt_035": {
+            "count": 0,
+            "mae_ms": 0.0,
+            "p50_ms": 0.0,
+            "p90_ms": 0.0,
+            "pct_le_30ms": 0.0,
+            "pct_le_50ms": 0.0
+          },
+          "rubato_le_035": {
+            "count": 1765,
+            "mae_ms": 37.73,
+            "p50_ms": 19.0,
+            "p90_ms": 85.8,
+            "pct_le_30ms": 67.82,
+            "pct_le_50ms": 83.4
+          }
+        },
+        "per_class": {
+          "fric": {
+            "count": 665,
+            "mae_ms": 34.08,
+            "p50_ms": 21.0,
+            "p90_ms": 67.0,
+            "pct_le_30ms": 63.01,
+            "pct_le_50ms": 83.61
+          },
+          "stop": {
+            "count": 527,
+            "mae_ms": 24.89,
+            "p50_ms": 13.0,
+            "p90_ms": 39.4,
+            "pct_le_30ms": 82.35,
+            "pct_le_50ms": 93.55
+          },
+          "son": {
+            "count": 409,
+            "mae_ms": 48.66,
+            "p50_ms": 20.0,
+            "p90_ms": 166.0,
+            "pct_le_30ms": 66.75,
+            "pct_le_50ms": 79.95
+          },
+          "vow": {
+            "count": 164,
+            "mae_ms": 66.48,
+            "p50_ms": 40.0,
+            "p90_ms": 153.4,
+            "pct_le_30ms": 43.29,
+            "pct_le_50ms": 58.54
+          }
+        },
+        "per_genre": {
+          "Mashup Rock Thiệp Hồng (Rock/Mashup)": {
+            "count": 567,
+            "mae_ms": 34.34,
+            "p50_ms": 19.0,
+            "p90_ms": 66.4,
+            "pct_le_50ms": 86.42
+          },
+          "Pháo - Phố Không Buồn (Rap nhanh)": {
+            "count": 617,
+            "mae_ms": 31.78,
+            "p50_ms": 17.0,
+            "p90_ms": 57.0,
+            "pct_le_50ms": 88.98
+          },
+          "Tất Cả Là Hồng Ân (Thánh ca chậm)": {
+            "count": 381,
+            "mae_ms": 59.46,
+            "p50_ms": 27.0,
+            "p90_ms": 176.0,
+            "pct_le_50ms": 66.93
+          },
+          "Về Đâu Mái Tóc Người Thương (Bolero chậm)": {
+            "count": 200,
+            "mae_ms": 24.29,
+            "p50_ms": 18.0,
+            "p90_ms": 50.1,
+            "pct_le_50ms": 89.0
+          }
+        }
+      }
+    },
+    "perSong4Way": [
+      {
+        "sessionId": "session_1796030338044_7p314",
+        "song": "Tất Cả Là Hồng Ân (Thánh ca chậm)",
+        "ctc_only": {
+          "count": 381,
+          "mae_ms": 60.94,
+          "p50_ms": 28.0,
+          "p90_ms": 176.0,
+          "pct_le_30ms": 52.76,
+          "pct_le_50ms": 64.83
+        },
+        "rules": {
+          "count": 381,
+          "mae_ms": 65.1,
+          "p50_ms": 30.0,
+          "p90_ms": 186.0,
+          "pct_le_30ms": 50.39,
+          "pct_le_50ms": 61.42
+        },
+        "joint_pass1": {
+          "count": 381,
+          "mae_ms": 59.46,
+          "p50_ms": 27.0,
+          "p90_ms": 176.0,
+          "pct_le_30ms": 54.07,
+          "pct_le_50ms": 66.93
+        },
+        "joint_pass2": {
+          "count": 381,
+          "mae_ms": 59.46,
+          "p50_ms": 27.0,
+          "p90_ms": 176.0,
+          "pct_le_30ms": 54.07,
+          "pct_le_50ms": 66.93
+        }
+      },
+      {
+        "sessionId": "session_1796140603312_zfr6a",
+        "song": "Pháo - Phố Không Buồn (Rap nhanh)",
+        "ctc_only": {
+          "count": 617,
+          "mae_ms": 33.6,
+          "p50_ms": 17.0,
+          "p90_ms": 64.0,
+          "pct_le_30ms": 70.66,
+          "pct_le_50ms": 87.36
+        },
+        "rules": {
+          "count": 617,
+          "mae_ms": 36.14,
+          "p50_ms": 20.0,
+          "p90_ms": 72.4,
+          "pct_le_30ms": 64.83,
+          "pct_le_50ms": 82.98
+        },
+        "joint_pass1": {
+          "count": 617,
+          "mae_ms": 31.78,
+          "p50_ms": 17.0,
+          "p90_ms": 57.0,
+          "pct_le_30ms": 72.61,
+          "pct_le_50ms": 88.98
+        },
+        "joint_pass2": {
+          "count": 617,
+          "mae_ms": 31.78,
+          "p50_ms": 17.0,
+          "p90_ms": 57.0,
+          "pct_le_30ms": 72.61,
+          "pct_le_50ms": 88.98
+        }
+      },
+      {
+        "sessionId": "session_1796205162108_5iuqg",
+        "song": "Về Đâu Mái Tóc Người Thương (Bolero chậm)",
+        "ctc_only": {
+          "count": 200,
+          "mae_ms": 27.43,
+          "p50_ms": 21.0,
+          "p90_ms": 54.3,
+          "pct_le_30ms": 65.5,
+          "pct_le_50ms": 87.5
+        },
+        "rules": {
+          "count": 200,
+          "mae_ms": 28.14,
+          "p50_ms": 18.4,
+          "p90_ms": 60.0,
+          "pct_le_30ms": 65.5,
+          "pct_le_50ms": 85.5
+        },
+        "joint_pass1": {
+          "count": 200,
+          "mae_ms": 24.29,
+          "p50_ms": 18.0,
+          "p90_ms": 50.1,
+          "pct_le_30ms": 68.0,
+          "pct_le_50ms": 89.0
+        },
+        "joint_pass2": {
+          "count": 200,
+          "mae_ms": 24.29,
+          "p50_ms": 18.0,
+          "p90_ms": 50.1,
+          "pct_le_30ms": 68.0,
+          "pct_le_50ms": 89.0
+        }
+      },
+      {
+        "sessionId": "session_1796206806971_sv4mi",
+        "song": "Mashup Rock Thiệp Hồng (Rock/Mashup)",
+        "ctc_only": {
+          "count": 567,
+          "mae_ms": 34.4,
+          "p50_ms": 18.0,
+          "p90_ms": 70.4,
+          "pct_le_30ms": 71.25,
+          "pct_le_50ms": 86.77
+        },
+        "rules": {
+          "count": 567,
+          "mae_ms": 37.82,
+          "p50_ms": 20.0,
+          "p90_ms": 77.0,
+          "pct_le_30ms": 64.2,
+          "pct_le_50ms": 81.13
+        },
+        "joint_pass1": {
+          "count": 567,
+          "mae_ms": 34.34,
+          "p50_ms": 19.0,
+          "p90_ms": 66.4,
+          "pct_le_30ms": 71.78,
+          "pct_le_50ms": 86.42
+        },
+        "joint_pass2": {
+          "count": 567,
+          "mae_ms": 34.34,
+          "p50_ms": 19.0,
+          "p90_ms": 66.4,
+          "pct_le_30ms": 71.78,
+          "pct_le_50ms": 86.42
+        }
+      }
+    ]
+  },
+  "topFeatures": [
+    [
+      "d_conf_x_abs_dt",
+      -2.4661
+    ],
+    [
+      "c_cls2_x_c_min",
+      1.1312
+    ],
+    [
+      "a_h_at",
+      1.1267
+    ],
+    [
+      "c_cls0_x_c_min",
+      -1.1227
+    ],
+    [
+      "c_cls1_x_is_e",
+      1.0849
+    ],
+    [
+      "a_is_e",
+      0.9809
+    ],
+    [
+      "a_mel_flux_at",
+      0.9576
+    ],
+    [
+      "c_cls0_x_h_pre",
+      0.8803
+    ],
+    [
+      "d_abs_dt",
+      -0.8218
+    ],
+    [
+      "c_cls3_x_is_e",
+      -0.7635
+    ],
+    [
+      "f_g1_gauss",
+      0.7338
+    ],
+    [
+      "a_valley_post",
+      0.7168
+    ],
+    [
+      "a_rise_120ms",
+      0.7015
+    ],
+    [
+      "f_g1_lin",
+      -0.6898
+    ],
+    [
+      "b_lv_abs",
+      0.6895
+    ]
+  ],
+  "auditSummary": {
+    "totalAuditEntries": 0,
+    "sampleEntries": []
+  }
+}

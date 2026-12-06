@@ -1,0 +1,6 @@
+{
+  "enabled": true,
+  "label": "NT - Singing 30K (Whisper + Wav2Vec2 CTC)",
+  "faster_whisper_dir": "../../../runtime/custom_models/NT_whisper_singing_30k_ct2",
+  "wav2vec2_ctc_dir": "../../../runtime/custom_models/NT_wav2vec2_vn_30k_ctc"
+}

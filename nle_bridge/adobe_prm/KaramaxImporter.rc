@@ -1,0 +1,10 @@
+// Karamax Studio — Adobe MediaCore Importer Resource (Premiere Pro & After Effects)
+// Registers unique FourCC 'KMX_' for After Effects + Premiere Pro plugin discovery.
+
+#define KMX_ 0x4b4d585fL
+
+1000 IMPT DISCARDABLE
+BEGIN
+	0x0000
+	KMX_
+END

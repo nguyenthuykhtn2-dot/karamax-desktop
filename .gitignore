@@ -1,0 +1,43 @@
+# Dependencies & Caches
+node_modules/
+nle_bridge/frame_server/node_modules/
+__pycache__/
+*.pyc
+*.pyo
+
+# Native C++ build artifacts (keep .prm and source only)
+nle_bridge/adobe_prm/build/*.obj
+nle_bridge/adobe_prm/build/*.lib
+nle_bridge/adobe_prm/build/*.exp
+nle_bridge/adobe_prm/build/*.res
+
+# Manual backups & temporary runtime data
+*.bak
+*.bak_*
+backups/
+temp/
+uploads/
+output/
+
+# Secrets & personal workspace data
+.env
+.env.*
+config.json
+projects/workspace_autosave.json
+projects/batch_state.json
+projects/batch/
+
+# Heavy binary models & media files
+*.ckpt
+*.onnx
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.wav
+*.mp3
+*.flac
+*.mp4
+*.mkv
+*.mov
+*.kmx
