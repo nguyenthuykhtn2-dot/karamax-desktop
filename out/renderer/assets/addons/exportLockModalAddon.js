@@ -21,42 +21,22 @@ function formatClock(totalSec) {
 }
 
 function forceStopAllPlayback() {
-  try {
-    window.dispatchEvent(new CustomEvent("karastudio:pause"));
-  } catch {
-    // Ignore
-  }
+  try { window.dispatchEvent(new CustomEvent("karastudio:pause")); } catch { /* ignore */ }
   try {
     const st = useStudioStore.getState();
-    if (st && st.isPlaying && typeof st.setPlayback === "function") {
-      st.setPlayback({ isPlaying: false });
-    }
-  } catch {
-    // Ignore
-  }
+    if (st?.isPlaying && typeof st.setPlayback === "function") st.setPlayback({ isPlaying: false });
+  } catch { /* ignore */ }
   try {
-    const mediaEls = document.querySelectorAll("video, audio");
-    for (const el of mediaEls) {
-      if (el && typeof el.pause === "function" && !el.paused) {
-        el.pause();
-      }
+    for (const el of document.querySelectorAll("video, audio")) {
+      if (el && typeof el.pause === "function" && !el.paused) el.pause();
     }
-  } catch {
-    // Ignore
-  }
+  } catch { /* ignore */ }
 }
 
 function resolveExportSpecSummary(st) {
   const cfg = st?.exportConfig || {};
   const fm = String(cfg.formatMode || "mp4_h264").toLowerCase();
-  const codec =
-    fm === "alpha_prores4444"
-      ? "ProRes Alpha"
-      : fm === "alpha_qtrle"
-      ? "QTRLE Alpha"
-      : fm.includes("hevc")
-      ? "HEVC"
-      : "H.264";
+  const codec = fm === "alpha_prores4444" ? "ProRes Alpha" : fm === "alpha_qtrle" ? "QTRLE Alpha" : fm.includes("hevc") ? "HEVC" : "H.264";
   const ext = fm === "alpha_prores4444" || fm.startsWith("mov_") || fm === "alpha_qtrle" ? "MOV" : "MP4";
   const fps = Number(cfg.fps) || 60;
   const resRaw = String(cfg.resolution || "1080p").toLowerCase();
@@ -115,12 +95,10 @@ function createExportModalDom() {
   const backdrop = document.createElement("div");
   backdrop.id = "kmx-export-modal-backdrop";
   backdrop.setAttribute("role", "dialog");
-  backdrop.setAttribute("aria-modal", "true");
   backdrop.setAttribute("aria-labelledby", "kmx-em-title-id");
 
   const modal = document.createElement("div");
   modal.id = "kmx-export-modal";
-  modal.className = "ks-modal";
 
   const head = document.createElement("div");
   head.className = "kmx-em-head";
@@ -228,7 +206,6 @@ function createExportModalDom() {
   modal.appendChild(body);
   modal.appendChild(foot);
   backdrop.appendChild(modal);
-  document.body.appendChild(backdrop);
 
   return {
     backdrop,
@@ -283,7 +260,10 @@ function initExportLockModal() {
     finishedOutputPath = null;
     cancelRequested = false;
     ui.backdrop.classList.remove("is-open");
+    ui.backdrop.removeAttribute("aria-modal");
     ui.modal.classList.remove("is-done");
+    ui.modal.classList.remove("ks-modal");
+    if (ui.backdrop.parentNode) ui.backdrop.parentNode.removeChild(ui.backdrop);
   };
 
   const openForRender = (st) => {
@@ -315,6 +295,9 @@ function initExportLockModal() {
     ui.openFolderBtn.style.display = "none";
     ui.closeBtn.style.display = "none";
 
+    ui.backdrop.setAttribute("aria-modal", "true");
+    ui.modal.classList.add("ks-modal");
+    if (!ui.backdrop.parentNode) document.body.appendChild(ui.backdrop);
     ui.backdrop.classList.add("is-open");
     if (document.activeElement && typeof document.activeElement.blur === "function") {
       document.activeElement.blur();
