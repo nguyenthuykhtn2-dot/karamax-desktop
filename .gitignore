@@ -41,3 +41,4 @@ projects/batch/
 *.mkv
 *.mov
 *.kmx
+projects/template_config.json
