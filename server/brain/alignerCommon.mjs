@@ -338,17 +338,32 @@ function pickBestCandidate(candidates, whisperLines = [], songHint = "") {
   return best;
 }
 var METADATA_LINE_RE = /^(?:bài\s*hát|ca\s*s[ĩi]|sáng\s*tác|nhạc\s*s[ĩi]|trình\s*bày|thể\s*hiện|lời\s*(?:bài\s*hát)?|nhạc|lyric(?:s)?|title|artist|album|composer|author|by|made\s+by|karaoke)\s*[:：\-]/i;
+var MUSICAL_KEY_META_RE = /^(?:key(?:\s*g[ốo]c)?|tone(?:\s*g[ốo]c)?|t[ôo]ng(?:\s*g[ốo]c)?|tempo|bpm|capo)\b[\s:.\-–—]*[a-g0-9#b\s/mM]{0,16}$/i;
+var MASHUP_HEADER_META_RE = /^(?:mash\s*up|li[êe]n\s*kh[úu]c)\s+\d+\s*(?:b[àa]i|ca\s*kh[úu]c)\b/i;
 var SECTION_HEADER_RE = /^(?:[\[(]?\s*(?:(?:pre[\s-]?)?chorus|verse|bridge|intro|outro|hook|rap|interlude|coda|refrain|ending|đk|điệp\s*khúc|đoạn|lời|mở\s*đầu|kết|tăng\s*tone|lên\s*tone|tone\s*up|key\s*change|giang\s*tấu|nhạc\s*dạo|guitar\s*solo|solo)(?:\s*\d+)?\s*(?:[:：\-])?\s*[\])]?|\[\s*(?:(?:pre[\s-]?)?chorus|verse|bridge|intro|outro|hook|rap|interlude|coda|refrain|ending|đk|điệp\s*khúc)(?:\s*\d+)?\s*[:：\-][^\]]+\])$/i;
 var REPEAT_MARKER_ONLY_RE = /^[\[(]?\s*(?:x\s*\d+|\d+\s*x|\d+\s*lần)\s*[\])]?$/i;
+function isAllCapsSongHeaderLine(text) {
+  const t = (text || "").normalize("NFC").trim();
+  if (!t || !/[:：]\s*$/.test(t)) return false;
+  const body = t.replace(/[:：]\s*$/, "").trim();
+  if (!body) return false;
+  const words = body.split(/\s+/).filter(Boolean);
+  if (words.length === 0 || words.length > 9) return false;
+  const letters = body.replace(/[^\p{L}]/gu, "");
+  if (letters.length < 2) return false;
+  return letters === letters.toLocaleUpperCase("vi-VN") && letters !== letters.toLocaleLowerCase("vi-VN");
+}
 function isSectionHeaderLine(text) {
   const t = (text || "").trim();
   if (!t) return true;
-  return SECTION_HEADER_RE.test(t) || REPEAT_MARKER_ONLY_RE.test(t);
+  return SECTION_HEADER_RE.test(t) || REPEAT_MARKER_ONLY_RE.test(t) || isAllCapsSongHeaderLine(t);
 }
 function isMetadataCreditLine(text) {
   const t = (text || "").trim();
   if (!t) return true;
   if (METADATA_LINE_RE.test(t)) return true;
+  if (MUSICAL_KEY_META_RE.test(t)) return true;
+  if (MASHUP_HEADER_META_RE.test(t)) return true;
   if (isSectionHeaderLine(t)) return true;
   if (/https?:\/\/|www\./i.test(t)) return true;
   return false;
@@ -1680,6 +1695,7 @@ export {
   flattenWhisperToAcousticWords,
   hasConsecutiveWordStutter,
   hasDjTailEcho,
+  isAllCapsSongHeaderLine,
   isIsolatedShortVocalChop,
   isLrclibCandidateValid,
   isMetadataCreditLine,

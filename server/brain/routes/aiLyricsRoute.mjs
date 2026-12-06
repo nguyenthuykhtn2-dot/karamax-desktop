@@ -303,7 +303,12 @@ export function registerAiLyricsRoute(router, ctx, runners) {
             multiCustom,
             whisperLines,
             whisperLines[0]?.role || "Nam",
-            { vocalActivity, isCustomLyricsPool: true, isCloudAsr: usedGeminiAsr }
+            {
+              vocalActivity,
+              isCustomLyricsPool: true,
+              isCloudAsr: usedGeminiAsr,
+              includeUnmatchedFallback: effectiveSmartFuseCustom
+            }
           );
           if (mRes.segments.length > 0) {
             finalLines = mRes.lines;
@@ -330,7 +335,8 @@ export function registerAiLyricsRoute(router, ctx, runners) {
             const probeMashup = alignMashupWithWhisper([customCandidate], whisperLines, defaultRole, {
               vocalActivity,
               isCustomLyricsPool: false,
-              isCloudAsr: usedGeminiAsr
+              isCloudAsr: usedGeminiAsr,
+              includeUnmatchedFallback: effectiveSmartFuseCustom
             });
             const unconsumedWords = probeMashup.totalWordCount - probeMashup.consumedWordCount;
             const unconsumedRatio = unconsumedWords / Math.max(1, probeMashup.totalWordCount);
@@ -359,7 +365,8 @@ export function registerAiLyricsRoute(router, ctx, runners) {
                   const mergedRes = alignMashupWithWhisper(workingCustomPool, whisperLines, defaultRole, {
                     vocalActivity,
                     isCustomLyricsPool: true,
-                    isCloudAsr: usedGeminiAsr
+                    isCloudAsr: usedGeminiAsr,
+                    includeUnmatchedFallback: effectiveSmartFuseCustom
                   });
                   if (mergedRes.segments.length > 0 && mergedRes.consumedWordCount > probeMashup.consumedWordCount + 10) {
                     mRes = mergedRes;
@@ -652,7 +659,8 @@ export function registerAiLyricsRoute(router, ctx, runners) {
             if (activePoolIsMashup) {
               const reAligned = alignMashupWithWhisper(activeCandidatePool, enrichedWhisper, defaultRole, {
                 vocalActivity,
-                isCustomLyricsPool: activePoolIsCustom
+                isCustomLyricsPool: activePoolIsCustom,
+                includeUnmatchedFallback: !activePoolIsCustom || effectiveSmartFuseCustom
               });
               if (reAligned.segments.length > 0 && (reAligned.matchedLines.length > officialMatchedLines.length || reAligned.matchedLines.length === officialMatchedLines.length && reAligned.consumedWordCount >= reAligned.lines.length)) {
                 finalLines = reAligned.lines;

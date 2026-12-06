@@ -1,6 +1,6 @@
 import { stripChordNotationFromText } from "../../../shared/chordCleaner.mjs";
 import { tokenizeLyricWords } from "../../local/subtitles.mjs";
-import { cleanAcousticToken, extractSongMetadata, isStrongTitleMatch, normalizeVi, stripLrcTimestamps } from "../alignerCommon.mjs";
+import { cleanAcousticToken, extractSongMetadata, isAllCapsSongHeaderLine, isMetadataCreditLine, isStrongTitleMatch, normalizeVi, stripLrcTimestamps } from "../alignerCommon.mjs";
 import { searchLoiNhacSongCandidates } from "../loiNhacSong.mjs";
 import { fetchLyricsCandidatePool } from "../lyricsAligner.mjs";
 
@@ -141,10 +141,17 @@ function parseCustomMultiSongText(rawText) {
   const blocks = [];
   let curTitle = "B\xE0i 1";
   let curLines = [];
+  const titleCounts = /* @__PURE__ */ new Map();
   const pushBlock = () => {
-    const body = curLines.join("\n").trim();
+    const cleanBodyLines = curLines.filter((l) => l.trim() && !isMetadataCreditLine(l));
+    const body = cleanBodyLines.join("\n").trim();
     if (body.length >= 20) {
-      blocks.push({ title: curTitle, lines: [...curLines] });
+      const baseTitle = (curTitle || `B\xE0i ${blocks.length + 1}`).trim();
+      const normKey = normalizeVi(baseTitle) || baseTitle.toLowerCase();
+      const prevCount = titleCounts.get(normKey) || 0;
+      titleCounts.set(normKey, prevCount + 1);
+      const finalTitle = prevCount > 0 ? `${baseTitle} (Ph\u1EA7n ${prevCount + 1})` : baseTitle;
+      blocks.push({ title: finalTitle, lines: cleanBodyLines });
     }
     curLines = [];
   };
@@ -165,6 +172,15 @@ function parseCustomMultiSongText(rawText) {
       pushBlock();
       const extracted = (headerM[1] || rawLine.replace(/^\[|\]$/g, "")).trim();
       curTitle = extracted || `B\xE0i ${blocks.length + 1}`;
+      continue;
+    }
+    if (isAllCapsSongHeaderLine(rawLine)) {
+      pushBlock();
+      const extractedTitle = rawLine.trim().replace(/[:：]\s*$/, "").trim();
+      curTitle = extractedTitle || `B\xE0i ${blocks.length + 1}`;
+      continue;
+    }
+    if (isMetadataCreditLine(rawLine)) {
       continue;
     }
     curLines.push(rawLine);

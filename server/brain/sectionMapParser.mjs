@@ -139,14 +139,36 @@ function mergeRecoveredLinesIntoTimeline(existingLines, recoveredLines) {
     const conflictsOfficial = base.some((ex) => {
       if (ex._isWhisperFallback) return false;
       const ov = Math.min(rEt, ex.endTime) - Math.max(rSt, ex.startTime);
-      if (ov <= 0) return false;
-      const minDur = Math.max(0.25, Math.min(rEt - rSt, ex.endTime - ex.startTime));
-      return ov / minDur >= 0.35;
+      if (ov > 0) {
+        const minDur = Math.max(0.25, Math.min(rEt - rSt, ex.endTime - ex.startTime));
+        if (ov / minDur >= 0.35) return true;
+      }
+      // Prevent accidental back-to-back duplicate insertion of the exact same official line during hole recovery
+      const recNorm = normalizeVi(rec.text);
+      const exNorm = normalizeVi(ex.text);
+      if (recNorm && recNorm === exNorm && recNorm.split(" ").length >= 4) {
+        const edgeGap = Math.max(rSt - ex.endTime, ex.startTime - rEt);
+        const recDur = rEt - rSt;
+        const exDur = ex.endTime - ex.startTime;
+        if (edgeGap <= 0.85 && (recDur < 2.2 || exDur < 2.2)) {
+          return true;
+        }
+      }
+      return false;
     });
     if (conflictsOfficial) continue;
     const conflictsAccepted = accepted.some((ac) => {
       const ov = Math.min(rEt, ac.endTime) - Math.max(rSt, ac.startTime);
-      return ov > 0.2;
+      if (ov > 0.2) return true;
+      const recNorm = normalizeVi(rec.text);
+      const acNorm = normalizeVi(ac.text);
+      if (recNorm && recNorm === acNorm && recNorm.split(" ").length >= 4) {
+        const edgeGap = Math.max(rSt - ac.endTime, ac.startTime - rEt);
+        if (edgeGap <= 0.85 && (rEt - rSt < 2.2 || ac.endTime - ac.startTime < 2.2)) {
+          return true;
+        }
+      }
+      return false;
     });
     if (conflictsAccepted) continue;
     accepted.push({ ...rec, _isWhisperFallback: false });

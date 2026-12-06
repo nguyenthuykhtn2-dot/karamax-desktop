@@ -100,6 +100,9 @@ var VI_HARD_NO_END = /* @__PURE__ */ new Set([
   "hoặc",
   "rằng",
   "hay",
+  "thì",
+  "dành",
+  "sao",
   // Prepositions / relational heads
   "của",
   "cho",
@@ -507,6 +510,47 @@ var VI_INSEPARABLE_BIGRAMS = /* @__PURE__ */ new Set([
   "lam loi",
   "thoi gian",
   "han gan",
+  "chua lanh",
+  "trat nhip",
+  "khu hoi",
+  "nhoi long",
+  "chu re",
+  "nua voi",
+  "lam dau",
+  "be dau",
+  "dam sau",
+  "vung ve",
+  "bao giong",
+  "heo may",
+  "vut qua",
+  "man mua",
+  "nu cuoi",
+  "tiec nuoi",
+  "an tinh",
+  "so day",
+  "vu quy",
+  "sang giau",
+  "ke toi",
+  "co loi",
+  "quay buoc",
+  "nhe nhang",
+  "con gio",
+  "troi xa",
+  "ngung nho",
+  "phep mau",
+  "yen binh",
+  "nep minh",
+  "sai ten",
+  "to hong",
+  "sai loi",
+  "lech phim",
+  "ngoi dan",
+  "nguyen uoc",
+  "khi xua",
+  "ngay xua",
+  "hoang phi",
+  "viet nhac",
+  "lam tho",
   "dung xay",
   "xay dung",
   "ket thuc",
@@ -11355,17 +11399,32 @@ function pickBestCandidate(candidates, whisperLines = [], songHint = "") {
   return best;
 }
 var METADATA_LINE_RE = /^(?:bài\s*hát|ca\s*s[ĩi]|sáng\s*tác|nhạc\s*s[ĩi]|trình\s*bày|thể\s*hiện|lời\s*(?:bài\s*hát)?|nhạc|lyric(?:s)?|title|artist|album|composer|author|by|made\s+by|karaoke)\s*[:：\-]/i;
+var MUSICAL_KEY_META_RE = /^(?:key(?:\s*g[ốo]c)?|tone(?:\s*g[ốo]c)?|t[ôo]ng(?:\s*g[ốo]c)?|tempo|bpm|capo)\b[\s:.\-–—]*[a-g0-9#b\s/mM]{0,16}$/i;
+var MASHUP_HEADER_META_RE = /^(?:mash\s*up|li[êe]n\s*kh[úu]c)\s+\d+\s*(?:b[àa]i|ca\s*kh[úu]c)\b/i;
 var SECTION_HEADER_RE = /^(?:[\[(]?\s*(?:(?:pre[\s-]?)?chorus|verse|bridge|intro|outro|hook|rap|interlude|coda|refrain|ending|đk|điệp\s*khúc|đoạn|lời|mở\s*đầu|kết|tăng\s*tone|lên\s*tone|tone\s*up|key\s*change|giang\s*tấu|nhạc\s*dạo|guitar\s*solo|solo)(?:\s*\d+)?\s*(?:[:：\-])?\s*[\])]?|\[\s*(?:(?:pre[\s-]?)?chorus|verse|bridge|intro|outro|hook|rap|interlude|coda|refrain|ending|đk|điệp\s*khúc)(?:\s*\d+)?\s*[:：\-][^\]]+\])$/i;
 var REPEAT_MARKER_ONLY_RE = /^[\[(]?\s*(?:x\s*\d+|\d+\s*x|\d+\s*lần)\s*[\])]?$/i;
+function isAllCapsSongHeaderLine(text) {
+  const t = (text || "").normalize("NFC").trim();
+  if (!t || !/[:：]\s*$/.test(t)) return false;
+  const body = t.replace(/[:：]\s*$/, "").trim();
+  if (!body) return false;
+  const words = body.split(/\s+/).filter(Boolean);
+  if (words.length === 0 || words.length > 9) return false;
+  const letters = body.replace(/[^\p{L}]/gu, "");
+  if (letters.length < 2) return false;
+  return letters === letters.toLocaleUpperCase("vi-VN") && letters !== letters.toLocaleLowerCase("vi-VN");
+}
 function isSectionHeaderLine(text) {
   const t = (text || "").trim();
   if (!t) return true;
-  return SECTION_HEADER_RE.test(t) || REPEAT_MARKER_ONLY_RE.test(t);
+  return SECTION_HEADER_RE.test(t) || REPEAT_MARKER_ONLY_RE.test(t) || isAllCapsSongHeaderLine(t);
 }
 function isMetadataCreditLine(text) {
   const t = (text || "").trim();
   if (!t) return true;
   if (METADATA_LINE_RE.test(t)) return true;
+  if (MUSICAL_KEY_META_RE.test(t)) return true;
+  if (MASHUP_HEADER_META_RE.test(t)) return true;
   if (isSectionHeaderLine(t)) return true;
   if (/https?:\/\/|www\./i.test(t)) return true;
   return false;
@@ -14309,10 +14368,17 @@ function parseCustomMultiSongText(rawText) {
   const blocks = [];
   let curTitle = "Bài 1";
   let curLines = [];
+  const titleCounts = /* @__PURE__ */ new Map();
   const pushBlock = () => {
-    const body = curLines.join("\n").trim();
+    const cleanBodyLines = curLines.filter((l) => l.trim() && !isMetadataCreditLine(l));
+    const body = cleanBodyLines.join("\n").trim();
     if (body.length >= 20) {
-      blocks.push({ title: curTitle, lines: [...curLines] });
+      const baseTitle = (curTitle || `Bài ${blocks.length + 1}`).trim();
+      const normKey = normalizeVi(baseTitle) || baseTitle.toLowerCase();
+      const prevCount = titleCounts.get(normKey) || 0;
+      titleCounts.set(normKey, prevCount + 1);
+      const finalTitle = prevCount > 0 ? `${baseTitle} (Phần ${prevCount + 1})` : baseTitle;
+      blocks.push({ title: finalTitle, lines: cleanBodyLines });
     }
     curLines = [];
   };
@@ -14333,6 +14399,15 @@ function parseCustomMultiSongText(rawText) {
       pushBlock();
       const extracted = (headerM[1] || rawLine.replace(/^\[|\]$/g, "")).trim();
       curTitle = extracted || `Bài ${blocks.length + 1}`;
+      continue;
+    }
+    if (isAllCapsSongHeaderLine(rawLine)) {
+      pushBlock();
+      const extractedTitle = rawLine.trim().replace(/[:：]\s*$/, "").trim();
+      curTitle = extractedTitle || `Bài ${blocks.length + 1}`;
+      continue;
+    }
+    if (isMetadataCreditLine(rawLine)) {
       continue;
     }
     curLines.push(rawLine);
@@ -15219,14 +15294,35 @@ function mergeRecoveredLinesIntoTimeline(existingLines, recoveredLines) {
     const conflictsOfficial = base.some((ex) => {
       if (ex._isWhisperFallback) return false;
       const ov = Math.min(rEt, ex.endTime) - Math.max(rSt, ex.startTime);
-      if (ov <= 0) return false;
-      const minDur = Math.max(0.25, Math.min(rEt - rSt, ex.endTime - ex.startTime));
-      return ov / minDur >= 0.35;
+      if (ov > 0) {
+        const minDur = Math.max(0.25, Math.min(rEt - rSt, ex.endTime - ex.startTime));
+        if (ov / minDur >= 0.35) return true;
+      }
+      const recNorm = normalizeVi(rec.text);
+      const exNorm = normalizeVi(ex.text);
+      if (recNorm && recNorm === exNorm && recNorm.split(" ").length >= 4) {
+        const edgeGap = Math.max(rSt - ex.endTime, ex.startTime - rEt);
+        const recDur = rEt - rSt;
+        const exDur = ex.endTime - ex.startTime;
+        if (edgeGap <= 0.85 && (recDur < 2.2 || exDur < 2.2)) {
+          return true;
+        }
+      }
+      return false;
     });
     if (conflictsOfficial) continue;
     const conflictsAccepted = accepted.some((ac) => {
       const ov = Math.min(rEt, ac.endTime) - Math.max(rSt, ac.startTime);
-      return ov > 0.2;
+      if (ov > 0.2) return true;
+      const recNorm = normalizeVi(rec.text);
+      const acNorm = normalizeVi(ac.text);
+      if (recNorm && recNorm === acNorm && recNorm.split(" ").length >= 4) {
+        const edgeGap = Math.max(rSt - ac.endTime, ac.startTime - rEt);
+        if (edgeGap <= 0.85 && (rEt - rSt < 2.2 || ac.endTime - ac.startTime < 2.2)) {
+          return true;
+        }
+      }
+      return false;
     });
     if (conflictsAccepted) continue;
     accepted.push({ ...rec, _isWhisperFallback: false });
@@ -17429,6 +17525,7 @@ function alignMashupWithWhisper(candidatePool, whisperLines, defaultRole = "Nam"
   const isCustomLyricsPool = Boolean(options.isCustomLyricsPool) || candidatePool.length > 0 && candidatePool.every((c) => c.source === "custom");
   const isMultiSongCustom = isCustomLyricsPool && catalog.length >= 2;
   const isCloudAsr = Boolean(options.isCloudAsr);
+  const includeUnmatchedFallback = options.includeUnmatchedFallback !== void 0 ? Boolean(options.includeUnmatchedFallback) : true;
   const alignedLines = [...seedLines];
   const rawSegments = [...seedSegments];
   const committedBlocks = [];
@@ -18262,21 +18359,23 @@ function alignMashupWithWhisper(candidatePool, whisperLines, defaultRole = "Nam"
     }
   };
   let runStart = -1;
-  for (let a = 0; a < N; a++) {
-    if (!consumedMask[a]) {
-      if (runStart === -1) {
-        runStart = a;
-      } else if (acousticWords[a].startTime - acousticWords[a - 1].endTime >= 3) {
+  if (includeUnmatchedFallback) {
+    for (let a = 0; a < N; a++) {
+      if (!consumedMask[a]) {
+        if (runStart === -1) {
+          runStart = a;
+        } else if (acousticWords[a].startTime - acousticWords[a - 1].endTime >= 3) {
+          flushExtraRun(runStart, a - 1);
+          runStart = a;
+        }
+      } else if (runStart !== -1) {
         flushExtraRun(runStart, a - 1);
-        runStart = a;
+        runStart = -1;
       }
-    } else if (runStart !== -1) {
-      flushExtraRun(runStart, a - 1);
-      runStart = -1;
     }
-  }
-  if (runStart !== -1) {
-    flushExtraRun(runStart, N - 1);
+    if (runStart !== -1) {
+      flushExtraRun(runStart, N - 1);
+    }
   }
   alignedLines.sort((a, b) => a.startTime - b.startTime);
   alignedLines.forEach((l, idx) => {
@@ -19292,7 +19391,12 @@ function registerAiLyricsRoute(router, ctx, runners) {
             multiCustom,
             whisperLines,
             whisperLines[0]?.role || "Nam",
-            { vocalActivity, isCustomLyricsPool: true, isCloudAsr: usedGeminiAsr }
+            {
+              vocalActivity,
+              isCustomLyricsPool: true,
+              isCloudAsr: usedGeminiAsr,
+              includeUnmatchedFallback: effectiveSmartFuseCustom
+            }
           );
           if (mRes.segments.length > 0) {
             finalLines = mRes.lines;
@@ -19319,7 +19423,8 @@ function registerAiLyricsRoute(router, ctx, runners) {
             const probeMashup = alignMashupWithWhisper([customCandidate], whisperLines, defaultRole, {
               vocalActivity,
               isCustomLyricsPool: false,
-              isCloudAsr: usedGeminiAsr
+              isCloudAsr: usedGeminiAsr,
+              includeUnmatchedFallback: effectiveSmartFuseCustom
             });
             const unconsumedWords = probeMashup.totalWordCount - probeMashup.consumedWordCount;
             const unconsumedRatio = unconsumedWords / Math.max(1, probeMashup.totalWordCount);
@@ -19348,7 +19453,8 @@ function registerAiLyricsRoute(router, ctx, runners) {
                   const mergedRes = alignMashupWithWhisper(workingCustomPool, whisperLines, defaultRole, {
                     vocalActivity,
                     isCustomLyricsPool: true,
-                    isCloudAsr: usedGeminiAsr
+                    isCloudAsr: usedGeminiAsr,
+                    includeUnmatchedFallback: effectiveSmartFuseCustom
                   });
                   if (mergedRes.segments.length > 0 && mergedRes.consumedWordCount > probeMashup.consumedWordCount + 10) {
                     mRes = mergedRes;
@@ -19641,7 +19747,8 @@ function registerAiLyricsRoute(router, ctx, runners) {
             if (activePoolIsMashup) {
               const reAligned = alignMashupWithWhisper(activeCandidatePool, enrichedWhisper, defaultRole, {
                 vocalActivity,
-                isCustomLyricsPool: activePoolIsCustom
+                isCustomLyricsPool: activePoolIsCustom,
+                includeUnmatchedFallback: !activePoolIsCustom || effectiveSmartFuseCustom
               });
               if (reAligned.segments.length > 0 && (reAligned.matchedLines.length > officialMatchedLines.length || reAligned.matchedLines.length === officialMatchedLines.length && reAligned.consumedWordCount >= reAligned.lines.length)) {
                 finalLines = reAligned.lines;

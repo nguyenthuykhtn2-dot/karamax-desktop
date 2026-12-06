@@ -361,6 +361,7 @@ function alignMashupWithWhisper(candidatePool, whisperLines, defaultRole = "Nam"
   const isCustomLyricsPool = Boolean(options.isCustomLyricsPool) || candidatePool.length > 0 && candidatePool.every((c) => c.source === "custom");
   const isMultiSongCustom = isCustomLyricsPool && catalog.length >= 2;
   const isCloudAsr = Boolean(options.isCloudAsr);
+  const includeUnmatchedFallback = options.includeUnmatchedFallback !== void 0 ? Boolean(options.includeUnmatchedFallback) : true;
   const alignedLines = [...seedLines];
   const rawSegments = [...seedSegments];
   const committedBlocks = [];
@@ -1196,21 +1197,23 @@ function alignMashupWithWhisper(candidatePool, whisperLines, defaultRole = "Nam"
     }
   };
   let runStart = -1;
-  for (let a = 0; a < N; a++) {
-    if (!consumedMask[a]) {
-      if (runStart === -1) {
-        runStart = a;
-      } else if (acousticWords[a].startTime - acousticWords[a - 1].endTime >= 3) {
+  if (includeUnmatchedFallback) {
+    for (let a = 0; a < N; a++) {
+      if (!consumedMask[a]) {
+        if (runStart === -1) {
+          runStart = a;
+        } else if (acousticWords[a].startTime - acousticWords[a - 1].endTime >= 3) {
+          flushExtraRun(runStart, a - 1);
+          runStart = a;
+        }
+      } else if (runStart !== -1) {
         flushExtraRun(runStart, a - 1);
-        runStart = a;
+        runStart = -1;
       }
-    } else if (runStart !== -1) {
-      flushExtraRun(runStart, a - 1);
-      runStart = -1;
     }
-  }
-  if (runStart !== -1) {
-    flushExtraRun(runStart, N - 1);
+    if (runStart !== -1) {
+      flushExtraRun(runStart, N - 1);
+    }
   }
   alignedLines.sort((a, b) => a.startTime - b.startTime);
   alignedLines.forEach((l, idx) => {
