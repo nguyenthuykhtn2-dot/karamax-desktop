@@ -146,7 +146,9 @@ async function renderKaraokeVideo(req, ctx) {
       ? `scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=${targetW}:${targetH}:(ow-iw)/2:(oh-ih)/2,setsar=1`
       : hasVisualVideo ? "setsar=1" : "";
     const outFps = Number(req.fps) > 0 ? Number(req.fps) : Math.round(visualMeta.fps || 30) || 30;
-    const publicFontsDir = path15.join(ctx.projectRoot, "public", "fonts");
+    const runtimeRoot = ctx.unpackedRoot || ctx.projectRoot;
+    const safeCwd = ctx.safeCwd || runtimeRoot;
+    const publicFontsDir = path15.join(runtimeRoot, "public", "fonts");
     let resolvedFontsDir = fs14.existsSync(publicFontsDir) ? publicFontsDir : "";
     const requestedFonts = /* @__PURE__ */ new Set();
     const pushFont = (f) => {
@@ -198,7 +200,7 @@ async function renderKaraokeVideo(req, ctx) {
         ? Boolean(ctx.hwProfile?.hasHevcNvenc)
         : !isAlphaMode && Boolean(ctx.hwProfile?.hasNvenc);
     const skiaPlan = req.forceAssRenderer === true || Math.abs(visualOffsetSec) >= 0.01 ? null : await prepareSkiaVideoPlan({
-      projectRoot: ctx.projectRoot,
+      projectRoot: runtimeRoot,
       lyricsLines: normalizedLyrics,
       subtitleStyle: req.subtitleStyle || {},
       resolvedStyle,
@@ -362,7 +364,7 @@ async function renderKaraokeVideo(req, ctx) {
             targetLRA: loudSpec.targetLRA,
             registerProcess: ctx.registerProcess,
             jobId: req.jobId,
-            cwd: ctx.projectRoot
+            cwd: safeCwd
           });
           if (stats) {
             finalAudioGraph = appendLoudnormPass2(
@@ -409,8 +411,8 @@ async function renderKaraokeVideo(req, ctx) {
     }
     if (forceFreeWatermark) {
       const wmFontCandidates = [
-        path15.join(ctx.projectRoot, "public", "fonts", "BeVietnamPro-Bold.ttf"),
-        path15.join(ctx.projectRoot, "public", "fonts", "Inter-Bold.ttf"),
+        path15.join(runtimeRoot, "public", "fonts", "BeVietnamPro-Bold.ttf"),
+        path15.join(runtimeRoot, "public", "fonts", "Inter-Bold.ttf"),
         "C:\\Windows\\Fonts\\seguisb.ttf",
         "C:\\Windows\\Fonts\\segoeui.ttf",
         "C:\\Windows\\Fonts\\arial.ttf"
@@ -448,14 +450,14 @@ async function renderKaraokeVideo(req, ctx) {
     };
     const runEncodeAttempt = (videoCodecArgs, overrideSpec = null) => skiaPlan ? skiaPlan.renderToFfmpeg({
       ffmpegArgs: buildFullArgs(videoCodecArgs, overrideSpec),
-      cwd: ctx.projectRoot,
+      cwd: safeCwd,
       registerProcess: ctx.registerProcess,
       onProgress: ctx.onProgress,
       jobId: req.jobId,
       graphSpec: overrideSpec || skiaPlan.primarySpec
     }) : runFfmpegEncode(
       buildFullArgs(videoCodecArgs),
-      ctx.projectRoot,
+      safeCwd,
       totalDuration,
       ctx.registerProcess,
       ctx.onProgress,

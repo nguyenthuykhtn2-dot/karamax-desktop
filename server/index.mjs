@@ -161,8 +161,11 @@ function createServerApp(options) {
   };
 }
 
-const isDirectRun = process.argv[1] && path.resolve(process.argv[1]).toLowerCase() === path.resolve(fileURLToPath(import.meta.url)).toLowerCase();
-if (isDirectRun) {
+let utilityServerStarted = false;
+
+function startBackendServerFromUtility() {
+  if (utilityServerStarted) return;
+  utilityServerStarted = true;
   process.on("uncaughtException", (err) => {
     console.error("[Karamax Backend] Uncaught exception:", err?.stack || err);
   });
@@ -174,21 +177,51 @@ if (isDirectRun) {
   const instance = createServerApp();
   const server = instance.app.listen(PORT, "127.0.0.1", () => {
     console.log(`[Karamax] Backend listening on http://127.0.0.1:${PORT}`);
+    try {
+      process.parentPort?.postMessage({ type: "ready", port: PORT });
+    } catch {
+      // ignore outside utilityProcess
+    }
   });
   server.timeout = 0;
   server.keepAliveTimeout = 6e5;
   server.headersTimeout = 605e3;
-  process.on("SIGINT", () => {
-    instance.terminateAllSubprocesses();
-    process.exit(0);
-  });
-  process.on("SIGTERM", () => {
-    instance.terminateAllSubprocesses();
-    process.exit(0);
-  });
+
+  const gracefulExit = () => {
+    try {
+      instance.terminateAllSubprocesses();
+    } catch {
+      // ignore
+    }
+    try {
+      server.close(() => process.exit(0));
+    } catch {
+      process.exit(0);
+    }
+    setTimeout(() => process.exit(0), 1200).unref();
+  };
+
+  process.on("SIGINT", gracefulExit);
+  process.on("SIGTERM", gracefulExit);
+  try {
+    process.parentPort?.on("message", (event) => {
+      if (event?.data?.type === "shutdown") {
+        gracefulExit();
+      }
+    });
+  } catch {
+    // ignore outside utilityProcess
+  }
+  return { server, instance };
+}
+
+const isDirectRun = process.argv[1] && path.resolve(process.argv[1]).toLowerCase() === path.resolve(fileURLToPath(import.meta.url)).toLowerCase();
+if (isDirectRun) {
+  startBackendServerFromUtility();
 }
 
 export {
   SAYASUB_NOT_FOUND_ERROR,
-  createServerApp
+  createServerApp,
+  startBackendServerFromUtility
 };

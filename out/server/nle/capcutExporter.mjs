@@ -1133,7 +1133,8 @@ async function renderSparseAlphaSegment({
     outMovPath
   ];
 
-  const rawProc = spawn("ffmpeg", ffmpegArgs, { cwd: projectRoot, stdio: ["pipe", "ignore", "pipe"], windowsHide: true });
+  const safeCwd = /\.asar$/i.test(String(projectRoot || "")) ? String(projectRoot).replace(/\.asar$/i, ".asar.unpacked") : projectRoot;
+  const rawProc = spawn("ffmpeg", ffmpegArgs, { cwd: safeCwd, stdio: ["pipe", "ignore", "pipe"], windowsHide: true });
   const proc = typeof registerProcess === "function" ? registerProcess(rawProc, jobId) || rawProc : rawProc;
   let errTail = "";
   let exited = false;
@@ -1357,7 +1358,7 @@ async function renderMixAudioForCapCut(req, ctx, { totalDuration, videoHasAudio,
   ];
 
   await new Promise((resolve, reject) => {
-    const rawProc = spawn("ffmpeg", args, { cwd: ctx.projectRoot, stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
+    const rawProc = spawn("ffmpeg", args, { cwd: ctx.safeCwd || ctx.unpackedRoot || ctx.projectRoot, stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
     const proc = typeof ctx.registerProcess === "function" ? ctx.registerProcess(rawProc, req.jobId) || rawProc : rawProc;
     let err = "";
     proc.stderr?.on("data", (d) => { err = (err + d.toString()).slice(-1000); });

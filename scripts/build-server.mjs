@@ -11,6 +11,7 @@ const args = process.argv.slice(2);
 const targetArg = args.find((a) => a.startsWith("--target="));
 const target = targetArg ? targetArg.slice("--target=".length) : "dev";
 const dryCheck = args.includes("--dry-check");
+const bytecodeGuard = args.includes("--bytecode-guard");
 const outDirArg = args.find((a) => a.startsWith("--outdir="));
 
 if (target !== "dev" && target !== "client-commercial") {
@@ -99,6 +100,37 @@ function createAlignRouterVirtualPlugin(buildTarget) {
   };
 }
 
+function createLicenseGuardBytecodePlugin(enableBytecode) {
+  return {
+    name: "karamax-license-guard-bytecode",
+    setup(pluginBuild) {
+      if (!enableBytecode) return;
+      pluginBuild.onResolve({ filter: /licenseGuard\.mjs$/ }, (resolveArgs) => {
+        const resolved = path.resolve(resolveArgs.resolveDir || APP_ROOT, resolveArgs.path);
+        const expected = path.resolve(APP_ROOT, "server", "local", "licenseGuard.mjs");
+        if (resolved.toLowerCase() === expected.toLowerCase()) {
+          return {
+            path: "license-guard-bytecode-virtual",
+            namespace: "karamax-bytecode"
+          };
+        }
+        return null;
+      });
+      pluginBuild.onLoad({ filter: /.*/, namespace: "karamax-bytecode" }, () => ({
+        contents: [
+          'import { loadBytecodeModule } from "./server/local/bytecodeLoader.mjs";',
+          'let _cachedGuardMod = null;',
+          'function getGuardMod() { if (!_cachedGuardMod) _cachedGuardMod = loadBytecodeModule("licenseGuard.jsc"); return _cachedGuardMod; }',
+          'export function verifyEd25519SignedToken(token, publicKeyPem) { return getGuardMod().verifyEd25519SignedToken(token, publicKeyPem); }',
+          'export function createLicenseGuard(opts) { return getGuardMod().createLicenseGuard(opts); }'
+        ].join("\n"),
+        resolveDir: APP_ROOT,
+        loader: "js"
+      }));
+    }
+  };
+}
+
 const NODE_EXTERNALS = [
   "cors",
   "express",
@@ -122,9 +154,16 @@ async function runBuild() {
     external: NODE_EXTERNALS,
     plugins: [
       createAlignRouterVirtualPlugin(target),
+      createLicenseGuardBytecodePlugin(target === "client-commercial" && bytecodeGuard),
       createKaramaxResolverPlugin(target)
     ]
   });
+
+  // Always copy utilityBootstrap.cjs beside index.mjs so electron.utilityProcess.fork() boots cleanly
+  const utilBootstrapSrc = path.join(APP_ROOT, "electron", "utilityBootstrap.cjs");
+  if (fs.existsSync(utilBootstrapSrc)) {
+    writeUtf8NoBom(path.join(serverOutDir, "utilityBootstrap.cjs"), fs.readFileSync(utilBootstrapSrc, "utf8"));
+  }
 
   // Verify zero brain inputs in client-commercial metafile
   const inputFiles = Object.keys(result.metafile.inputs);

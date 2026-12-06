@@ -3,6 +3,7 @@ import { FontLibraryManager } from "../fonts.mjs";
 import { redactSecret, resolveActiveGeminiModel } from "../geminiAudioAligner.mjs";
 import { buildPythonWorkerEnv, detectHardwareProfile, resolvePythonBinary } from "../hardware.mjs";
 import { createLicenseGuard } from "../licenseGuard.mjs";
+import { resolveSafeCwd, resolveUnpackedRoot } from "../../../shared/runtimePaths.mjs";
 import { ProjectWorkspaceStore } from "../projects.mjs";
 import { DaemonCancelledError, PythonDaemonManager } from "../pythonDaemon.mjs";
 import { AsyncSemaphore } from "../semaphore.mjs";
@@ -24,9 +25,11 @@ import path13 from "path";
 
 function createServerContext(options) {
   const projectRoot = options.projectRoot;
+  const unpackedRoot = resolveUnpackedRoot(projectRoot);
+  const safeCwd = resolveSafeCwd(projectRoot);
   const sayaSubNotFoundError = options.sayaSubNotFoundError || "Kh\xF4ng t\xECm th\u1EA5y tr\xECnh m\u1EDF t\u1EC7p (SayaSub2.exe) tr\xEAn m\xE1y.";
-  const udLayout = initUserDataLayout(projectRoot);
-  migrateLegacyUserData(projectRoot, udLayout);
+  const udLayout = initUserDataLayout(unpackedRoot);
+  migrateLegacyUserData(unpackedRoot, udLayout);
   const dataRoot = udLayout.dataRoot;
   const tempDir = udLayout.tempDir;
   const outputDir = udLayout.outputDir;
@@ -275,8 +278,8 @@ function createServerContext(options) {
     return merged;
   }
   const prefetchManager = new ParallelPrefetchManager();
-  const hwProfile = detectHardwareProfile(projectRoot, tempDir);
-  const fontLibrary = new FontLibraryManager(projectRoot, udLayout.fontsDir);
+  const hwProfile = detectHardwareProfile(unpackedRoot, tempDir);
+  const fontLibrary = new FontLibraryManager(unpackedRoot, udLayout.fontsDir);
   const projectStore = new ProjectWorkspaceStore(dataRoot);
   const templateStore = new TemplateStore(dataRoot);
   const accountStore = createAccountStore({ dataRoot, loadConfig });
@@ -410,9 +413,9 @@ data: ${JSON.stringify(event)}
   const activeDaemonArgs = /* @__PURE__ */ new Set();
   const activeSessionRefs = /* @__PURE__ */ new Map();
   const pythonDaemon = new PythonDaemonManager({
-    projectRoot,
-    resolvePythonBin: () => resolvePythonBinary(projectRoot, loadConfig().pythonBinOverride),
-    buildEnv: () => buildPythonWorkerEnv(projectRoot),
+    projectRoot: unpackedRoot,
+    resolvePythonBin: () => resolvePythonBinary(unpackedRoot, loadConfig().pythonBinOverride),
+    buildEnv: () => buildPythonWorkerEnv(unpackedRoot),
     redactSecret: (text) => redactSecretText(text)
   });
   function extractSessionIdFromPath(targetPath) {
@@ -584,6 +587,8 @@ data: ${JSON.stringify(event)}
   }
   return {
     projectRoot,
+    unpackedRoot,
+    safeCwd,
     dataRoot,
     udLayout,
     tempDir,

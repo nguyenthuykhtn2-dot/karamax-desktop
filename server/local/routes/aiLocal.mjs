@@ -50,8 +50,10 @@ export function createAiLocalRouter(ctx) {
     let outputSessionRef = null;
     try {
       const cfg = ctx.loadConfig();
-      const pyBin = resolvePythonBinary(ctx.projectRoot, cfg.pythonBinOverride);
-      const pyScript = path8.join(ctx.projectRoot, "python_worker", "separate.py");
+      const runtimeRoot = ctx.unpackedRoot || ctx.projectRoot;
+      const safeCwd = ctx.safeCwd || runtimeRoot;
+      const pyBin = resolvePythonBinary(runtimeRoot, cfg.pythonBinOverride);
+      const pyScript = path8.join(runtimeRoot, "python_worker", "separate.py");
       const sessionId = `session_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       outputSessionRef = ctx.acquireActiveSession(sessionId);
       const sessionDir = path8.join(ctx.tempDir, sessionId);
@@ -93,8 +95,8 @@ export function createAiLocalRouter(ctx) {
         fallbackSpawn: () => new Promise((resolve, reject) => {
           const proc = ctx.registerSubprocess(
             spawn4(pyBin, sepArgs, {
-              cwd: ctx.projectRoot,
-              env: buildPythonWorkerEnv(ctx.projectRoot),
+              cwd: safeCwd,
+              env: buildPythonWorkerEnv(runtimeRoot),
               windowsHide: true
             }),
             jobId
