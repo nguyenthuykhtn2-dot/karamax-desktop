@@ -246,9 +246,23 @@ function detectHardwareProfile(projectRoot, tempDir, forceRefresh = false) {
   return profile;
 }
 
+function invalidateHardwareCache(tempDir = "") {
+  cachedProfile = null;
+  if (tempDir) {
+    try {
+      const cachePath = path2.join(tempDir, "hw_profile_cache.json");
+      if (fs2.existsSync(cachePath)) fs2.unlinkSync(cachePath);
+    } catch {
+      // non-fatal
+    }
+  }
+}
+
 export {
   bootstrapBinPaths,
   buildPythonWorkerEnv,
   detectHardwareProfile,
+  getSharedModelsRoot,
+  invalidateHardwareCache,
   resolvePythonBinary
 };

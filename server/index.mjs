@@ -9,6 +9,7 @@ import { createServerContext } from "./local/routes/context.mjs";
 import { streamLocalMedia } from "./local/media.mjs";
 import { createSystemRouter } from "./local/routes/system.mjs";
 import { createAccountRouter } from "./local/routes/accountRoutes.mjs";
+import { createRuntimeRouter } from "./local/routes/runtimeRoutes.mjs";
 import { createProjectsRouter } from "./local/routes/projects.mjs";
 import { createMediaRouter } from "./local/routes/media.mjs";
 import { createExportRouter } from "./local/routes/export.mjs";
@@ -88,6 +89,7 @@ function createServerApp(options) {
 
   app.use(createSystemRouter(ctx));
   app.use(createAccountRouter(ctx));
+  app.use(createRuntimeRouter(ctx));
   app.use(createProjectsRouter(ctx));
   app.use(createMediaRouter(ctx));
   app.use(createAiLocalRouter(ctx));

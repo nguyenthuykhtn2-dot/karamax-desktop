@@ -134,10 +134,10 @@ async function run() {
   const pyFiles = fs.readdirSync(path.join(UNPACKED_DIR, "python_worker")).sort();
   assert.deepStrictEqual(
     pyFiles,
-    ["mel_band_roformer.py", "onnx_patcher.py", "separate.py"],
+    ["local_runtime_utils.py", "mel_band_roformer.py", "onnx_patcher.py", "separate.py"],
     `Unexpected python_worker files: ${pyFiles.join(", ")}`
   );
-  console.log(`[1/7 PASS] Zero-Leak Audit: ${diskFiles.length} disk files, ${asarEntries.length} ASAR entries, 0 leaks, 2 locales, 3 local Python files.`);
+  console.log(`[1/7 PASS] Zero-Leak Audit: ${diskFiles.length} disk files, ${asarEntries.length} ASAR entries, 0 leaks, 2 locales, 4 local Python files.`);
 
   // 2. V8 Bytecode Guard & Plaintext Brain Absence Audit
   const jscBuf = asar.extractFile(ASAR_PATH, path.join("out", "server", "licenseGuard.jsc"));

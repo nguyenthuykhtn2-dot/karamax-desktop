@@ -4,6 +4,19 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.3.0] - 2026-12-06 (GĐ 6: Bộ Cài Windows NSIS Siêu Nhẹ 83.2 MB & First-Run Setup Wizard Tải Runtime)
+
+### Thêm mới
+- **Tách độc lập Local Python Worker (`python_worker/local_runtime_utils.py`)**: bóc tách 7 hàm tiện ích cục bộ (`SHARED_MODELS_ROOT`, `bootstrap_runtime_paths`, progress callbacks, `rescue_wet_erased_vocals`) khỏi `ctc_common.py` để `separate.py` chạy độc lập 100% trên máy khách sạch không chứa `ctc_common.py` (tổng đúng 4 file Python sạch trên bản phát hành; `benchmark_regression.py` bảo toàn **4/4 = 100.00% PASS**).
+- **CloudServer Runtime Manifest API (`Karamax_CloudServer/control_api/src/routes/runtime.mjs`)**: bổ sung endpoint công khai `GET /v1/runtime/manifest` phân phối siêu dữ liệu phiên bản, kích thước, mã băm SHA-256 thực tế cho 2 gói tải (`default_cpu` ~480 MB gồm FFmpeg + Python 3.11 ONNX + 3 model UVR-MDX-NET và `rtx_roformer` ~3.5 GB bổ sung PyTorch CUDA + Mel-Band RoFormer 11.43 dB), hỗ trợ Cloudflare R2 CDN / Presigned URL.
+- **Bộ tải Runtime có Tạm dừng / Tiếp tục (`server/local/runtimeProbe.mjs`, `server/local/runtimeBootstrap.mjs`, `server/local/routes/runtimeRoutes.mjs`)**: hỗ trợ dò phần cứng & kiểm tra `vcruntime140_1.dll`, tải `HTTP Range` (`206 Partial Content`) cho phép Tạm dừng / Tiếp tục giữ nguyên file `.part`, **bắt buộc xác thực SHA-256** (tự xóa bản hỏng nếu sai mã băm), giải nén ZIP an toàn (`tar` + fallback `Expand-Archive`), và làm mới `PATH` + `hw_profile_cache.json` nóng không cần khởi động lại Karamax.
+- **First-Run Setup Wizard UI (`renderer_addons/setupWizardAddon.js` + `setupWizardAddon.css`)**: giao diện phẳng tối chuẩn `--ks-*`, tách khỏi DOM hoàn toàn khi đóng giữ nguyên phím `Space`; tự động mở duy nhất khi chạy trên máy sạch (`needsFirstRunSetup === true`) và có nút mở thủ công **"Gói tách nhạc Local"** trong hộp thoại Tài khoản / Đăng nhập.
+- **Bộ cài đặt Windows NSIS LZMA Solid (`installer/karamax.nsi`, `scripts/build_installer.mjs`, `npm run build:installer`)**: tự trích xuất `installer/karamax.ico` (4 độ phân giải 16/32/48/256px) từ `Karamax.exe`, cài mặc định cho người dùng hiện tại (`%LOCALAPPDATA%\Programs\Karamax`, không cần UAC), kiểm tra `vcruntime140_1.dll` trên Windows 64-bit, tạo shortcut Desktop & Start Menu, đăng ký Add/Remove Programs kèm `Uninstall.exe` sạch **bảo toàn `%APPDATA%\KaraStudioAI_Data` và `%LOCALAPPDATA%\KaraStudioAI\models`**; xuất `Karamax_Setup_1.3.0.exe` siêu gọn **83.2 MB** cùng `installer_manifest.json` (SHA-256).
+- **Tài liệu thử nghiệm Beta (`docs/BETA_TESTING_GUIDE.md`)**: hướng dẫn 1 trang cho Beta Tester về cấu hình CPU/RTX, đối chiếu SHA-256, VirusTotal, cách vượt cảnh báo Windows SmartScreen trước khi ký chứng chỉ EV và checklist Windows Sandbox.
+- **Bộ kiểm thử tự động GĐ 6 (`scripts/test_phase6_installer_and_bootstrap.mjs`)**: đạt **5/5 PASS** (tách nhạc độc lập không cần `ctc_common.py`, tải HTTP 206 Pause/Resume + chặn sai SHA-256 + giải nén ZIP, dò máy sạch/máy nhà, kiểm định `Karamax_Setup_1.3.0.exe` & SHA-256, cài ngầm `/S` → khởi chạy thật `Karamax.exe` từ `app.asar` + `licenseGuard.jsc` `402 PRO_REQUIRED` → gỡ cài đặt sạch `/S`).
+
+---
+
 ## [1.2.1] - 2026-12-06 (Menu Xổ Xuống Danh Sách Tab Dự Án Khi Tràn Màn Hình)
 
 ### Thêm mới

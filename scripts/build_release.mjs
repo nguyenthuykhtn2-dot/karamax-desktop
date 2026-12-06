@@ -35,7 +35,12 @@ const RELEASE_DIR = outArg
   : path.resolve(SHELL_ROOT, "..", "..", "Karamax_Release_Staging");
 
 const ALLOWED_LOCALES = new Set(["vi.pak", "en-US.pak"]);
-const ALLOWED_PYTHON_FILES = new Set(["separate.py", "mel_band_roformer.py", "onnx_patcher.py"]);
+const ALLOWED_PYTHON_FILES = new Set([
+  "local_runtime_utils.py",
+  "separate.py",
+  "mel_band_roformer.py",
+  "onnx_patcher.py"
+]);
 const RUNTIME_PROD_DEPS = ["express", "cors", "multer"];
 const FORBIDDEN_PATTERNS = [
   /NT_whisper/i,
