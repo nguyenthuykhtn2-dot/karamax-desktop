@@ -1,0 +1,177 @@
+/* Karamax Razor Tool (B) — Blade Cursor, Cut Guide, Underline & Live Split Preview */
+body.kmx-razor-active [data-timeline-line-idx],
+body.kmx-razor-active [data-timeline-line-idx] *,
+body.kmx-razor-active [data-timeline-word-idx],
+body.kmx-razor-active [data-timeline-word-idx] *,
+body.kmx-razor-active .ks-well:has(canvas),
+body.kmx-razor-active .ks-well:has([data-timeline-line-idx]) {
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cg transform='rotate(-38 12 12)'%3E%3Crect x='2.5' y='7' width='19' height='10' rx='1.5' fill='%23f8fafc' stroke='%23111827' stroke-width='1.5'/%3E%3Cpath d='M5 12h14' stroke='%23334155' stroke-width='1.2' stroke-dasharray='3 2'/%3E%3Ccircle cx='8' cy='12' r='1.1' fill='%23111827'/%3E%3Ccircle cx='16' cy='12' r='1.1' fill='%23111827'/%3E%3Cpath d='M2.5 15.2h19' stroke='%23f43f5e' stroke-width='1.5'/%3E%3C/g%3E%3Ccircle cx='4' cy='20' r='1.8' fill='%23f43f5e' stroke='%23ffffff' stroke-width='0.9'/%3E%3C/svg%3E") 4 20, crosshair !important;
+}
+
+#kmx-razor-overlay {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 9500;
+  display: none;
+}
+
+body.kmx-razor-active #kmx-razor-overlay {
+  display: block;
+}
+
+/* Vertical razor cut line slicing through the hovered subtitle block */
+#kmx-razor-guide-line {
+  position: fixed;
+  display: none;
+  width: 2px;
+  background: linear-gradient(180deg, rgba(251, 113, 133, 0.95) 0%, #f43f5e 50%, rgba(251, 191, 36, 0.98) 100%);
+  box-shadow: 0 0 8px rgba(244, 63, 94, 0.85), 0 0 2px #ffffff;
+  border-radius: 1px;
+  transform: translateX(-1px);
+  pointer-events: none;
+}
+
+#kmx-razor-guide-line.is-idle {
+  width: 1px;
+  background: rgba(244, 63, 94, 0.45);
+  box-shadow: none;
+  transform: translateX(-0.5px);
+}
+
+#kmx-razor-guide-line.is-invalid {
+  background: rgba(161, 161, 170, 0.65);
+  box-shadow: none;
+}
+
+#kmx-razor-guide-line.is-flash {
+  width: 4px;
+  transform: translateX(-2px);
+  background: #ffffff;
+  box-shadow: 0 0 14px #f43f5e, 0 0 6px #ffffff;
+}
+
+/* Simulated glowing underline right under the cut word/boundary */
+#kmx-razor-underline {
+  position: fixed;
+  display: none;
+  height: 3px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, #f43f5e 0%, #fbbf24 50%, #38bdf8 100%);
+  box-shadow: 0 0 8px rgba(244, 63, 94, 0.85), 0 1px 4px rgba(251, 191, 36, 0.65);
+  pointer-events: none;
+}
+
+/* Subtle split-half highlight box on the right cut segment */
+#kmx-razor-right-tint {
+  position: fixed;
+  display: none;
+  background: rgba(244, 63, 94, 0.14);
+  border-left: 1px dashed rgba(251, 113, 133, 0.9);
+  border-bottom: 2px solid #fb7185;
+  box-sizing: border-box;
+  pointer-events: none;
+}
+
+/* Live split preview tooltip showing exact Left | Right cut */
+#kmx-razor-preview-pill {
+  position: fixed;
+  display: none;
+  align-items: center;
+  gap: 6px;
+  max-width: min(460px, calc(100vw - 24px));
+  padding: 4px 9px;
+  border-radius: 4px;
+  background: rgba(18, 19, 23, 0.96);
+  border: 1px solid rgba(244, 63, 94, 0.72);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.72);
+  font-size: 11px;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transform: translate(-50%, -100%);
+  pointer-events: none;
+}
+
+#kmx-razor-preview-pill .kmx-rp-left {
+  color: #e4e4e7;
+  max-width: 185px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-bottom: 1.5px solid rgba(228, 228, 231, 0.35);
+  padding-bottom: 1px;
+}
+
+#kmx-razor-preview-pill .kmx-rp-blade {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #fb7185;
+  font-weight: 700;
+  font-size: 12px;
+  padding: 0 2px;
+}
+
+#kmx-razor-preview-pill .kmx-rp-right {
+  color: #fde68a;
+  font-weight: 600;
+  max-width: 185px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-bottom: 2px solid #f43f5e;
+  padding-bottom: 1px;
+}
+
+#kmx-razor-preview-pill .kmx-rp-muted {
+  color: #a1a1aa;
+  font-style: italic;
+}
+
+/* Floating active Razor Mode badge (clickable to exit) */
+#kmx-razor-mode-badge {
+  position: fixed;
+  right: 14px;
+  bottom: 14px;
+  z-index: 9510;
+  display: none;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  border-radius: 4px;
+  background: rgba(34, 15, 19, 0.94);
+  border: 1px solid rgba(244, 63, 94, 0.78);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65);
+  color: #ffe4e6;
+  font-size: 11px;
+  font-weight: 500;
+  pointer-events: auto;
+  cursor: pointer;
+  user-select: none;
+}
+
+body.kmx-razor-active #kmx-razor-mode-badge {
+  display: inline-flex;
+}
+
+#kmx-razor-mode-badge:hover {
+  background: rgba(65, 20, 29, 0.96);
+  border-color: #fb7185;
+}
+
+#kmx-razor-mode-badge .kmx-badge-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: #f43f5e;
+  box-shadow: 0 0 8px #f43f5e;
+}
+
+#kmx-razor-mode-badge kbd {
+  padding: 1px 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.12);
+  font-family: Consolas, ui-monospace, monospace;
+  font-size: 10px;
+  color: #ffffff;
+}
