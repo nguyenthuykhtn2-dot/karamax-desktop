@@ -1,0 +1,470 @@
+/* Karamax Account Titlebar Control, Login/Google Modal & CapCut-Style 5-Gate Pro Paywall
+   Follows UI_UX_GUIDELINES.md strictly: pure var(--ks-*) flat workstation dark palette,
+   Inter / Be Vietnam Pro + JetBrains Mono (tabular-nums), 2-3px radii (5px modal),
+   zero multi-color gradients, zero neon glows, zero floating corner badges. */
+
+#kmx-account-bar-host {
+  position: fixed;
+  z-index: 940;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  -webkit-app-region: no-drag;
+  font-family: "Inter", "Be Vietnam Pro", "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+
+.kmx-acc-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 3px;
+  border: 1px solid var(--ks-border-control, #454545);
+  background: var(--ks-bg-control, #313131);
+  color: var(--ks-text-primary, #E6E6E6);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.kmx-acc-trigger:hover {
+  background: var(--ks-bg-control-hover, #3C3C3C);
+  border-color: var(--ks-accent-border, rgba(75, 156, 245, 0.55));
+}
+
+.kmx-acc-trigger:active {
+  background: var(--ks-bg-control-active, #464646);
+}
+
+.kmx-acc-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+  background: var(--ks-text-muted, #6E6E6E);
+}
+
+.kmx-acc-dot.is-ok {
+  background: var(--ks-status-ok, #2D9D78);
+}
+
+.kmx-acc-dot.is-warn {
+  background: var(--ks-status-warn, #D48817);
+}
+
+.kmx-acc-name {
+  max-width: 132px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kmx-acc-plan {
+  display: inline-flex;
+  align-items: center;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 2px;
+  font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  border: 1px solid var(--ks-border, #353535);
+  background: var(--ks-bg-well, #161616);
+  color: var(--ks-text-secondary, #A6A6A6);
+}
+
+.kmx-acc-plan.is-pro {
+  border-color: var(--ks-accent-border, rgba(75, 156, 245, 0.55));
+  background: var(--ks-accent-soft, rgba(38, 128, 235, 0.16));
+  color: var(--ks-accent-bright, #4B9CF5);
+}
+
+/* Modal Backdrop & Shell (attached ONLY while open) */
+.kmx-ap-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.68);
+  font-family: "Inter", "Be Vietnam Pro", "Segoe UI", system-ui, -apple-system, sans-serif;
+  color: var(--ks-text-primary, #E6E6E6);
+}
+
+.kmx-ap-modal {
+  width: 440px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 40px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 5px;
+  border: 1px solid var(--ks-border-control, #454545);
+  background: var(--ks-bg-panel, #1F1F1F);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.72);
+  overflow: hidden;
+}
+
+.kmx-ap-modal.is-wide {
+  width: 500px;
+}
+
+.kmx-ap-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  background: var(--ks-bg-header, #272727);
+  border-bottom: 1px solid var(--ks-border, #353535);
+}
+
+.kmx-ap-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.kmx-ap-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ks-text-primary, #E6E6E6);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kmx-ap-close {
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 3px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ks-text-secondary, #A6A6A6);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.kmx-ap-close:hover {
+  background: var(--ks-bg-control-hover, #3C3C3C);
+  color: var(--ks-text-primary, #E6E6E6);
+}
+
+.kmx-ap-body {
+  padding: 12px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.kmx-ap-sub {
+  margin: 0;
+  color: var(--ks-text-secondary, #A6A6A6);
+  font-size: 11px;
+}
+
+.kmx-ap-section {
+  border: 1px solid var(--ks-border-subtle, #2B2B2B);
+  background: var(--ks-bg-well, #161616);
+  border-radius: 3px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.kmx-ap-section-title {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ks-text-secondary, #A6A6A6);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+/* Feature Checklist (CapCut-Style) */
+.kmx-ap-feat-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.kmx-ap-feat-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 7px;
+  border-radius: 2px;
+  border: 1px solid var(--ks-border-subtle, #2B2B2B);
+  background: var(--ks-bg-panel, #1F1F1F);
+}
+
+.kmx-ap-feat-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--ks-text-primary, #E6E6E6);
+  font-size: 11px;
+}
+
+.kmx-ap-feat-tag {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: 2px;
+  font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  font-size: 9.5px;
+  font-weight: 600;
+  border: 1px solid var(--ks-border, #353535);
+  color: var(--ks-text-secondary, #A6A6A6);
+  background: var(--ks-bg-panel-alt, #232323);
+}
+
+.kmx-ap-feat-tag.is-lock {
+  border-color: var(--ks-accent-border, rgba(75, 156, 245, 0.55));
+  background: var(--ks-accent-soft, rgba(38, 128, 235, 0.16));
+  color: var(--ks-accent-bright, #4B9CF5);
+}
+
+/* Form controls */
+.kmx-ap-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 3px;
+  border: 1px solid var(--ks-border, #353535);
+  background: var(--ks-bg-well, #161616);
+}
+
+.kmx-ap-tab {
+  height: 23px;
+  border-radius: 2px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ks-text-secondary, #A6A6A6);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.kmx-ap-tab.is-active {
+  background: var(--ks-bg-control, #313131);
+  border-color: var(--ks-border-control, #454545);
+  color: var(--ks-text-primary, #E6E6E6);
+}
+
+.kmx-ap-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.kmx-ap-label {
+  font-size: 10.5px;
+  color: var(--ks-text-secondary, #A6A6A6);
+}
+
+.kmx-ap-input {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 3px;
+  border: 1px solid var(--ks-border-control, #454545);
+  background: var(--ks-bg-well, #161616);
+  color: var(--ks-text-primary, #E6E6E6);
+  font-size: 11px;
+  outline: none;
+}
+
+.kmx-ap-input:focus {
+  border-color: var(--ks-accent-bright, #4B9CF5);
+}
+
+.kmx-ap-input.is-mono {
+  font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Buttons */
+.kmx-ap-btn {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 3px;
+  border: 1px solid var(--ks-border-control, #454545);
+  background: var(--ks-bg-control, #313131);
+  color: var(--ks-text-primary, #E6E6E6);
+  font-size: 11px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.kmx-ap-btn:hover:not(:disabled) {
+  background: var(--ks-bg-control-hover, #3C3C3C);
+}
+
+.kmx-ap-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.kmx-ap-btn-primary {
+  border-color: var(--ks-accent, #2680EB);
+  background: var(--ks-accent, #2680EB);
+  color: #FFFFFF;
+  font-weight: 600;
+}
+
+.kmx-ap-btn-primary:hover:not(:disabled) {
+  background: var(--ks-accent-hover, #378EF0);
+  border-color: var(--ks-accent-hover, #378EF0);
+}
+
+.kmx-ap-btn-lg {
+  height: 29px;
+  font-size: 11.5px;
+  width: 100%;
+}
+
+.kmx-ap-btn-danger {
+  border-color: var(--ks-status-err, #D7373F);
+  color: #F4A3A8;
+}
+
+.kmx-ap-btn-sm {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 10.5px;
+}
+
+.kmx-ap-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.kmx-ap-mono {
+  font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.kmx-ap-alert {
+  padding: 7px 9px;
+  border-radius: 3px;
+  border: 1px solid var(--ks-border-control, #454545);
+  background: var(--ks-bg-panel-alt, #232323);
+  font-size: 11px;
+  color: var(--ks-text-primary, #E6E6E6);
+}
+
+.kmx-ap-alert.is-err {
+  border-color: var(--ks-status-err, #D7373F);
+  color: #F4B4B7;
+}
+
+.kmx-ap-alert.is-ok {
+  border-color: var(--ks-status-ok, #2D9D78);
+  color: #B4E6D4;
+}
+
+.kmx-ap-alert.is-info {
+  border-color: var(--ks-accent-border, rgba(75, 156, 245, 0.55));
+  background: var(--ks-accent-soft, rgba(38, 128, 235, 0.16));
+}
+
+.kmx-ap-divider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ks-text-muted, #6E6E6E);
+  font-size: 10px;
+}
+
+.kmx-ap-divider::before,
+.kmx-ap-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--ks-border-subtle, #2B2B2B);
+}
+
+.kmx-ap-plans {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.kmx-ap-plan-card {
+  padding: 8px 9px;
+  border-radius: 3px;
+  border: 1px solid var(--ks-border, #353535);
+  background: var(--ks-bg-panel, #1F1F1F);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.kmx-ap-plan-card.is-highlight {
+  border-color: var(--ks-accent-border, rgba(75, 156, 245, 0.55));
+  background: var(--ks-accent-soft, rgba(38, 128, 235, 0.12));
+}
+
+.kmx-ap-price {
+  font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ks-text-primary, #E6E6E6);
+}
+
+.kmx-ap-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  background: var(--ks-bg-panel-alt, #232323);
+  border-top: 1px solid var(--ks-border, #353535);
+}
+
+.kmx-ap-foot-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.kmx-ap-details summary {
+  cursor: pointer;
+  color: var(--ks-text-secondary, #A6A6A6);
+  font-size: 10.5px;
+  user-select: none;
+}
+
+.kmx-ap-details[open] summary {
+  margin-bottom: 7px;
+}

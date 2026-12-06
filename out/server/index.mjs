@@ -1,11 +1,321 @@
 // server/index.mjs
 import cors from "cors";
-import crypto5 from "crypto";
+import crypto7 from "crypto";
 import express from "express";
-import fs19 from "fs";
+import fs20 from "fs";
 import path21 from "path";
 import { fileURLToPath as fileURLToPath2 } from "url";
 import { createStreamExportRouter } from "./webcodecsMuxer.mjs";
+
+// server/local/accountStore.mjs
+import crypto2 from "crypto";
+import fs2 from "fs";
+import os from "os";
+import path2 from "path";
+
+// server/local/secretStore.mjs
+import crypto from "crypto";
+import fs from "fs";
+import path from "path";
+var ENC_PREFIX = "enc:v1:";
+function getMasterKeyBuffer() {
+  const raw = String(process.env.KARASTUDIO_SECRET_KEY || "").trim();
+  if (!raw) return null;
+  if (/^[0-9a-fA-F]{64}$/.test(raw)) {
+    return Buffer.from(raw, "hex");
+  }
+  return crypto.createHash("sha256").update(raw, "utf8").digest();
+}
+function hasMasterSecretKey() {
+  return getMasterKeyBuffer() !== null;
+}
+function isEncryptedSecret(value) {
+  return typeof value === "string" && value.startsWith(ENC_PREFIX);
+}
+function encryptSecretValue(plaintext) {
+  const str = typeof plaintext === "string" ? plaintext.trim() : "";
+  if (!str) return "";
+  if (isEncryptedSecret(str)) return str;
+  const key = getMasterKeyBuffer();
+  if (!key) return str;
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const encrypted = Buffer.concat([cipher.update(str, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${ENC_PREFIX}${iv.toString("base64")}:${tag.toString("base64")}:${encrypted.toString("base64")}`;
+}
+function decryptSecretValue(stored) {
+  const str = typeof stored === "string" ? stored.trim() : "";
+  if (!str) return "";
+  if (!isEncryptedSecret(str)) return str;
+  const key = getMasterKeyBuffer();
+  if (!key) return "";
+  try {
+    const parts = str.slice(ENC_PREFIX.length).split(":");
+    if (parts.length !== 3) return "";
+    const iv = Buffer.from(parts[0], "base64");
+    const tag = Buffer.from(parts[1], "base64");
+    const ciphertext = Buffer.from(parts[2], "base64");
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+    decipher.setAuthTag(tag);
+    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    return decrypted.toString("utf8");
+  } catch {
+    return "";
+  }
+}
+function writeFileAtomicUtf8(targetPath, content) {
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  const clean = typeof content === "string" && content.charCodeAt(0) === 65279 ? content.slice(1) : content;
+  const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`;
+  fs.writeFileSync(tmpPath, clean, "utf8");
+  fs.renameSync(tmpPath, targetPath);
+}
+
+// server/local/accountStore.mjs
+var MAX_CLOCK_ROLLBACK_TOLERANCE_MS = 5 * 60 * 1e3;
+var CLOCK_PERSIST_INTERVAL_MS = 15 * 1e3;
+var MAX_AI_RECEIPT_ENTRIES = 80;
+function normalizeMediaKey(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  if (/[\\/]/.test(s)) {
+    return path2.basename(s).toLowerCase().replace(/\.(mp4|mov|mkv|webm|wav|flac|mp3|m4a|aac|ogg)$/i, "").trim();
+  }
+  return s.toLowerCase().replace(/\s+/g, " ").trim();
+}
+function readOrCreateDeviceSalt(dataRoot) {
+  const saltPath = path2.join(dataRoot, ".device_id");
+  try {
+    if (fs2.existsSync(saltPath)) {
+      const existing = fs2.readFileSync(saltPath, "utf8").trim();
+      if (/^[a-f0-9]{32,64}$/i.test(existing)) return existing;
+    }
+  } catch {
+  }
+  const fresh = crypto2.randomBytes(24).toString("hex");
+  try {
+    writeFileAtomicUtf8(saltPath, fresh);
+  } catch {
+  }
+  return fresh;
+}
+function computeDeviceHash(dataRoot) {
+  const salt = readOrCreateDeviceSalt(dataRoot);
+  const cpus = os.cpus() || [];
+  const cpuModel = cpus[0]?.model || "unknown-cpu";
+  const gpuFp = String(process.env.KARASTUDIO_GPU_FINGERPRINT || "").trim();
+  const raw = [
+    os.hostname(),
+    os.platform(),
+    os.arch(),
+    cpuModel,
+    gpuFp,
+    salt
+  ].join("|");
+  return crypto2.createHash("sha256").update(raw, "utf8").digest("hex");
+}
+function createAccountStore({ dataRoot, loadConfig }) {
+  const accountPath = path2.join(dataRoot, "account.json");
+  const deviceHash = computeDeviceHash(dataRoot);
+  const deviceName = `${os.hostname() || "Windows PC"} (${os.platform()})`.slice(0, 80);
+  let state = {
+    cloudApiUrl: "",
+    accessToken: "",
+    licenseToken: "",
+    ed25519PublicKeyPem: "",
+    user: null,
+    devices: [],
+    maxSeenUtcMs: 0,
+    lastSyncAt: 0,
+    aiReceipts: {}
+  };
+  function loadFromDisk() {
+    try {
+      if (!fs2.existsSync(accountPath)) return;
+      const disk = JSON.parse(fs2.readFileSync(accountPath, "utf8"));
+      if (!disk || typeof disk !== "object") return;
+      const decryptedAccess = decryptSecretValue(String(disk.accessToken || ""));
+      const decryptedClockStr = decryptSecretValue(String(disk.maxSeenUtcEnc || ""));
+      const parsedClock = Number(decryptedClockStr || disk.maxSeenUtcMs || 0);
+      state = {
+        cloudApiUrl: String(disk.cloudApiUrl || "").trim(),
+        accessToken: decryptedAccess,
+        licenseToken: String(disk.licenseToken || "").trim(),
+        ed25519PublicKeyPem: String(disk.ed25519PublicKeyPem || "").trim(),
+        user: disk.user && typeof disk.user === "object" ? disk.user : null,
+        devices: Array.isArray(disk.devices) ? disk.devices : [],
+        maxSeenUtcMs: Number.isFinite(parsedClock) && parsedClock > 0 ? parsedClock : 0,
+        lastSyncAt: Number(disk.lastSyncAt) || 0,
+        aiReceipts: disk.aiReceipts && typeof disk.aiReceipts === "object" ? disk.aiReceipts : {}
+      };
+    } catch {
+    }
+  }
+  function saveToDisk() {
+    const receiptEntries = Object.entries(state.aiReceipts || {});
+    if (receiptEntries.length > MAX_AI_RECEIPT_ENTRIES) {
+      receiptEntries.sort((a, b) => (Number(b[1]?.recordedAt) || 0) - (Number(a[1]?.recordedAt) || 0));
+      state.aiReceipts = Object.fromEntries(receiptEntries.slice(0, MAX_AI_RECEIPT_ENTRIES));
+    }
+    const payload = {
+      version: 1,
+      cloudApiUrl: state.cloudApiUrl || "",
+      accessToken: state.accessToken ? encryptSecretValue(state.accessToken) : "",
+      licenseToken: state.licenseToken || "",
+      ed25519PublicKeyPem: state.ed25519PublicKeyPem || "",
+      user: state.user || null,
+      devices: Array.isArray(state.devices) ? state.devices : [],
+      maxSeenUtcEnc: state.maxSeenUtcMs > 0 ? encryptSecretValue(String(state.maxSeenUtcMs)) : "",
+      lastSyncAt: state.lastSyncAt || 0,
+      aiReceipts: state.aiReceipts || {}
+    };
+    writeFileAtomicUtf8(accountPath, JSON.stringify(payload, null, 2));
+  }
+  loadFromDisk();
+  function getCloudApiUrl() {
+    const envUrl = String(process.env.KARASTUDIO_CLOUD_API_URL || "").trim();
+    if (envUrl) return envUrl.replace(/\/+$/, "");
+    if (state.cloudApiUrl) return state.cloudApiUrl.replace(/\/+$/, "");
+    const cfg = typeof loadConfig === "function" ? loadConfig() : {};
+    const cfgUrl = String(cfg?.cloudApiUrl || "").trim();
+    if (cfgUrl) return cfgUrl.replace(/\/+$/, "");
+    return "http://127.0.0.1:4000";
+  }
+  function setCloudApiUrl(url) {
+    const clean = String(url || "").trim().replace(/\/+$/, "");
+    if (clean && !/^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(clean)) {
+      throw new Error("URL máy chủ không hợp lệ (cần bắt đầu bằng http:// hoặc https://).");
+    }
+    state.cloudApiUrl = clean;
+    saveToDisk();
+    return getCloudApiUrl();
+  }
+  function getEd25519PublicKeyPem() {
+    const envPem = String(process.env.KARASTUDIO_LICENSE_PUBLIC_KEY_PEM || "").replace(/\\n/g, "\n").trim();
+    if (envPem) return envPem;
+    return String(state.ed25519PublicKeyPem || "").trim();
+  }
+  function setEd25519PublicKeyPem(pem) {
+    const clean = String(pem || "").replace(/\\n/g, "\n").trim();
+    if (clean && clean !== state.ed25519PublicKeyPem) {
+      state.ed25519PublicKeyPem = clean;
+      saveToDisk();
+    }
+  }
+  function checkAndAdvanceClock(nowMs = Date.now()) {
+    const prev = Number(state.maxSeenUtcMs) || 0;
+    if (prev > 0 && nowMs + MAX_CLOCK_ROLLBACK_TOLERANCE_MS < prev) {
+      return {
+        tampered: true,
+        driftMs: prev - nowMs,
+        maxSeenUtcMs: prev
+      };
+    }
+    if (nowMs > prev + CLOCK_PERSIST_INTERVAL_MS || prev === 0) {
+      state.maxSeenUtcMs = Math.max(prev, nowMs);
+      try {
+        saveToDisk();
+      } catch {
+      }
+    }
+    return {
+      tampered: false,
+      driftMs: 0,
+      maxSeenUtcMs: state.maxSeenUtcMs
+    };
+  }
+  function setSession({ accessToken, user, devices, licenseToken, ed25519PublicKeyPem } = {}) {
+    if (typeof accessToken === "string") state.accessToken = accessToken.trim();
+    if (user !== void 0) state.user = user;
+    if (Array.isArray(devices)) state.devices = devices;
+    if (typeof licenseToken === "string") state.licenseToken = licenseToken.trim();
+    if (typeof ed25519PublicKeyPem === "string" && ed25519PublicKeyPem.trim()) {
+      state.ed25519PublicKeyPem = ed25519PublicKeyPem.replace(/\\n/g, "\n").trim();
+    }
+    state.lastSyncAt = Date.now();
+    if (state.lastSyncAt > state.maxSeenUtcMs) {
+      state.maxSeenUtcMs = state.lastSyncAt;
+    }
+    saveToDisk();
+  }
+  function clearSession() {
+    state.accessToken = "";
+    state.licenseToken = "";
+    state.user = null;
+    state.devices = [];
+    state.lastSyncAt = Date.now();
+    saveToDisk();
+  }
+  function recordAiUsage({ vocalsPath = "", videoPath = "", songTitle = "", projectId = "", aiReceipt = "", source = "karamax_ai" } = {}) {
+    const keys = [
+      projectId ? `proj:${String(projectId).trim()}` : "",
+      normalizeMediaKey(vocalsPath) ? `media:${normalizeMediaKey(vocalsPath)}` : "",
+      normalizeMediaKey(videoPath) ? `media:${normalizeMediaKey(videoPath)}` : "",
+      normalizeMediaKey(songTitle) ? `title:${normalizeMediaKey(songTitle)}` : ""
+    ].filter(Boolean);
+    if (keys.length === 0) return;
+    const entry = {
+      usedAiSync: true,
+      aiReceipt: String(aiReceipt || ""),
+      source: String(source || "karamax_ai"),
+      recordedAt: Date.now()
+    };
+    for (const k of keys) {
+      state.aiReceipts[k] = entry;
+    }
+    try {
+      saveToDisk();
+    } catch {
+    }
+  }
+  function findAiUsage({ vocalsPath = "", videoPath = "", songTitle = "", projectId = "" } = {}) {
+    const keys = [
+      projectId ? `proj:${String(projectId).trim()}` : "",
+      normalizeMediaKey(vocalsPath) ? `media:${normalizeMediaKey(vocalsPath)}` : "",
+      normalizeMediaKey(videoPath) ? `media:${normalizeMediaKey(videoPath)}` : "",
+      normalizeMediaKey(songTitle) ? `title:${normalizeMediaKey(songTitle)}` : ""
+    ].filter(Boolean);
+    for (const k of keys) {
+      if (state.aiReceipts && state.aiReceipts[k]) {
+        return state.aiReceipts[k];
+      }
+    }
+    return null;
+  }
+  function clearAiUsage(projectId = "") {
+    if (!projectId) return;
+    const key = `proj:${String(projectId).trim()}`;
+    if (state.aiReceipts && state.aiReceipts[key]) {
+      delete state.aiReceipts[key];
+      saveToDisk();
+    }
+  }
+  return {
+    accountPath,
+    getDeviceHash: () => deviceHash,
+    getDeviceName: () => deviceName,
+    getCloudApiUrl,
+    setCloudApiUrl,
+    getAccessToken: () => state.accessToken || "",
+    getLicenseToken: () => state.licenseToken || "",
+    getEd25519PublicKeyPem,
+    setEd25519PublicKeyPem,
+    getUser: () => state.user || null,
+    getDevices: () => Array.isArray(state.devices) ? state.devices : [],
+    getLastSyncAt: () => state.lastSyncAt || 0,
+    setSession,
+    clearSession,
+    checkAndAdvanceClock,
+    recordAiUsage,
+    findAiUsage,
+    clearAiUsage,
+    setMaxSeenUtcMsForTest: (ms) => {
+      state.maxSeenUtcMs = Number(ms) || 0;
+      saveToDisk();
+    }
+  };
+}
 
 // shared/vietnameseLyricSplitter.mjs
 function exactVietnameseToken(word) {
@@ -2147,8 +2457,8 @@ function isWhisperHyphenOrVocalizationGibberish(sub) {
 
 // server/local/geminiAudioAligner.mjs
 import { execFileSync, spawn } from "child_process";
-import fs from "fs";
-import path from "path";
+import fs3 from "fs";
+import path3 from "path";
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -2269,14 +2579,14 @@ function tokenizeWords(text) {
 }
 function readAudioDurationSec(audioPath) {
   try {
-    const fd = fs.openSync(audioPath, "r");
+    const fd = fs3.openSync(audioPath, "r");
     const hdr = Buffer.alloc(64);
-    const bytesRead = fs.readSync(fd, hdr, 0, 64, 0);
-    fs.closeSync(fd);
+    const bytesRead = fs3.readSync(fd, hdr, 0, 64, 0);
+    fs3.closeSync(fd);
     if (bytesRead >= 44 && hdr.toString("ascii", 0, 4) === "RIFF" && hdr.toString("ascii", 8, 12) === "WAVE") {
       const byteRate = hdr.readUInt32LE(28);
       if (byteRate >= 1e3) {
-        const totalSize = fs.statSync(audioPath).size;
+        const totalSize = fs3.statSync(audioPath).size;
         return Math.max(0, (totalSize - 44) / byteRate);
       }
     }
@@ -2314,7 +2624,7 @@ async function sliceCompressAudioForGemini(inputPath, outputMp3Path, startSec, d
   return new Promise((resolve) => {
     const proc = spawn(ffmpegBin, args, { windowsHide: true });
     proc.on("error", () => resolve(false));
-    proc.on("close", (code) => resolve(code === 0 && fs.existsSync(outputMp3Path)));
+    proc.on("close", (code) => resolve(code === 0 && fs3.existsSync(outputMp3Path)));
   });
 }
 function parseGeminiAlignedResponse(rawText, maxDurationSec) {
@@ -2661,7 +2971,7 @@ async function alignVocalsWithGeminiAudio(options) {
   if (!trimmedKey) {
     throw new Error("Chưa nhập Gemini API Key trong cấu hình AI & Beat.");
   }
-  if (!vocalsPath || !fs.existsSync(vocalsPath)) {
+  if (!vocalsPath || !fs3.existsSync(vocalsPath)) {
     throw new Error("Không tìm thấy file giọng hát (vocals) để gửi lên Gemini Audio.");
   }
   const totalDur = readAudioDurationSec(vocalsPath);
@@ -2669,15 +2979,15 @@ async function alignVocalsWithGeminiAudio(options) {
   const tmpFiles = [];
   try {
     if (totalDur <= 55) {
-      const mp3Path = path.join(tempDir, `gemini_vocals_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.mp3`);
+      const mp3Path = path3.join(tempDir, `gemini_vocals_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.mp3`);
       tmpFiles.push(mp3Path);
       onProgress?.(22, "Đang nén nhẹ giọng hát (48kbps MP3) cho Gemini Audio...");
       const ok = await sliceCompressAudioForGemini(vocalsPath, mp3Path, void 0, void 0, ffmpegBin);
       const uploadPath = ok ? mp3Path : vocalsPath;
-      const ext = path.extname(vocalsPath).toLowerCase();
+      const ext = path3.extname(vocalsPath).toLowerCase();
       const rawMime = ext === ".flac" ? "audio/flac" : ext === ".mp3" ? "audio/mp3" : ext === ".ogg" ? "audio/ogg" : ext === ".m4a" ? "audio/mp4" : "audio/wav";
       const mimeType = ok ? "audio/mp3" : rawMime;
-      const audioBuf = fs.readFileSync(uploadPath);
+      const audioBuf = fs3.readFileSync(uploadPath);
       onProgress?.(40, `Đang gửi giọng hát lên ${modelChain[0]} nghe...`);
       const prompt = buildGeminiAlignmentPrompt(effectiveRef, songHint, totalDur > 0 ? totalDur : void 0);
       const res = await callGeminiOnAudioBuffer({
@@ -2715,19 +3025,19 @@ async function alignVocalsWithGeminiAudio(options) {
     onProgress?.(22, `Đang chia giọng hát thành ${chunks.length} đoạn 45s nối gối (chống đứt câu & lệch mốc)...`);
     const chunkBuffers = [];
     for (const c of chunks) {
-      const mp3Path = path.join(
+      const mp3Path = path3.join(
         tempDir,
         `gemini_chunk_${Date.now()}_${c.idx}_${Math.random().toString(36).slice(2, 5)}.mp3`
       );
       tmpFiles.push(mp3Path);
       const ok = await sliceCompressAudioForGemini(vocalsPath, mp3Path, c.startSec, c.durSec, ffmpegBin);
-      if (ok && fs.existsSync(mp3Path)) {
+      if (ok && fs3.existsSync(mp3Path)) {
         chunkBuffers.push({
           startSec: c.startSec,
           durSec: c.durSec,
           keepMin: c.keepMin,
           keepMax: c.keepMax,
-          buf: fs.readFileSync(mp3Path),
+          buf: fs3.readFileSync(mp3Path),
           mimeType: "audio/mp3"
         });
       }
@@ -2785,7 +3095,7 @@ async function alignVocalsWithGeminiAudio(options) {
   } finally {
     for (const fp of tmpFiles) {
       try {
-        if (fs.existsSync(fp)) fs.unlinkSync(fp);
+        if (fs3.existsSync(fp)) fs3.unlinkSync(fp);
       } catch {
       }
     }
@@ -2804,7 +3114,7 @@ async function rescueVocalHolesWithGemini(options) {
     onProgress
   } = options;
   const trimmedKey = (apiKey || "").trim();
-  if (!trimmedKey || !vocalsPath || !fs.existsSync(vocalsPath) || !Array.isArray(holes) || holes.length === 0) {
+  if (!trimmedKey || !vocalsPath || !fs3.existsSync(vocalsPath) || !Array.isArray(holes) || holes.length === 0) {
     return { lines: [], clips: [], modelUsed: resolveActiveGeminiModel(model), rescuedClips: 0 };
   }
   const totalDur = readAudioDurationSec(vocalsPath);
@@ -2842,14 +3152,14 @@ async function rescueVocalHolesWithGemini(options) {
     onProgress?.(72, `Gemini cứu viện ${selectedClips.length} đoạn giọng hát bị mờ...`);
     const clipTasks = selectedClips.map(async (clip, idx) => {
       const durSec = Math.max(1, clip.endSec - clip.startSec);
-      const mp3Path = path.join(
+      const mp3Path = path3.join(
         tempDir,
         `gemini_rescue_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}.mp3`
       );
       tmpFiles.push(mp3Path);
       const ok = await sliceCompressAudioForGemini(vocalsPath, mp3Path, clip.startSec, durSec, ffmpegBin);
-      if (!ok || !fs.existsSync(mp3Path)) return { clip, rawLines: [] };
-      const buf = fs.readFileSync(mp3Path);
+      if (!ok || !fs3.existsSync(mp3Path)) return { clip, rawLines: [] };
+      const buf = fs3.readFileSync(mp3Path);
       const prompt = buildGeminiAlignmentPrompt(referenceLyrics, songHint, durSec, {
         prevText: clip.prevText,
         nextText: clip.nextText
@@ -2889,7 +3199,7 @@ async function rescueVocalHolesWithGemini(options) {
   } finally {
     for (const fp of tmpFiles) {
       try {
-        if (fs.existsSync(fp)) fs.unlinkSync(fp);
+        if (fs3.existsSync(fp)) fs3.unlinkSync(fp);
       } catch {
       }
     }
@@ -2955,36 +3265,36 @@ async function verifyGeminiApiKey(apiKey, model = "gemini-flash-latest") {
 // server/local/hardware.mjs
 import { probeHevcEncoders } from "./proExporter.mjs";
 import { execSync } from "child_process";
-import fs2 from "fs";
-import os from "os";
-import path2 from "path";
+import fs22 from "fs";
+import os3 from "os";
+import path22 from "path";
 var cachedProfile = null;
 function getSharedModelsRoot() {
-  const localAppData = process.env.LOCALAPPDATA || path2.join(os.homedir(), "AppData", "Local");
+  const localAppData = process.env.LOCALAPPDATA || path22.join(os3.homedir(), "AppData", "Local");
   if (process.env.KARASTUDIO_MODELS_DIR) {
     return process.env.KARASTUDIO_MODELS_DIR;
   }
-  const existingShared = path2.join(localAppData, "aitudonghoa", "shared_models");
-  if (fs2.existsSync(existingShared)) {
+  const existingShared = path22.join(localAppData, "aitudonghoa", "shared_models");
+  if (fs22.existsSync(existingShared)) {
     return existingShared;
   }
-  return path2.join(localAppData, "KaraStudioAI", "models");
+  return path22.join(localAppData, "KaraStudioAI", "models");
 }
 function bootstrapBinPaths() {
   const sharedRoot = getSharedModelsRoot();
-  const pyOrtCapi = path2.join(sharedRoot, "python_runtime", "site_packages", "onnxruntime", "capi");
-  const vieneuOrtCapi = path2.join(sharedRoot, "VieNeu", "site_packages", "onnxruntime", "capi");
+  const pyOrtCapi = path22.join(sharedRoot, "python_runtime", "site_packages", "onnxruntime", "capi");
+  const vieneuOrtCapi = path22.join(sharedRoot, "VieNeu", "site_packages", "onnxruntime", "capi");
   const candidateDirs = [
-    path2.join(sharedRoot, "ffmpeg-btb", "bin"),
-    path2.join(sharedRoot, "ffmpeg-btb"),
-    path2.join(sharedRoot, "bin"),
-    path2.join(sharedRoot, "omnivoice", "torch", "lib"),
-    path2.join(sharedRoot, "omnivoice", "torch", "bin"),
-    fs2.existsSync(pyOrtCapi) ? pyOrtCapi : vieneuOrtCapi
+    path22.join(sharedRoot, "ffmpeg-btb", "bin"),
+    path22.join(sharedRoot, "ffmpeg-btb"),
+    path22.join(sharedRoot, "bin"),
+    path22.join(sharedRoot, "omnivoice", "torch", "lib"),
+    path22.join(sharedRoot, "omnivoice", "torch", "bin"),
+    fs22.existsSync(pyOrtCapi) ? pyOrtCapi : vieneuOrtCapi
   ];
   const existing = candidateDirs.filter((dir) => {
     try {
-      return fs2.existsSync(dir);
+      return fs22.existsSync(dir);
     } catch {
       return false;
     }
@@ -2993,21 +3303,21 @@ function bootstrapBinPaths() {
     const currentPath = process.env.PATH || "";
     const toPrepend = existing.filter((d) => !currentPath.includes(d));
     if (toPrepend.length > 0) {
-      process.env.PATH = toPrepend.join(path2.delimiter) + path2.delimiter + currentPath;
+      process.env.PATH = toPrepend.join(path22.delimiter) + path22.delimiter + currentPath;
     }
   }
 }
 function resolvePythonBinary(projectRoot, override) {
-  if (override && fs2.existsSync(override)) {
+  if (override && fs22.existsSync(override)) {
     return override;
   }
-  const venvWin = path2.join(projectRoot, ".venv", "Scripts", "python.exe");
-  const venvPosix = path2.join(projectRoot, ".venv", "bin", "python");
-  if (fs2.existsSync(venvWin)) return venvWin;
-  if (fs2.existsSync(venvPosix)) return venvPosix;
+  const venvWin = path22.join(projectRoot, ".venv", "Scripts", "python.exe");
+  const venvPosix = path22.join(projectRoot, ".venv", "bin", "python");
+  if (fs22.existsSync(venvWin)) return venvWin;
+  if (fs22.existsSync(venvPosix)) return venvPosix;
   const sharedRoot = getSharedModelsRoot();
-  const sharedPy = path2.join(sharedRoot, "python_runtime", "python.exe");
-  if (fs2.existsSync(sharedPy)) {
+  const sharedPy = path22.join(sharedRoot, "python_runtime", "python.exe");
+  if (fs22.existsSync(sharedPy)) {
     return sharedPy;
   }
   return process.platform === "win32" ? "python" : "python3";
@@ -3015,13 +3325,13 @@ function resolvePythonBinary(projectRoot, override) {
 function buildPythonWorkerEnv(projectRoot) {
   const sharedRoot = getSharedModelsRoot();
   const extraSitePackages = [
-    path2.join(sharedRoot, "python_runtime", "site_packages"),
-    path2.join(sharedRoot, "omnivoice"),
-    path2.join(sharedRoot, "omnivoice", "omnivoice_site_packages"),
-    path2.join(sharedRoot, "VieNeu", "site_packages")
+    path22.join(sharedRoot, "python_runtime", "site_packages"),
+    path22.join(sharedRoot, "omnivoice"),
+    path22.join(sharedRoot, "omnivoice", "omnivoice_site_packages"),
+    path22.join(sharedRoot, "VieNeu", "site_packages")
   ].filter((p) => {
     try {
-      return fs2.existsSync(p);
+      return fs22.existsSync(p);
     } catch {
       return false;
     }
@@ -3030,7 +3340,7 @@ function buildPythonWorkerEnv(projectRoot) {
     ...process.env,
     KARASTUDIO_MODELS_DIR: sharedRoot,
     KARASTUDIO_PROJECT_ROOT: projectRoot,
-    KARASTUDIO_EXTRA_SITE_PACKAGES: extraSitePackages.join(path2.delimiter),
+    KARASTUDIO_EXTRA_SITE_PACKAGES: extraSitePackages.join(path22.delimiter),
     PYTHONIOENCODING: "utf-8",
     PYTHONUTF8: "1"
   };
@@ -3040,15 +3350,15 @@ function detectHardwareProfile(projectRoot, tempDir, forceRefresh = false) {
     return cachedProfile;
   }
   bootstrapBinPaths();
-  const cachePath = path2.join(tempDir, "hw_profile_cache.json");
-  const cpus = os.cpus() || [];
+  const cachePath = path22.join(tempDir, "hw_profile_cache.json");
+  const cpus = os3.cpus() || [];
   const cpuModel = (cpus[0]?.model || "Multi-Core Processor").replace(/\s+/g, " ").trim();
   const cpuCores = Math.max(1, cpus.length);
-  const ramGb = Math.round(os.totalmem() / 1024 ** 3 * 10) / 10;
+  const ramGb = Math.round(os3.totalmem() / 1024 ** 3 * 10) / 10;
   const pythonBin = resolvePythonBinary(projectRoot);
-  if (!forceRefresh && fs2.existsSync(cachePath)) {
+  if (!forceRefresh && fs22.existsSync(cachePath)) {
     try {
-      const saved = JSON.parse(fs2.readFileSync(cachePath, "utf8"));
+      const saved = JSON.parse(fs22.readFileSync(cachePath, "utf8"));
       if (saved && saved.schemaVersion === 2 && saved.cpuModel === cpuModel && saved.cpuCores === cpuCores && saved.ramGb === ramGb && saved.pythonBin === pythonBin && typeof saved.hasHevcNvenc === "boolean") {
         cachedProfile = saved;
         return saved;
@@ -3193,11 +3503,442 @@ function detectHardwareProfile(projectRoot, tempDir, forceRefresh = false) {
   };
   cachedProfile = profile;
   try {
-    fs2.mkdirSync(tempDir, { recursive: true });
-    fs2.writeFileSync(cachePath, JSON.stringify(profile, null, 2), "utf8");
+    fs22.mkdirSync(tempDir, { recursive: true });
+    fs22.writeFileSync(cachePath, JSON.stringify(profile, null, 2), "utf8");
   } catch {
   }
   return profile;
+}
+
+// server/local/licenseGuard.mjs
+import crypto4 from "crypto";
+
+// shared/entitlementPolicy.mjs
+var PRO_FEATURES = Object.freeze({
+  ai_sync_pro: Object.freeze({
+    id: "ai_sync_pro",
+    label: "Canh lời AI tự động (Karamax Sync)",
+    category: "ai",
+    removableForFreeExport: false
+  }),
+  export_4k_2k: Object.freeze({
+    id: "export_4k_2k",
+    label: "Xuất video độ phân giải cao (2K / 4K)",
+    category: "export",
+    removableForFreeExport: true
+  }),
+  export_60fps: Object.freeze({
+    id: "export_60fps",
+    label: "Xuất video siêu mượt 60fps",
+    category: "export",
+    removableForFreeExport: true
+  }),
+  export_alpha_mov: Object.freeze({
+    id: "export_alpha_mov",
+    label: "Xuất video nền trong suốt (Alpha ProRes / QTRLE)",
+    category: "export",
+    removableForFreeExport: true
+  }),
+  no_watermark: Object.freeze({
+    id: "no_watermark",
+    label: "Xuất video sạch không hình mờ Karamax",
+    category: "export",
+    removableForFreeExport: true
+  }),
+  export_adobe_nle: Object.freeze({
+    id: "export_adobe_nle",
+    label: "Xuất phụ đề / sang Adobe Premiere & AE (.KMX / .KAX / .ASS)",
+    category: "nle",
+    removableForFreeExport: false
+  }),
+  export_capcut: Object.freeze({
+    id: "export_capcut",
+    label: "Xuất dự án sang CapCut PC",
+    category: "nle",
+    removableForFreeExport: false
+  }),
+  export_batch: Object.freeze({
+    id: "export_batch",
+    label: "Sản xuất hàng loạt (Batch Auto-Pilot)",
+    category: "export",
+    removableForFreeExport: false
+  }),
+  pro_intro_card: Object.freeze({
+    id: "pro_intro_card",
+    label: "Thẻ tiêu đề / Bìa giới thiệu chuyên nghiệp",
+    category: "style",
+    removableForFreeExport: true
+  }),
+  pro_blend_effects: Object.freeze({
+    id: "pro_blend_effects",
+    label: "Hòa trộn màu & Hiệu ứng chuyển cảnh nâng cao",
+    category: "style",
+    removableForFreeExport: true
+  }),
+  pro_decorations: Object.freeze({
+    id: "pro_decorations",
+    label: "Phổ sóng nhạc / Thanh tiến trình / Đồng hồ chạy",
+    category: "style",
+    removableForFreeExport: true
+  }),
+  pro_vip_template: Object.freeze({
+    id: "pro_vip_template",
+    label: "Mẫu Karaoke VIP (Template Pro)",
+    category: "template",
+    removableForFreeExport: true
+  }),
+  save_ksproj_pro: Object.freeze({
+    id: "save_ksproj_pro",
+    label: "Lưu tệp dự án .ksproj chứa tính năng Pro",
+    category: "project",
+    removableForFreeExport: false
+  })
+});
+var FREE_EXPORT_LIMITS = Object.freeze({
+  maxResolution: "1080p",
+  maxFps: 30,
+  allowedFormats: Object.freeze(["mp4_h264", "mp4_hevc"]),
+  requireKaramaxWatermark: true
+});
+function isProPlanActive(plan, planExpiresAt = null, nowMs = Date.now()) {
+  const p = String(plan || "free").toLowerCase();
+  if (p !== "pro" && p !== "studio") return false;
+  if (!planExpiresAt) return true;
+  const expMs = typeof planExpiresAt === "number" ? planExpiresAt : new Date(planExpiresAt).getTime();
+  return Number.isFinite(expMs) && expMs > nowMs;
+}
+function isHighRes(exportConfig = {}) {
+  const r = String(exportConfig.resolution || "").toLowerCase();
+  if (r.includes("4k") || r.includes("2160") || r.includes("2k") || r.includes("1440")) return true;
+  const w = Number(exportConfig.customWidth || exportConfig.width || 0);
+  const h = Number(exportConfig.customHeight || exportConfig.height || 0);
+  if (w > 0 && h > 0) {
+    const longSide = Math.max(w, h);
+    const shortSide = Math.min(w, h);
+    if (longSide > 1920 || shortSide > 1080) return true;
+  }
+  return false;
+}
+function isAlphaFormat(exportConfig = {}) {
+  if (exportConfig.alphaMode === true) return true;
+  const fm = String(exportConfig.formatMode || exportConfig.alphaCodec || exportConfig.format || "mp4_h264").toLowerCase();
+  return fm.includes("alpha") || fm.includes("prores") || fm.includes("qtrle");
+}
+function detectUsedProFeatures({
+  project = {},
+  subtitleStyle = null,
+  exportConfig = {},
+  action = "export_video",
+  allowFreeWatermark = false
+} = {}) {
+  const style = subtitleStyle || project.subtitleStyle || {};
+  const kmx = style?.karamax || {};
+  const decor = kmx.decoration || {};
+  const eff = kmx.effects || {};
+  const sub = kmx.subtitle || {};
+  const proMeta = project.proMeta || style.proMeta || {};
+  const foundIds = /* @__PURE__ */ new Set();
+  if (proMeta.usedAiSync || Boolean(proMeta.aiReceipt)) {
+    foundIds.add("ai_sync_pro");
+  }
+  if (style.showIntroCard) {
+    foundIds.add("pro_intro_card");
+  }
+  if (eff.blendMode && String(eff.blendMode).toLowerCase() !== "normal" || sub.blendMode && String(sub.blendMode).toLowerCase() !== "normal" || Boolean(eff.transitionEnabled) || Boolean(eff.transformEnabled)) {
+    foundIds.add("pro_blend_effects");
+  }
+  if (Boolean(decor.spectrumEnabled) || Boolean(decor.progressBarEnabled) || Boolean(decor.timecodeEnabled)) {
+    foundIds.add("pro_decorations");
+  }
+  if (proMeta.templateTier === "pro" || proMeta.templateTier === "studio") {
+    foundIds.add("pro_vip_template");
+  }
+  if (action === "export_video") {
+    if (isHighRes(exportConfig)) foundIds.add("export_4k_2k");
+    if (Number(exportConfig.fps) > FREE_EXPORT_LIMITS.maxFps) foundIds.add("export_60fps");
+    if (isAlphaFormat(exportConfig)) foundIds.add("export_alpha_mov");
+    if (!allowFreeWatermark && !exportConfig.forceKaramaxFreeWatermark) {
+      foundIds.add("no_watermark");
+    }
+  } else if (action === "export_adobe") {
+    foundIds.add("export_adobe_nle");
+  } else if (action === "export_capcut") {
+    foundIds.add("export_capcut");
+  } else if (action === "export_batch") {
+    foundIds.add("export_batch");
+  } else if (action === "save_project") {
+    if (foundIds.size > 0) {
+      foundIds.add("save_ksproj_pro");
+    }
+  }
+  const features = [...foundIds].map((id) => PRO_FEATURES[id]).filter(Boolean);
+  const canStripToFreeExport = action === "export_video" && features.length > 0 && features.every((f) => f.removableForFreeExport);
+  return {
+    action,
+    requiresPro: features.length > 0,
+    canStripToFreeExport,
+    features
+  };
+}
+function getGateDisplayLabel(action) {
+  switch (action) {
+    case "export_video":
+      return "Xuất Video";
+    case "save_project":
+      return "Lưu dự án (.ksproj)";
+    case "export_adobe":
+      return "Xuất phụ đề / Adobe Premiere & AE";
+    case "export_capcut":
+      return "Xuất sang CapCut PC";
+    case "export_batch":
+      return "Xuất hàng loạt (Batch Auto-Pilot)";
+    default:
+      return "Tính năng Karamax Pro";
+  }
+}
+
+// server/local/licenseGuard.mjs
+function b64uDecode(str) {
+  const s = String(str || "");
+  const pad = s.length % 4 === 0 ? "" : "=".repeat(4 - s.length % 4);
+  const b64 = s.replace(/-/g, "+").replace(/_/g, "/") + pad;
+  return Buffer.from(b64, "base64");
+}
+function verifyEd25519SignedToken(token, publicKeyPem) {
+  if (!token || typeof token !== "string") {
+    return { valid: false, reason: "NO_TOKEN" };
+  }
+  if (!publicKeyPem || typeof publicKeyPem !== "string") {
+    return { valid: false, reason: "NO_PUBLIC_KEY" };
+  }
+  try {
+    const parts = token.trim().split(".");
+    if (parts.length !== 2 || !parts[0] || !parts[1]) {
+      return { valid: false, reason: "MALFORMED_TOKEN" };
+    }
+    const [encoded, sigB64] = parts;
+    const pubKey = crypto4.createPublicKey(publicKeyPem);
+    const sigBuf = b64uDecode(sigB64);
+    const canonicalSig = sigBuf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    if (sigBuf.length !== 64 || canonicalSig !== sigB64) {
+      return { valid: false, reason: "INVALID_SIGNATURE" };
+    }
+    const ok = crypto4.verify(null, Buffer.from(encoded, "utf8"), pubKey, sigBuf);
+    if (!ok) {
+      return { valid: false, reason: "INVALID_SIGNATURE" };
+    }
+    const payload = JSON.parse(b64uDecode(encoded).toString("utf8"));
+    return { valid: true, payload };
+  } catch {
+    return { valid: false, reason: "VERIFY_ERROR" };
+  }
+}
+function createLicenseGuard({ accountStore }) {
+  function isDevBypassEnabled() {
+    return process.env.KARASTUDIO_DEV_BYPASS_PRO === "1";
+  }
+  function verifyLocalLicense(nowMs = Date.now()) {
+    const clock = accountStore.checkAndAdvanceClock(nowMs);
+    if (clock.tampered) {
+      return {
+        valid: false,
+        isPro: false,
+        plan: "free",
+        reason: "CLOCK_ROLLBACK_DETECTED",
+        clockTampered: true,
+        driftMs: clock.driftMs,
+        offlineDaysLeft: 0
+      };
+    }
+    const token = accountStore.getLicenseToken();
+    const pubKeyPem = accountStore.getEd25519PublicKeyPem();
+    if (!token) {
+      return {
+        valid: false,
+        isPro: false,
+        plan: "free",
+        reason: "NO_LICENSE_TOKEN",
+        clockTampered: false,
+        offlineDaysLeft: 0
+      };
+    }
+    const res = verifyEd25519SignedToken(token, pubKeyPem);
+    if (!res.valid || !res.payload) {
+      return {
+        valid: false,
+        isPro: false,
+        plan: "free",
+        reason: res.reason || "INVALID_SIGNATURE",
+        clockTampered: false,
+        offlineDaysLeft: 0
+      };
+    }
+    const p = res.payload;
+    if (p.ver !== 1 || p.typ !== "kmx_license") {
+      return {
+        valid: false,
+        isPro: false,
+        plan: "free",
+        reason: "INVALID_TOKEN_TYPE",
+        clockTampered: false,
+        offlineDaysLeft: 0
+      };
+    }
+    const expectedDevice = accountStore.getDeviceHash();
+    if (!p.deviceHash || String(p.deviceHash) !== String(expectedDevice)) {
+      return {
+        valid: false,
+        isPro: false,
+        plan: "free",
+        reason: "DEVICE_MISMATCH",
+        clockTampered: false,
+        offlineDaysLeft: 0
+      };
+    }
+    const nowSec = Math.floor(nowMs / 1e3);
+    const offlineValidUntil = Number(p.offlineValidUntil || 0);
+    if (!Number.isFinite(offlineValidUntil) || nowSec > offlineValidUntil) {
+      return {
+        valid: false,
+        isPro: false,
+        plan: "free",
+        reason: "OFFLINE_GRACE_EXPIRED",
+        email: p.email || null,
+        planExpiresAt: p.planExpiresAt || null,
+        offlineValidUntil,
+        clockTampered: false,
+        offlineDaysLeft: 0
+      };
+    }
+    const proActive = isProPlanActive(p.plan, p.planExpiresAt, nowMs);
+    const offlineDaysLeft = Math.max(0, Number(((offlineValidUntil - nowSec) / 86400).toFixed(1)));
+    return {
+      valid: true,
+      isPro: proActive,
+      plan: proActive ? String(p.plan).toLowerCase() : "free",
+      email: p.email || null,
+      sub: p.sub || null,
+      planExpiresAt: p.planExpiresAt || null,
+      offlineValidUntil,
+      offlineDaysLeft,
+      reason: proActive ? "OK" : "FREE_PLAN",
+      clockTampered: false
+    };
+  }
+  function verifyAiReceipt(receiptToken) {
+    const pubKeyPem = accountStore.getEd25519PublicKeyPem();
+    const res = verifyEd25519SignedToken(receiptToken, pubKeyPem);
+    if (!res.valid || res.payload?.typ !== "kmx_ai_receipt") {
+      return { valid: false, reason: res.reason || "INVALID_AI_RECEIPT" };
+    }
+    return { valid: true, payload: res.payload };
+  }
+  function evaluateOutputGate({
+    action = "export_video",
+    project = {},
+    subtitleStyle = null,
+    exportConfig = {},
+    allowFreeWatermark = false,
+    mediaKeys = null,
+    nowMs = Date.now()
+  } = {}) {
+    if (isDevBypassEnabled()) {
+      return {
+        allowed: true,
+        isPro: true,
+        plan: "pro",
+        action,
+        gateLabel: getGateDisplayLabel(action),
+        requiresPro: false,
+        canStripToFreeExport: false,
+        forceWatermark: false,
+        features: [],
+        statusCode: 200,
+        code: "OK",
+        license: { valid: true, isPro: true, plan: "pro", reason: "DEV_BYPASS" }
+      };
+    }
+    const license = verifyLocalLicense(nowMs);
+    if (license.isPro) {
+      return {
+        allowed: true,
+        isPro: true,
+        plan: license.plan,
+        action,
+        gateLabel: getGateDisplayLabel(action),
+        requiresPro: false,
+        canStripToFreeExport: false,
+        forceWatermark: false,
+        features: [],
+        statusCode: 200,
+        code: "OK",
+        license
+      };
+    }
+    const lookupKeys = mediaKeys || {
+      projectId: project?.id || "",
+      vocalsPath: project?.vocalsPath || project?.currentVideo?.vocalsPath || "",
+      videoPath: project?.videoPath || project?.currentVideo?.filePath || "",
+      songTitle: project?.songTitle || project?.name || ""
+    };
+    const recordedAi = accountStore.findAiUsage(lookupKeys);
+    const mergedProMeta = {
+      ...project?.proMeta || {},
+      ...recordedAi ? { usedAiSync: true, aiReceipt: recordedAi.aiReceipt || project?.proMeta?.aiReceipt || "local_ai" } : {}
+    };
+    const effectiveProject = {
+      ...project || {},
+      proMeta: mergedProMeta
+    };
+    const report = detectUsedProFeatures({
+      project: effectiveProject,
+      subtitleStyle,
+      exportConfig,
+      action,
+      allowFreeWatermark
+    });
+    const allowed = !report.requiresPro;
+    return {
+      allowed,
+      isPro: false,
+      plan: "free",
+      action,
+      gateLabel: getGateDisplayLabel(action),
+      requiresPro: report.requiresPro,
+      canStripToFreeExport: report.canStripToFreeExport,
+      forceWatermark: action === "export_video" && allowed,
+      features: report.features,
+      statusCode: allowed ? 200 : 402,
+      code: allowed ? "OK" : "PRO_REQUIRED",
+      license
+    };
+  }
+  function enforceOutputGate(res, evaluation) {
+    if (evaluation.allowed) return true;
+    const names = (evaluation.features || []).map((f) => f.label).join(", ");
+    const msg = evaluation.license?.clockTampered ? "Phát hiện đồng hồ hệ thống bị chỉnh lùi. Vui lòng đồng bộ lại giờ Windows và làm mới bản quyền." : `Tính năng yêu cầu gói Karamax Pro (${evaluation.gateLabel}): ${names || "Gói Pro"}.`;
+    res.status(402).json({
+      ok: false,
+      success: false,
+      code: "PRO_REQUIRED",
+      action: evaluation.action,
+      gateLabel: evaluation.gateLabel,
+      requiresPro: true,
+      canStripToFreeExport: Boolean(evaluation.canStripToFreeExport),
+      features: evaluation.features || [],
+      licenseReason: evaluation.license?.reason || "FREE_PLAN",
+      clockTampered: Boolean(evaluation.license?.clockTampered),
+      error: msg,
+      message: msg
+    });
+    return false;
+  }
+  return {
+    verifyLocalLicense,
+    verifyAiReceipt,
+    evaluateOutputGate,
+    enforceOutputGate
+  };
 }
 
 // server/local/projects.mjs
@@ -3945,65 +4686,6 @@ var AsyncSemaphore = class {
     }
   }
 };
-
-// server/local/secretStore.mjs
-import crypto from "crypto";
-import fs3 from "fs";
-import path3 from "path";
-var ENC_PREFIX = "enc:v1:";
-function getMasterKeyBuffer() {
-  const raw = String(process.env.KARASTUDIO_SECRET_KEY || "").trim();
-  if (!raw) return null;
-  if (/^[0-9a-fA-F]{64}$/.test(raw)) {
-    return Buffer.from(raw, "hex");
-  }
-  return crypto.createHash("sha256").update(raw, "utf8").digest();
-}
-function hasMasterSecretKey() {
-  return getMasterKeyBuffer() !== null;
-}
-function isEncryptedSecret(value) {
-  return typeof value === "string" && value.startsWith(ENC_PREFIX);
-}
-function encryptSecretValue(plaintext) {
-  const str = typeof plaintext === "string" ? plaintext.trim() : "";
-  if (!str) return "";
-  if (isEncryptedSecret(str)) return str;
-  const key = getMasterKeyBuffer();
-  if (!key) return str;
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
-  const encrypted = Buffer.concat([cipher.update(str, "utf8"), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  return `${ENC_PREFIX}${iv.toString("base64")}:${tag.toString("base64")}:${encrypted.toString("base64")}`;
-}
-function decryptSecretValue(stored) {
-  const str = typeof stored === "string" ? stored.trim() : "";
-  if (!str) return "";
-  if (!isEncryptedSecret(str)) return str;
-  const key = getMasterKeyBuffer();
-  if (!key) return "";
-  try {
-    const parts = str.slice(ENC_PREFIX.length).split(":");
-    if (parts.length !== 3) return "";
-    const iv = Buffer.from(parts[0], "base64");
-    const tag = Buffer.from(parts[1], "base64");
-    const ciphertext = Buffer.from(parts[2], "base64");
-    const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
-    decipher.setAuthTag(tag);
-    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-    return decrypted.toString("utf8");
-  } catch {
-    return "";
-  }
-}
-function writeFileAtomicUtf8(targetPath, content) {
-  fs3.mkdirSync(path3.dirname(targetPath), { recursive: true });
-  const clean = typeof content === "string" && content.charCodeAt(0) === 65279 ? content.slice(1) : content;
-  const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`;
-  fs3.writeFileSync(tmpPath, clean, "utf8");
-  fs3.renameSync(tmpPath, targetPath);
-}
 
 // server/local/tempGc.mjs
 import fs10 from "fs";
@@ -4989,7 +5671,7 @@ import { ParallelPrefetchManager, resolveElevenLabsModel } from "./parallelPipel
 import { enforceTempMaxSize, initUserDataLayout, migrateLegacyUserData } from "./userDataPaths.mjs";
 import { execSync as execSync3 } from "child_process";
 import fs12 from "fs";
-import os3 from "os";
+import os32 from "os";
 import path13 from "path";
 function createServerContext(options) {
   const projectRoot = options.projectRoot;
@@ -5002,7 +5684,7 @@ function createServerContext(options) {
   const uploadsDir = udLayout.uploadsDir;
   const thumbsCacheDir = udLayout.thumbsCacheDir;
   const configPath = udLayout.configPath;
-  const defaultExportDir = path13.join(os3.homedir(), "Videos", "KaraStudio_Output");
+  const defaultExportDir = path13.join(os32.homedir(), "Videos", "KaraStudio_Output");
   const projectsDir = udLayout.projectsDir;
   if (!process.env.KARASTUDIO_USER_DATA) {
     process.env.KARASTUDIO_USER_DATA = dataRoot;
@@ -5123,7 +5805,8 @@ function createServerContext(options) {
     "enableSelfLearning",
     "enableCloudDistillation",
     "savedGlobalActors",
-    "cloudApiUrl"
+    "cloudApiUrl",
+    "useCloudAlign"
   ]);
   function writeConfigAtomicEncrypted(cfgObj) {
     const toDisk = {
@@ -5246,6 +5929,8 @@ function createServerContext(options) {
   const fontLibrary = new FontLibraryManager(projectRoot, udLayout.fontsDir);
   const projectStore = new ProjectWorkspaceStore(dataRoot);
   const templateStore = new TemplateStore(dataRoot);
+  const accountStore = createAccountStore({ dataRoot, loadConfig });
+  const licenseGuard = createLicenseGuard({ accountStore });
   const aiSemaphore = new AsyncSemaphore(hwProfile.aiConcurrency);
   const renderSemaphore = new AsyncSemaphore(hwProfile.renderConcurrency);
   const jobProgressMap = /* @__PURE__ */ new Map();
@@ -5574,6 +6259,8 @@ data: ${JSON.stringify(event)}
     fontLibrary,
     projectStore,
     templateStore,
+    accountStore,
+    licenseGuard,
     aiSemaphore,
     renderSemaphore,
     jobProgressMap,
@@ -5598,7 +6285,7 @@ data: ${JSON.stringify(event)}
 
 // server/local/media.mjs
 import { execFileSync as execFileSync2, spawn as spawn2, spawnSync } from "child_process";
-import crypto2 from "crypto";
+import crypto22 from "crypto";
 import fs5 from "fs";
 import path6 from "path";
 var ffmpegBootstrapped = false;
@@ -5637,7 +6324,7 @@ var AUDIO_EXTENSIONS_BATCH = /* @__PURE__ */ new Set([
 var LYRIC_SIBLING_PRIORITY_SERVER = [".kmx", ".kax", ".kas", ".ass", ".lrc", ".srt", ".txt"];
 var quickMetaCache = /* @__PURE__ */ new Map();
 function hashFilePath(fp) {
-  return crypto2.createHash("md5").update(fp.toLowerCase()).digest("hex").slice(0, 10);
+  return crypto22.createHash("md5").update(fp.toLowerCase()).digest("hex").slice(0, 10);
 }
 function findSiblingLyricFileServer(mediaFilePath, dirFilesCache) {
   try {
@@ -5970,7 +6657,7 @@ function extractWavPeaks(filePath, numPeaks = 300, cacheTempDir = null) {
       const isInsideTemp = resolvedFile.toLowerCase().startsWith(resolvedTemp + path6.sep) || resolvedFile.toLowerCase().startsWith(resolvedTemp + "/");
       if (!isInsideTemp) {
         fs5.mkdirSync(fallbackTempDir, { recursive: true });
-        const extHash = crypto2.createHash("sha1").update(resolvedFile).digest("hex").slice(0, 16);
+        const extHash = crypto22.createHash("sha1").update(resolvedFile).digest("hex").slice(0, 16);
         cachePath = path6.join(fallbackTempDir, `ext_peaks_${extHash}.json`);
       }
     }
@@ -6369,7 +7056,7 @@ function createSystemRouter(ctx) {
     res.json({
       ok: true,
       app: "Karamax",
-      version: "1.0.1",
+      version: "1.1.0",
       uptimeSec: Math.round(process.uptime()),
       activeSubprocesses: ctx.activeProcs.size
     });
@@ -6560,6 +7247,339 @@ function createSystemRouter(ctx) {
   return router;
 }
 
+// server/local/routes/accountRoutes.mjs
+import { Router } from "express";
+async function fetchCloudJson(baseUrl, endpoint, { method = "GET", token = "", body = null, timeoutMs = 15e3 } = {}) {
+  const url = `${String(baseUrl || "").replace(/\/+$/, "")}${endpoint}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const headers = { Accept: "application/json" };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const init = { method, headers, signal: controller.signal };
+    if (body !== null && method !== "GET" && method !== "HEAD") {
+      headers["Content-Type"] = "application/json";
+      init.body = JSON.stringify(body);
+    }
+    const res = await fetch(url, init);
+    const data = await res.json().catch(() => ({ ok: false, message: `HTTP ${res.status}` }));
+    return { status: res.status, ok: res.ok, data };
+  } catch (err) {
+    const isAbort = err?.name === "AbortError";
+    return {
+      status: 503,
+      ok: false,
+      networkError: true,
+      data: {
+        ok: false,
+        code: isAbort ? "CLOUD_TIMEOUT" : "CLOUD_UNREACHABLE",
+        message: isAbort ? "Kết nối máy chủ Karamax quá thời gian chờ." : `Không kết nối được máy chủ Karamax (${baseUrl}).`
+      }
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+function createAccountRouter(ctx) {
+  const router = Router();
+  const { accountStore, licenseGuard } = ctx;
+  let cachedMeta = null;
+  let cachedMetaAt = 0;
+  async function syncCloudMeta(force = false) {
+    const now = Date.now();
+    if (!force && cachedMeta && now - cachedMetaAt < 6e4) {
+      return { reachable: true, meta: cachedMeta };
+    }
+    const baseUrl = accountStore.getCloudApiUrl();
+    const res = await fetchCloudJson(baseUrl, "/v1/meta", { timeoutMs: 3500 });
+    if (res.ok && res.data?.ok) {
+      cachedMeta = res.data;
+      cachedMetaAt = now;
+      if (res.data.ed25519PublicKeyPem) {
+        accountStore.setEd25519PublicKeyPem(res.data.ed25519PublicKeyPem);
+      }
+      return { reachable: true, meta: res.data };
+    }
+    return { reachable: false, meta: cachedMeta };
+  }
+  async function activateAndPersistSession({ accessToken, user }) {
+    const baseUrl = accountStore.getCloudApiUrl();
+    await syncCloudMeta(false);
+    const meRes = await fetchCloudJson(baseUrl, "/v1/auth/me", { token: accessToken, timeoutMs: 8e3 });
+    const latestUser = meRes.ok && meRes.data?.user ? meRes.data.user : user || null;
+    const devices = meRes.ok && Array.isArray(meRes.data?.devices) ? meRes.data.devices : [];
+    const actRes = await fetchCloudJson(baseUrl, "/v1/license/activate", {
+      method: "POST",
+      token: accessToken,
+      body: {
+        deviceHash: accountStore.getDeviceHash(),
+        deviceName: accountStore.getDeviceName()
+      },
+      timeoutMs: 8e3
+    });
+    if (actRes.ok && actRes.data?.licenseToken) {
+      accountStore.setSession({
+        accessToken,
+        user: latestUser,
+        devices,
+        licenseToken: actRes.data.licenseToken
+      });
+      return {
+        ok: true,
+        activated: true,
+        user: latestUser,
+        devices,
+        license: licenseGuard.verifyLocalLicense()
+      };
+    }
+    accountStore.setSession({
+      accessToken,
+      user: latestUser,
+      devices: Array.isArray(actRes.data?.activeDevices) ? actRes.data.activeDevices : devices,
+      licenseToken: ""
+    });
+    return {
+      ok: true,
+      activated: false,
+      activationError: actRes.data || { code: "ACTIVATE_FAILED", message: "Không thể kích hoạt thiết bị." },
+      user: latestUser,
+      devices: accountStore.getDevices(),
+      license: licenseGuard.verifyLocalLicense()
+    };
+  }
+  function buildStatusResponse({ cloudReachable, meta }) {
+    const license = licenseGuard.verifyLocalLicense();
+    const user = accountStore.getUser();
+    const authenticated = Boolean(accountStore.getAccessToken() && user);
+    const cfg = ctx.loadConfig();
+    return {
+      ok: true,
+      cloudApiUrl: accountStore.getCloudApiUrl(),
+      useCloudAlign: Boolean(cfg.useCloudAlign || process.env.KARASTUDIO_USE_CLOUD_ALIGN === "1"),
+      cloudReachable: Boolean(cloudReachable),
+      authenticated,
+      user,
+      devices: accountStore.getDevices(),
+      deviceHash: accountStore.getDeviceHash(),
+      deviceName: accountStore.getDeviceName(),
+      license,
+      isPro: Boolean(license.isPro),
+      plan: license.isPro ? license.plan : "free",
+      lastSyncAt: accountStore.getLastSyncAt(),
+      authProviders: meta?.authProviders || { email: true, google: false },
+      plans: Array.isArray(meta?.plans) ? meta.plans : [
+        { id: "free", name: "Miễn phí", maxDevices: 1, priceMonthVnd: 0 },
+        { id: "pro", name: "Karamax Pro", maxDevices: 2, priceMonthVnd: 199e3, priceYearVnd: 169e4 }
+      ]
+    };
+  }
+  router.get("/api/account/status", async (req, res) => {
+    const probe = String(req.query?.probe || "1") !== "0";
+    const metaInfo = probe ? await syncCloudMeta(false) : { reachable: Boolean(cachedMeta), meta: cachedMeta };
+    return res.json(buildStatusResponse({ cloudReachable: metaInfo.reachable, meta: metaInfo.meta }));
+  });
+  router.post("/api/account/config", async (req, res) => {
+    try {
+      const { cloudApiUrl, useCloudAlign, ed25519PublicKeyPem } = req.body || {};
+      if (typeof cloudApiUrl === "string") {
+        accountStore.setCloudApiUrl(cloudApiUrl);
+        ctx.saveConfig({ cloudApiUrl: cloudApiUrl.trim().replace(/\/+$/, "") });
+        cachedMeta = null;
+      }
+      if (typeof useCloudAlign === "boolean") {
+        ctx.saveConfig({ useCloudAlign });
+      }
+      if (typeof ed25519PublicKeyPem === "string" && ed25519PublicKeyPem.trim()) {
+        accountStore.setEd25519PublicKeyPem(ed25519PublicKeyPem);
+      }
+      const metaInfo = await syncCloudMeta(true);
+      return res.json(buildStatusResponse({ cloudReachable: metaInfo.reachable, meta: metaInfo.meta }));
+    } catch (err) {
+      return res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+  router.post("/api/account/desktop-start", async (_req, res) => {
+    await syncCloudMeta(false);
+    const baseUrl = accountStore.getCloudApiUrl();
+    const out = await fetchCloudJson(baseUrl, "/v1/auth/desktop-start", { method: "POST", body: {}, timeoutMs: 8e3 });
+    if (!out.ok) {
+      return res.status(out.status).json(out.data);
+    }
+    return res.json(out.data);
+  });
+  router.get("/api/account/desktop-poll", async (req, res) => {
+    const state = String(req.query?.state || "").trim();
+    if (!state) {
+      return res.status(400).json({ ok: false, code: "MISSING_STATE", message: "Thiếu mã phiên đăng nhập." });
+    }
+    const baseUrl = accountStore.getCloudApiUrl();
+    const out = await fetchCloudJson(baseUrl, `/v1/auth/desktop-poll?state=${encodeURIComponent(state)}`, { timeoutMs: 8e3 });
+    if (!out.ok) {
+      return res.status(out.status).json(out.data);
+    }
+    if (out.data?.status === "authenticated" && out.data?.accessToken) {
+      const synced = await activateAndPersistSession({
+        accessToken: out.data.accessToken,
+        user: out.data.user
+      });
+      return res.json({
+        ok: true,
+        status: "authenticated",
+        ...synced
+      });
+    }
+    return res.json(out.data);
+  });
+  router.post("/api/account/login", async (req, res) => {
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    const password = String(req.body?.password || "");
+    const baseUrl = accountStore.getCloudApiUrl();
+    const out = await fetchCloudJson(baseUrl, "/v1/auth/login", {
+      method: "POST",
+      body: { email, password },
+      timeoutMs: 1e4
+    });
+    if (!out.ok || !out.data?.accessToken) {
+      return res.status(out.status).json(out.data);
+    }
+    const synced = await activateAndPersistSession({
+      accessToken: out.data.accessToken,
+      user: out.data.user
+    });
+    return res.json(synced);
+  });
+  router.post("/api/account/register", async (req, res) => {
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    const password = String(req.body?.password || "");
+    const displayName = req.body?.displayName ? String(req.body.displayName).trim() : void 0;
+    const baseUrl = accountStore.getCloudApiUrl();
+    const out = await fetchCloudJson(baseUrl, "/v1/auth/register", {
+      method: "POST",
+      body: { email, password, ...displayName ? { displayName } : {} },
+      timeoutMs: 1e4
+    });
+    if (!out.ok || !out.data?.accessToken) {
+      return res.status(out.status).json(out.data);
+    }
+    const synced = await activateAndPersistSession({
+      accessToken: out.data.accessToken,
+      user: out.data.user
+    });
+    return res.status(201).json(synced);
+  });
+  router.post("/api/account/refresh", async (_req, res) => {
+    const token = accountStore.getAccessToken();
+    if (!token) {
+      return res.status(401).json({ ok: false, code: "NOT_AUTHENTICATED", message: "Bạn chưa đăng nhập tài khoản Karamax." });
+    }
+    const baseUrl = accountStore.getCloudApiUrl();
+    await syncCloudMeta(true);
+    const meRes = await fetchCloudJson(baseUrl, "/v1/auth/me", { token, timeoutMs: 8e3 });
+    if (!meRes.ok) {
+      if (meRes.status === 401) accountStore.clearSession();
+      return res.status(meRes.status).json(meRes.data);
+    }
+    const refRes = await fetchCloudJson(baseUrl, "/v1/license/refresh", {
+      method: "POST",
+      token,
+      body: { deviceHash: accountStore.getDeviceHash() },
+      timeoutMs: 8e3
+    });
+    if (refRes.ok && refRes.data?.licenseToken) {
+      accountStore.setSession({
+        user: meRes.data.user,
+        devices: meRes.data.devices || [],
+        licenseToken: refRes.data.licenseToken
+      });
+      return res.json(buildStatusResponse({ cloudReachable: true, meta: cachedMeta }));
+    }
+    if (refRes.status === 403 && refRes.data?.code === "DEVICE_NOT_ACTIVE") {
+      const synced = await activateAndPersistSession({ accessToken: token, user: meRes.data.user });
+      return res.json({ ...buildStatusResponse({ cloudReachable: true, meta: cachedMeta }), ...synced });
+    }
+    return res.status(refRes.status).json(refRes.data);
+  });
+  router.post("/api/account/reset-device", async (req, res) => {
+    const token = accountStore.getAccessToken();
+    if (!token) {
+      return res.status(401).json({ ok: false, code: "NOT_AUTHENTICATED", message: "Chưa đăng nhập." });
+    }
+    const targetHash = String(req.body?.deviceHash || accountStore.getDeviceHash()).trim();
+    const baseUrl = accountStore.getCloudApiUrl();
+    const out = await fetchCloudJson(baseUrl, "/v1/license/reset-device", {
+      method: "POST",
+      token,
+      body: { deviceHash: targetHash },
+      timeoutMs: 8e3
+    });
+    if (!out.ok) {
+      return res.status(out.status).json(out.data);
+    }
+    if (targetHash === accountStore.getDeviceHash()) {
+      accountStore.setSession({ licenseToken: "" });
+    }
+    const meRes = await fetchCloudJson(baseUrl, "/v1/auth/me", { token, timeoutMs: 8e3 });
+    if (meRes.ok && meRes.data?.user) {
+      accountStore.setSession({ user: meRes.data.user, devices: meRes.data.devices || [] });
+    }
+    return res.json({
+      ok: true,
+      revokedDeviceHash: targetHash,
+      status: buildStatusResponse({ cloudReachable: true, meta: cachedMeta })
+    });
+  });
+  router.post("/api/account/logout", (_req, res) => {
+    accountStore.clearSession();
+    return res.json(buildStatusResponse({ cloudReachable: Boolean(cachedMeta), meta: cachedMeta }));
+  });
+  router.post("/api/account/check-gate", (req, res) => {
+    const b = req.body || {};
+    const evaluation = licenseGuard.evaluateOutputGate({
+      action: String(b.action || "export_video"),
+      project: b.project || {},
+      subtitleStyle: b.subtitleStyle || null,
+      exportConfig: b.exportConfig || {},
+      allowFreeWatermark: Boolean(b.allowFreeWatermark),
+      mediaKeys: b.mediaKeys || null
+    });
+    return res.json({ ok: true, ...evaluation });
+  });
+  router.post("/api/account/record-ai-usage", (req, res) => {
+    const b = req.body || {};
+    accountStore.recordAiUsage({
+      projectId: b.projectId || "",
+      vocalsPath: b.vocalsPath || "",
+      videoPath: b.videoPath || "",
+      songTitle: b.songTitle || "",
+      aiReceipt: b.aiReceipt || "",
+      source: b.source || "karamax_ai"
+    });
+    return res.json({ ok: true });
+  });
+  router.get("/api/account/templates", async (_req, res) => {
+    const baseUrl = accountStore.getCloudApiUrl();
+    const out = await fetchCloudJson(baseUrl, "/v1/templates/catalog", {
+      token: accountStore.getAccessToken(),
+      timeoutMs: 8e3
+    });
+    return res.status(out.status).json(out.data);
+  });
+  router.get("/api/account/templates/:id/download-url", async (req, res) => {
+    const token = accountStore.getAccessToken();
+    if (!token) {
+      return res.status(401).json({ ok: false, code: "NOT_AUTHENTICATED", message: "Vui lòng đăng nhập để tải Mẫu VIP." });
+    }
+    const id = encodeURIComponent(String(req.params.id || "").trim());
+    const baseUrl = accountStore.getCloudApiUrl();
+    const out = await fetchCloudJson(baseUrl, `/v1/templates/${id}/download-url`, {
+      token,
+      timeoutMs: 8e3
+    });
+    return res.status(out.status).json(out.data);
+  });
+  return router;
+}
+
 // server/local/routes/projects.mjs
 import { Router as Router4 } from "express";
 import fs4 from "fs";
@@ -6678,6 +7698,14 @@ function createProjectsRouter(ctx) {
       const project = req.body?.project;
       if (!filePath || !project) {
         return res.status(400).json({ ok: false, error: "Thiếu đường dẫn hoặc dữ liệu dự án." });
+      }
+      if (ctx.licenseGuard) {
+        const gate = ctx.licenseGuard.evaluateOutputGate({
+          action: "save_project",
+          project,
+          subtitleStyle: project?.subtitleStyle || null
+        });
+        if (!ctx.licenseGuard.enforceOutputGate(res, gate)) return;
       }
       ctx.projectStore.saveSingleProjectFile(filePath, project);
       return res.json({ ok: true, filePath });
@@ -10061,7 +11089,8 @@ async function renderKaraokeVideo(req, ctx) {
     );
     const willHaveAudio = shouldIncludeAudioPre && Boolean(hasMainAudioPre || validExtraAudioTracks.length > 0);
     const useFfmpegSpectrum = Boolean(decor.spectrumEnabled && !isAlphaMode && willHaveAudio);
-    const canUseNvencCuda = requestedFormatMode === "mp4_hevc" || requestedFormatMode === "mov_hevc" ? Boolean(ctx.hwProfile?.hasHevcNvenc) : !isAlphaMode && Boolean(ctx.hwProfile?.hasNvenc);
+    const forceFreeWatermark = Boolean(req.forceKaramaxFreeWatermark && !isAlphaMode);
+    const canUseNvencCuda = forceFreeWatermark ? false : requestedFormatMode === "mp4_hevc" || requestedFormatMode === "mov_hevc" ? Boolean(ctx.hwProfile?.hasHevcNvenc) : !isAlphaMode && Boolean(ctx.hwProfile?.hasNvenc);
     const skiaPlan = req.forceAssRenderer === true || Math.abs(visualOffsetSec) >= 0.01 ? null : await prepareSkiaVideoPlan({
       projectRoot: ctx.projectRoot,
       lyricsLines: normalizedLyrics,
@@ -10271,6 +11300,22 @@ async function renderKaraokeVideo(req, ctx) {
       filterComplex += `;${audioMap}asplit=2[aout_enc][aout_spec];[aout_spec]showfreqs=s=${specW}x${specH}:mode=bar:fscale=log:colors=${specColor},format=rgba,colorkey=0x000000:0.08:0.08,colorchannelmixer=aa=${specOpacity}[specv];${currentVideoLabel}[specv]overlay=${specX}:${specY}:shortest=1[vspec]`;
       audioMap = "[aout_enc]";
       currentVideoLabel = "[vspec]";
+    }
+    if (forceFreeWatermark) {
+      const wmFontCandidates = [
+        path15.join(ctx.projectRoot, "public", "fonts", "BeVietnamPro-Bold.ttf"),
+        path15.join(ctx.projectRoot, "public", "fonts", "Inter-Bold.ttf"),
+        "C:\\Windows\\Fonts\\seguisb.ttf",
+        "C:\\Windows\\Fonts\\segoeui.ttf",
+        "C:\\Windows\\Fonts\\arial.ttf"
+      ];
+      const wmFont = wmFontCandidates.find((fp) => fp && fs14.existsSync(fp)) || "";
+      const wmSize = Math.max(18, Math.round(targetH * 0.024));
+      const padX = Math.max(18, Math.round(targetW * 0.02));
+      const padY = Math.max(16, Math.round(targetH * 0.02));
+      const fontArg = wmFont ? `fontfile='${escapeFfmpegFilterPath(wmFont)}':` : "";
+      filterComplex += `;${currentVideoLabel}drawtext=${fontArg}text='KARAMAX FREE':fontsize=${wmSize}:fontcolor=white@0.82:box=1:boxcolor=black@0.45:boxborderw=8:x=w-tw-${padX}:y=h-th-${padY}[vfreewm]`;
+      currentVideoLabel = "[vfreewm]";
     }
     filterComplex += `;${videoSpec.videoFinalizeFilter(currentVideoLabel)}`;
     let encoderUsed = videoSpec.encoderUsed;
@@ -10580,6 +11625,19 @@ function createExportRouter(ctx) {
         media = {},
         mediaFilePath = null
       } = req.body || {};
+      if (ctx.licenseGuard) {
+        const gate = ctx.licenseGuard.evaluateOutputGate({
+          action: "export_adobe",
+          subtitleStyle: subtitleStyle || style || {},
+          mediaKeys: {
+            projectId: req.body?.projectId || "",
+            vocalsPath: media?.vocalsPath || "",
+            videoPath: mediaFilePath || media?.videoPath || "",
+            songTitle
+          }
+        });
+        if (!ctx.licenseGuard.enforceOutputGate(res, gate)) return;
+      }
       const targetPath = String(filePath || savePath || "").trim();
       const resolvedStyle = subtitleStyle || style || {};
       const shiftedLines = normalizeLyricsTimestamps(lines, Number(syncOffsetMs || 0) / 1e3);
@@ -10663,12 +11721,52 @@ function createExportRouter(ctx) {
   router.post("/api/export/render", async (req, res) => {
     req.setTimeout(9e5);
     res.setTimeout(9e5);
-    const jobId = req.body?.jobId ? String(req.body.jobId) : void 0;
+    const rawBody = req.body || {};
+    let renderBody = rawBody;
+    if (ctx.licenseGuard) {
+      const isBatchExport = Boolean(rawBody.isBatch);
+      const gate = ctx.licenseGuard.evaluateOutputGate({
+        action: isBatchExport ? "export_batch" : "export_video",
+        project: {
+          id: rawBody.projectId || "",
+          proMeta: rawBody.proMeta || rawBody.subtitleStyle?.proMeta || {}
+        },
+        subtitleStyle: rawBody.subtitleStyle || {},
+        exportConfig: {
+          resolution: rawBody.resolution || "1080p",
+          customWidth: rawBody.customWidth,
+          customHeight: rawBody.customHeight,
+          fps: rawBody.fps,
+          formatMode: rawBody.formatMode || rawBody.format || "mp4_h264",
+          forceKaramaxFreeWatermark: Boolean(rawBody.forceKaramaxFreeWatermark)
+        },
+        allowFreeWatermark: Boolean(rawBody.forceKaramaxFreeWatermark),
+        mediaKeys: {
+          projectId: rawBody.projectId || "",
+          vocalsPath: rawBody.vocalsPath || "",
+          videoPath: rawBody.videoPath || "",
+          songTitle: rawBody.songTitle || ""
+        }
+      });
+      if (!ctx.licenseGuard.enforceOutputGate(res, gate)) return;
+      if (gate.forceWatermark) {
+        renderBody = {
+          ...rawBody,
+          resolution: "1080p Full HD (1920 x 1080)",
+          customWidth: 0,
+          customHeight: 0,
+          fps: Math.min(30, Number(rawBody.fps) || 30),
+          formatMode: "mp4_h264",
+          forceKaramaxFreeWatermark: true
+        };
+      }
+    }
+    const jobId = renderBody?.jobId ? String(renderBody.jobId) : void 0;
     ctx.updateJobProgress(jobId, { renderProgress: 3, renderMsg: "Waiting for render slot..." });
     await ctx.renderSemaphore.acquire(jobId || null, 5);
     try {
       const cfg = ctx.loadConfig();
-      const result = await renderKaraokeVideo(req.body || {}, {
+      const result = await renderKaraokeVideo(renderBody, {
         projectRoot: ctx.projectRoot,
         tempDir: ctx.tempDir,
         defaultExportDir: cfg.exportDir || ctx.defaultExportDir,
@@ -10742,6 +11840,20 @@ function createExportRouter(ctx) {
   router.post("/api/nle/export-capcut", async (req, res) => {
     req.setTimeout(9e5);
     res.setTimeout(9e5);
+    if (ctx.licenseGuard) {
+      const b = req.body || {};
+      const gate = ctx.licenseGuard.evaluateOutputGate({
+        action: "export_capcut",
+        subtitleStyle: b.subtitleStyle || {},
+        mediaKeys: {
+          projectId: b.projectId || "",
+          vocalsPath: b.vocalsPath || "",
+          videoPath: b.videoPath || "",
+          songTitle: b.songTitle || b.projectName || ""
+        }
+      });
+      if (!ctx.licenseGuard.enforceOutputGate(res, gate)) return;
+    }
     const jobId = req.body?.jobId ? String(req.body.jobId) : void 0;
     ctx.updateJobProgress(jobId, { renderProgress: 3, renderMsg: "Đang chờ hàng đợi xuất CapCut..." });
     await ctx.renderSemaphore.acquire(jobId || null, 5);
@@ -10772,11 +11884,11 @@ function createExportRouter(ctx) {
 // server/local/routes/aiLocal.mjs
 import { verifyElevenLabsApiKey } from "./parallelPipeline.mjs";
 import { spawn as spawn42 } from "child_process";
-import { Router } from "express";
+import { Router as Router6 } from "express";
 import fs72 from "fs";
 import path8 from "path";
 function createAiLocalRouter(ctx) {
-  const router = Router();
+  const router = Router6();
   router.get("/api/ai/separate-progress", (req, res) => {
     const jobId = String(req.query.jobId || "");
     if (jobId && ctx.jobProgressMap.has(jobId)) {
@@ -10995,6 +12107,355 @@ function createAiLocalRouter(ctx) {
     const cancelled = id ? ctx.prefetchManager.cancel(id) : false;
     return res.json({ success: true, cancelled });
   });
+  return router;
+}
+
+// server/local/cloudAlignClient.mjs
+import { spawn as spawn8 } from "child_process";
+import crypto5 from "crypto";
+import { Router as Router7 } from "express";
+import fs19 from "fs";
+import path4 from "path";
+import { inferCloudAsrLanguageCode, resolveElevenLabsModel as resolveElevenLabsModel2, transcribeWithElevenLabsScribe } from "./parallelPipeline.mjs";
+var MAX_CLOUD_AUDIO_BYTES = 11 * 1024 * 1024;
+function compressAudioToMp3Base64(audioPath, tempDir, { startTime = null, endTime = null, registerProcess = null, jobId = null } = {}) {
+  return new Promise((resolve, reject) => {
+    if (!audioPath || !fs19.existsSync(audioPath)) {
+      return reject(new Error(`Không tìm thấy tệp âm thanh vocal: ${audioPath || "(trống)"}`));
+    }
+    const ffmpegBin = ensureFfmpegPath() || "ffmpeg";
+    const outPath = path4.join(tempDir, `cloud_vocal_${Date.now()}_${crypto5.randomBytes(4).toString("hex")}.mp3`);
+    const args = ["-y", "-hide_banner", "-loglevel", "error"];
+    const hasWindow = Number.isFinite(Number(startTime)) && Number.isFinite(Number(endTime)) && Number(endTime) > Number(startTime) + 0.1;
+    if (hasWindow) {
+      const clipStart = Math.max(0, Number(startTime) - 0.5);
+      const clipDur = Math.max(0.5, Number(endTime) - clipStart + 0.5);
+      args.push("-ss", clipStart.toFixed(3), "-t", clipDur.toFixed(3));
+    }
+    args.push("-i", audioPath, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "64k", "-f", "mp3", outPath);
+    let errTail = "";
+    const child = spawn8(ffmpegBin, args, { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+    const proc = typeof registerProcess === "function" ? registerProcess(child, jobId) : child;
+    proc.stderr?.on("data", (chunk) => {
+      errTail = (errTail + chunk.toString("utf8")).slice(-800);
+    });
+    proc.on("error", (err) => {
+      try {
+        if (fs19.existsSync(outPath)) fs19.unlinkSync(outPath);
+      } catch {
+      }
+      reject(err);
+    });
+    proc.on("close", (code) => {
+      try {
+        if (code !== 0 || !fs19.existsSync(outPath)) {
+          throw new Error(`Nén vocal MP3 thất bại (FFmpeg exit ${code}): ${errTail.slice(-260)}`);
+        }
+        const buf = fs19.readFileSync(outPath);
+        if (buf.length === 0) {
+          throw new Error("Tệp vocal nén MP3 rỗng.");
+        }
+        if (buf.length > MAX_CLOUD_AUDIO_BYTES) {
+          throw new Error(`Tệp vocal nén (${(buf.length / 1048576).toFixed(1)} MB) vượt quá giới hạn 11 MB.`);
+        }
+        resolve({
+          audioBase64: buf.toString("base64"),
+          audioFileName: "vocals.mp3",
+          sizeBytes: buf.length
+        });
+      } catch (err) {
+        reject(err);
+      } finally {
+        try {
+          if (fs19.existsSync(outPath)) fs19.unlinkSync(outPath);
+        } catch {
+        }
+      }
+    });
+  });
+}
+async function callCloudJson(ctx, endpoint, payload, { timeoutMs = 42e4 } = {}) {
+  const accountStore = ctx?.accountStore;
+  const baseUrl = accountStore ? accountStore.getCloudApiUrl() : String(process.env.KARASTUDIO_CLOUD_API_URL || ctx?.loadConfig?.()?.cloudApiUrl || "").trim().replace(/\/+$/, "");
+  const accessToken = accountStore ? accountStore.getAccessToken() : "";
+  if (!baseUrl) {
+    return {
+      ok: false,
+      status: 503,
+      data: {
+        ok: false,
+        success: false,
+        code: "CLOUD_ALIGN_NOT_CONFIGURED",
+        error: "Chưa cấu hình địa chỉ máy chủ Karamax Cloud.",
+        message: "Chưa cấu hình địa chỉ máy chủ Karamax Cloud."
+      }
+    };
+  }
+  if (!accessToken) {
+    return {
+      ok: false,
+      status: 401,
+      data: {
+        ok: false,
+        success: false,
+        code: "CLOUD_AUTH_REQUIRED",
+        error: "Vui lòng đăng nhập tài khoản Karamax (Miễn phí hoặc Pro) để sử dụng AI Đồng bộ.",
+        message: "Vui lòng đăng nhập tài khoản Karamax (Miễn phí hoặc Pro) để sử dụng AI Đồng bộ."
+      }
+    };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${baseUrl}${endpoint}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        Authorization: `Bearer ${accessToken}`
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal
+    });
+    const data = await res.json().catch(() => ({ ok: false, message: `Cloud HTTP ${res.status}` }));
+    if (!res.ok) {
+      const code = res.status === 401 ? "CLOUD_AUTH_REQUIRED" : data?.code || `CLOUD_HTTP_${res.status}`;
+      const msg = data?.message || data?.error || `Máy chủ Karamax trả lỗi HTTP ${res.status}`;
+      return {
+        ok: false,
+        status: res.status,
+        data: { ...data, ok: false, success: false, code, error: msg, message: msg }
+      };
+    }
+    return { ok: true, status: res.status, data };
+  } catch (err) {
+    const isAbort = err?.name === "AbortError";
+    const msg = isAbort ? "Quá thời gian chờ xử lý AI trên máy chủ Karamax." : `Không kết nối được máy chủ Karamax Cloud (${baseUrl}): ${err?.message || err}`;
+    return {
+      ok: false,
+      status: 503,
+      data: {
+        ok: false,
+        success: false,
+        code: isAbort ? "CLOUD_TIMEOUT" : "CLOUD_UNREACHABLE",
+        error: msg,
+        message: msg
+      }
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+function createCloudAlignRouter(ctx) {
+  const router = Router7();
+  router.post("/api/ai/prefetch-start", (_req, res) => {
+    return res.json({ success: true, prefetchId: null, cloudMode: true });
+  });
+  router.post(["/api/ai/lyrics-align", "/api/ai/gemini-lyrics"], async (req, res) => {
+    req.setTimeout(9e5);
+    res.setTimeout(9e5);
+    const body = req.body || {};
+    const jobId = body.jobId ? String(body.jobId) : void 0;
+    const targetAudio = String(body.vocalsPath || body.audioPath || "").trim();
+    if (!targetAudio || !fs19.existsSync(targetAudio)) {
+      return res.status(400).json({ success: false, error: `Không tìm thấy file vocal: ${targetAudio}` });
+    }
+    const cfg = ctx.loadConfig();
+    const customLyricsText = sanitizeHomoglyphsAndUnicode(String(body.customLyricsText || ""));
+    const songHint = String(body.videoTitle || body.fileName || body.songTitle || path4.basename(targetAudio)).normalize("NFC").replace(/\.(mp4|wav|flac|mp3|m4a|aac|ogg|mkv|flv|webm)$/i, "").trim();
+    const effectiveKtvLeadMs = body.ktvLeadMs !== void 0 && Number.isFinite(Number(body.ktvLeadMs)) ? Number(body.ktvLeadMs) : cfg.ktvLeadMs ?? 15;
+    const useEleven = body.useElevenLabsScribe !== void 0 ? Boolean(body.useElevenLabsScribe) : Boolean(cfg.useElevenLabsScribe);
+    const useGemini = useEleven ? false : body.useGeminiAudio !== void 0 ? Boolean(body.useGeminiAudio) : Boolean(cfg.useGeminiAudio);
+    const geminiMode = String(body.geminiMode || cfg.geminiMode || "rescue");
+    const elevenKey = ctx.resolveEffectiveElevenLabsKey(body.elevenLabsApiKey, cfg.elevenLabsApiKey);
+    const geminiKey = ctx.resolveEffectiveGeminiKey(body.geminiApiKey, cfg.geminiApiKey);
+    const reqSecrets = [elevenKey, geminiKey].filter(Boolean);
+    const sessionRef = ctx.acquireActiveSession(targetAudio);
+    ctx.acquireExtraSecrets(reqSecrets.length > 0 ? reqSecrets : void 0);
+    const t0 = Date.now();
+    try {
+      let byokLines = null;
+      let byokLabel = "";
+      if (useEleven && elevenKey) {
+        ctx.updateJobProgress(jobId, { lyricsProgress: 18, lyricsMsg: "BYOK: Đang chạy ElevenLabs Scribe bằng khóa của bạn..." });
+        const inferredLang = inferCloudAsrLanguageCode(songHint, `${customLyricsText} ${body.mashupTitlesText || ""}`);
+        const elRes = await transcribeWithElevenLabsScribe({
+          audioPath: targetAudio,
+          apiKey: elevenKey,
+          model: resolveElevenLabsModel2(body.elevenLabsModel || cfg.elevenLabsModel || "scribe_v2"),
+          languageCode: inferredLang,
+          diarize: true,
+          tempDir: ctx.tempDir,
+          onProgress: (pct, msg) => ctx.updateJobProgress(jobId, { lyricsProgress: pct, lyricsMsg: msg })
+        });
+        if (Array.isArray(elRes?.lines) && elRes.lines.length > 0) {
+          byokLines = elRes.lines;
+          byokLabel = `BYOK ElevenLabs (${elRes.modelUsed || "scribe_v2"}) + Karamax #3`;
+        }
+      } else if (useGemini && geminiKey && geminiMode === "full") {
+        ctx.updateJobProgress(jobId, { lyricsProgress: 18, lyricsMsg: "BYOK: Đang chạy Gemini Audio bằng khóa của bạn..." });
+        const gemRes = await alignVocalsWithGeminiAudio({
+          vocalsPath: targetAudio,
+          apiKey: geminiKey,
+          model: resolveActiveGeminiModel(String(body.geminiModel || cfg.geminiModel || "gemini-flash-latest")),
+          referenceLyrics: customLyricsText.trim() || void 0,
+          pureAcoustic: !customLyricsText.trim(),
+          songHint,
+          tempDir: ctx.tempDir,
+          onProgress: (pct, msg) => ctx.updateJobProgress(jobId, { lyricsProgress: pct, lyricsMsg: msg })
+        });
+        if (Array.isArray(gemRes?.lines) && gemRes.lines.length > 0) {
+          byokLines = gemRes.lines;
+          byokLabel = `BYOK Gemini (${gemRes.modelUsed || "gemini"}) + Karamax #3`;
+        }
+      }
+      if (byokLines) {
+        ctx.updateJobProgress(jobId, { lyricsProgress: 84, lyricsMsg: "Đang chuẩn hóa nhịp từ qua Karamax Cloud (#3)..." });
+        const ppRes = await callCloudJson(ctx, "/v1/align/postprocess", {
+          lines: byokLines,
+          customLyricsText,
+          ktvLeadMs: effectiveKtvLeadMs,
+          songTitle: songHint
+        }, { timeoutMs: 6e4 });
+        const finalLines = ppRes.ok && Array.isArray(ppRes.data?.lyricsLines) && ppRes.data.lyricsLines.length > 0 ? ppRes.data.lyricsLines : normalizeLyricsTimestamps(splitLongLyricLines(byokLines, 7));
+        ctx.updateJobProgress(jobId, { lyricsProgress: 100, lyricsMsg: "Hoàn tất canh lời BYOK + Karamax Cloud!" });
+        return res.json({
+          success: true,
+          ok: true,
+          cloudMode: true,
+          byok: true,
+          engine: byokLabel,
+          lines: finalLines,
+          lyricsLines: finalLines,
+          elapsedSeconds: ((Date.now() - t0) / 1e3).toFixed(1)
+        });
+      }
+      ctx.updateJobProgress(jobId, { lyricsProgress: 12, lyricsMsg: "Đang nén vocal chuẩn 16kHz MP3 gửi Karamax Cloud..." });
+      const compressed = await compressAudioToMp3Base64(targetAudio, ctx.tempDir, {
+        registerProcess: ctx.registerSubprocess,
+        jobId
+      });
+      const kbLabel = Math.max(1, Math.round(compressed.sizeBytes / 1024));
+      ctx.updateJobProgress(jobId, {
+        lyricsProgress: 28,
+        lyricsMsg: `Đang đồng bộ AI trên Karamax Cloud GPU (${kbLabel} KB)...`
+      });
+      const cloudRes = await callCloudJson(ctx, "/v1/align/submit", {
+        audioBase64: compressed.audioBase64,
+        audioFileName: compressed.audioFileName,
+        customLyricsText,
+        options: {
+          songTitle: songHint,
+          videoTitle: body.videoTitle || songHint,
+          fileName: body.fileName || path4.basename(targetAudio),
+          lyricSource: body.lyricSource || (customLyricsText ? "custom" : "auto"),
+          mashupTitlesText: String(body.mashupTitlesText || ""),
+          enableForcedAlign: body.enableForcedAlign !== false,
+          ktvLeadMs: effectiveKtvLeadMs,
+          ctcEngine: body.ctcEngine || cfg.ctcEngine || "auto",
+          whisperModel: body.whisperModel || cfg.whisperModel || "large-v3-turbo",
+          smartFuseCustomLyrics: body.smartFuseCustomLyrics !== void 0 ? Boolean(body.smartFuseCustomLyrics) : cfg.smartFuseCustomLyrics !== false,
+          language: body.language || "auto"
+        }
+      });
+      if (!cloudRes.ok) {
+        return res.status(cloudRes.status).json(cloudRes.data);
+      }
+      const d = cloudRes.data || {};
+      const lines = Array.isArray(d.lyricsLines) ? d.lyricsLines : Array.isArray(d.lines) ? d.lines : [];
+      if (ctx.accountStore && lines.length > 0) {
+        ctx.accountStore.recordAiUsage({
+          projectId: body.projectId || "",
+          vocalsPath: targetAudio,
+          videoPath: body.videoPath || "",
+          songTitle: songHint,
+          aiReceipt: d.aiReceipt || "",
+          source: "karamax_cloud_ai"
+        });
+      }
+      ctx.updateJobProgress(jobId, { lyricsProgress: 100, lyricsMsg: "Hoàn tất đồng bộ AI từ Karamax Cloud!" });
+      return res.json({
+        success: true,
+        ok: true,
+        cloudMode: true,
+        jobId: d.jobId || jobId,
+        lines,
+        lyricsLines: lines,
+        sectionMap: d.sectionMap || null,
+        jointMeta: d.jointMeta || null,
+        aiReceipt: d.aiReceipt || "",
+        isPro: Boolean(d.isPro),
+        creditsRemaining: d.creditsRemaining,
+        elapsedSeconds: ((Date.now() - t0) / 1e3).toFixed(1)
+      });
+    } catch (err) {
+      const safeErr = ctx.redactSecretText(err instanceof Error ? err.message : String(err), reqSecrets);
+      return res.status(500).json({ success: false, ok: false, error: safeErr, message: safeErr });
+    } finally {
+      ctx.releaseExtraSecrets(reqSecrets.length > 0 ? reqSecrets : void 0);
+      ctx.releaseActiveSession(sessionRef);
+    }
+  });
+  const registerRegionProxy = (routePath, actionName, cloudEndpoint = "/v1/align/region") => {
+    router.post(routePath, async (req, res) => {
+      req.setTimeout(3e5);
+      res.setTimeout(3e5);
+      const body = req.body || {};
+      const targetAudio = String(body.vocalsPath || body.audioPath || "").trim();
+      const sessionRef = targetAudio ? ctx.acquireActiveSession(targetAudio) : null;
+      const t0 = Date.now();
+      try {
+        let compressed = { audioBase64: "", audioFileName: "vocals.mp3" };
+        if (targetAudio && fs19.existsSync(targetAudio)) {
+          compressed = await compressAudioToMp3Base64(targetAudio, ctx.tempDir, {
+            registerProcess: ctx.registerSubprocess,
+            jobId: body.jobId || null
+          });
+        }
+        const safeOpts = { ...body, action: actionName };
+        delete safeOpts.vocalsPath;
+        delete safeOpts.audioPath;
+        delete safeOpts.geminiApiKey;
+        delete safeOpts.elevenLabsApiKey;
+        const cloudRes = await callCloudJson(ctx, cloudEndpoint, {
+          audioBase64: compressed.audioBase64,
+          audioFileName: compressed.audioFileName,
+          options: safeOpts
+        }, { timeoutMs: 24e4 });
+        if (!cloudRes.ok) {
+          return res.status(cloudRes.status).json(cloudRes.data);
+        }
+        const d = cloudRes.data || {};
+        const lines = Array.isArray(d.lines) ? d.lines : Array.isArray(d.lyricsLines) ? d.lyricsLines : [];
+        return res.json({
+          ...d,
+          success: true,
+          ok: true,
+          cloudMode: true,
+          lines,
+          lyricsLines: lines,
+          elapsedSeconds: d.elapsedSeconds || ((Date.now() - t0) / 1e3).toFixed(1)
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return res.status(500).json({ success: false, ok: false, error: msg, message: msg });
+      } finally {
+        ctx.releaseActiveSession(sessionRef);
+      }
+    });
+  };
+  registerRegionProxy("/api/ai/realign-region", "realign-region");
+  registerRegionProxy("/api/ai/transcribe-region", "transcribe-region");
+  registerRegionProxy("/api/ai/align-stanza-anchors", "align-stanza-anchors");
+  registerRegionProxy("/api/ai/forced-align", "forced-align");
+  registerRegionProxy("/api/ai/detect-section-map", "detect-section-map", "/v1/align/section-map");
+  router.get("/api/ai/learning/status", (_req, res) => {
+    return res.json({ ok: true, cloudManaged: true, songsLearned: 0 });
+  });
+  router.post("/api/ai/learning/record", (_req, res) => res.json({ ok: true, cloudManaged: true }));
+  router.post("/api/ai/learning/distill-cloud", (_req, res) => res.json({ ok: true, cloudManaged: true }));
+  router.post("/api/ai/learning/lexicon", (_req, res) => res.json({ ok: true, cloudManaged: true }));
+  router.post("/api/ai/learning/reset", (_req, res) => res.json({ ok: true, cloudManaged: true }));
   return router;
 }
 
@@ -12739,14 +14200,14 @@ function findBestRepeatedOfficialBlock(officialWords, seg, opts = {}) {
 }
 
 // server/brain/lyricsCache.mjs
-import crypto4 from "crypto";
+import crypto6 from "crypto";
 import fs32 from "fs";
 import path32 from "path";
 var DEFAULT_LYRICS_CACHE_TTL_MS = 24 * 60 * 60 * 1e3;
 var MAX_LYRICS_CACHE_ENTRIES = 2e3;
 var BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36";
 function hashLyricsCacheKey(namespace, normalizedInput) {
-  return crypto4.createHash("sha256").update(`${namespace}:${normalizedInput}`).digest("hex").slice(0, 32);
+  return crypto6.createHash("sha256").update(`${namespace}:${normalizedInput}`).digest("hex").slice(0, 32);
 }
 function writeJsonAtomic(filePath, payload) {
   const dir = path32.dirname(filePath);
@@ -13052,7 +14513,7 @@ async function fetchLrclibSearchJsonCached(trackName, tempDir, timeoutMs = 3500)
 }
 
 // server/brain/lyricsAligner.mjs
-import path4 from "path";
+import path42 from "path";
 function splitLongPlainLyricLine(line) {
   const words = line.split(/\s+/).filter(Boolean);
   if (words.length < 12) return [line];
@@ -13202,7 +14663,7 @@ async function searchLyricsVnUrlsInternal(query, timeoutMs = 5500, tempDir, cach
   if (!q) return { urls: [], transientError: false };
   const nowMs = cacheOptions?.now ? cacheOptions.now() : Date.now();
   const ttlMs = cacheOptions?.ttlMs ?? DEFAULT_LYRICS_CACHE_TTL_MS;
-  const cacheFile = tempDir ? path4.join(tempDir, "lyricsvn_cache.json") : "";
+  const cacheFile = tempDir ? path42.join(tempDir, "lyricsvn_cache.json") : "";
   const normQ = normalizeVi(q) || q.toLowerCase();
   const cacheKey = hashLyricsCacheKey("lvn:search", normQ);
   if (cacheFile) {
@@ -13303,7 +14764,7 @@ async function fetchLyricsVnSongPageInternal(songUrl, tempDir, timeoutMs = 4500,
   if (!cleanUrl) return { candidate: null, transientError: false };
   const nowMs = cacheOptions?.now ? cacheOptions.now() : Date.now();
   const ttlMs = cacheOptions?.ttlMs ?? DEFAULT_LYRICS_CACHE_TTL_MS;
-  const cacheFile = tempDir ? path4.join(tempDir, "lyricsvn_cache.json") : "";
+  const cacheFile = tempDir ? path42.join(tempDir, "lyricsvn_cache.json") : "";
   const cacheKey = hashLyricsCacheKey("lvn:page", cleanUrl);
   if (cacheFile) {
     const entries = loadSharedDiskCache(cacheFile, nowMs);
@@ -14498,11 +15959,11 @@ function buildWhisperHotwordsFromCandidates(candidates, maxUniqueWords = 380) {
 }
 
 // server/brain/routes/aiAlign.mjs
-import { Router as Router6 } from "express";
+import { Router as Router8 } from "express";
 
 // server/brain/routes/aiWorkerRunners.mjs
 import { spawn as spawn43 } from "child_process";
-import crypto22 from "crypto";
+import crypto23 from "crypto";
 import fs73 from "fs";
 import path82 from "path";
 function createAiWorkerRunners(ctx) {
@@ -15052,7 +16513,7 @@ function createAiWorkerRunners(ctx) {
       }
       if (options?.beatAudioPath && fs73.existsSync(options.beatAudioPath)) {
         cliArgs.push("--beat-audio", options.beatAudioPath);
-        const beatHash = crypto22.createHash("sha1").update(String(options.beatAudioPath)).digest("hex").slice(0, 12);
+        const beatHash = crypto23.createHash("sha1").update(String(options.beatAudioPath)).digest("hex").slice(0, 12);
         const beatCachePath = options.beatGridJsonPath || path82.join(ctx.tempDir, `beat_grid_${beatHash}.json`);
         cliArgs.push("--beat-grid-json", beatCachePath);
       }
@@ -16142,7 +17603,7 @@ function applyRegionAntiHallucinationAndBoundaryShield(lines, opts = {}) {
 }
 
 // server/brain/routes/aiRegionRoutes.mjs
-import { inferCloudAsrLanguageCode, resolveElevenLabsModel as resolveElevenLabsModel2, transcribeWithElevenLabsScribe } from "./parallelPipeline.mjs";
+import { inferCloudAsrLanguageCode as inferCloudAsrLanguageCode2, resolveElevenLabsModel as resolveElevenLabsModel3, transcribeWithElevenLabsScribe as transcribeWithElevenLabsScribe2 } from "./parallelPipeline.mjs";
 import { spawn as spawn44 } from "child_process";
 import fs74 from "fs";
 import path83 from "path";
@@ -16162,7 +17623,7 @@ function registerAiRegionRoutes(router, ctx, runners) {
       const rawUseGemini = body.useGeminiAudio !== void 0 ? Boolean(body.useGeminiAudio) : Boolean(cfg.useGeminiAudio);
       const effectiveUseEleven = rawUseEleven;
       const effectiveElevenKey = ctx.resolveEffectiveElevenLabsKey(body.elevenLabsApiKey, cfg.elevenLabsApiKey);
-      const effectiveElevenModel = resolveElevenLabsModel2(body.elevenLabsModel || cfg.elevenLabsModel || "scribe_v2");
+      const effectiveElevenModel = resolveElevenLabsModel3(body.elevenLabsModel || cfg.elevenLabsModel || "scribe_v2");
       const effectiveUseGemini = effectiveUseEleven ? false : rawUseGemini;
       const effectiveGeminiMode = String(body.geminiMode || cfg.geminiMode || "rescue");
       const effectiveGeminiKey = ctx.resolveEffectiveGeminiKey(body.geminiApiKey, cfg.geminiApiKey);
@@ -16173,10 +17634,10 @@ function registerAiRegionRoutes(router, ctx, runners) {
       let cloudPromiseFactory = null;
       if (hasAudio && effectiveUseEleven && effectiveElevenKey) {
         cloudProvider = "elevenlabs";
-        const inferredLang = inferCloudAsrLanguageCode(songHint, mashupTitlesText);
+        const inferredLang = inferCloudAsrLanguageCode2(songHint, mashupTitlesText);
         cloudPromiseFactory = (signal) => {
           ctx.acquireExtraSecrets([effectiveElevenKey]);
-          return transcribeWithElevenLabsScribe({
+          return transcribeWithElevenLabsScribe2({
             audioPath: rawAudioPath,
             apiKey: effectiveElevenKey,
             model: effectiveElevenModel,
@@ -16369,7 +17830,7 @@ function registerAiRegionRoutes(router, ctx, runners) {
       const rawUseEleven = useElevenLabsScribe !== void 0 ? Boolean(useElevenLabsScribe) : Boolean(cfg.useElevenLabsScribe);
       const rawUseGemini = useGeminiAudio !== void 0 ? Boolean(useGeminiAudio) : Boolean(cfg.useGeminiAudio);
       const effectiveUseEleven = rawUseEleven;
-      const effectiveElevenModel = resolveElevenLabsModel2(elevenLabsModel || cfg.elevenLabsModel || "scribe_v2");
+      const effectiveElevenModel = resolveElevenLabsModel3(elevenLabsModel || cfg.elevenLabsModel || "scribe_v2");
       const effectiveUseGemini = effectiveUseEleven ? false : rawUseGemini;
       const effectiveGeminiModel = resolveActiveGeminiModel(String(geminiModel || cfg.geminiModel || "gemini-flash-latest"));
       const effectiveCloudFastSkipCtc = cloudFastSkipCtc !== void 0 ? Boolean(cloudFastSkipCtc) : Boolean(cfg.cloudFastSkipCtc);
@@ -16502,10 +17963,10 @@ function registerAiRegionRoutes(router, ctx, runners) {
       let clipTimeOffset = clipStart;
       let engineUsed = formatOfflineAsrLabel(selectedModel);
       let usedCloudAsr = false;
-      const inferredLang = inferCloudAsrLanguageCode(songHint, `${customLyricsText || ""} ${prevLineText || ""} ${nextLineText || ""}`);
+      const inferredLang = inferCloudAsrLanguageCode2(songHint, `${customLyricsText || ""} ${prevLineText || ""} ${nextLineText || ""}`);
       if (effectiveUseEleven && effectiveElevenKey) {
         try {
-          const elRes = await transcribeWithElevenLabsScribe({
+          const elRes = await transcribeWithElevenLabsScribe2({
             audioPath: effectiveAsrClipPath,
             apiKey: effectiveElevenKey,
             model: effectiveElevenModel,
@@ -19155,7 +20616,7 @@ function mergeHoleWordsIntoWhisperLines(baseWhisperLines, holeResults, defaultRo
 
 // server/brain/routes/aiLyricsRoute.mjs
 import { buildLearningPriors, learnFromCloudTeacherRun, runPass2SelfCorrection } from "./aiSelfLearning.mjs";
-import { inferCloudAsrLanguageCode as inferCloudAsrLanguageCode2, resolveElevenLabsModel as resolveElevenLabsModel3, transcribeWithElevenLabsScribe as transcribeWithElevenLabsScribe2 } from "./parallelPipeline.mjs";
+import { inferCloudAsrLanguageCode as inferCloudAsrLanguageCode3, resolveElevenLabsModel as resolveElevenLabsModel4, transcribeWithElevenLabsScribe as transcribeWithElevenLabsScribe3 } from "./parallelPipeline.mjs";
 import fs75 from "fs";
 import path84 from "path";
 function registerAiLyricsRoute(router, ctx, runners) {
@@ -19217,7 +20678,7 @@ function registerAiLyricsRoute(router, ctx, runners) {
     const effectiveUseEleven = rawUseEleven;
     const effectiveUseGemini = effectiveUseEleven ? false : rawUseGemini;
     const effectiveElevenKey = ctx.resolveEffectiveElevenLabsKey(elevenLabsApiKey, cfg.elevenLabsApiKey);
-    const effectiveElevenModel = resolveElevenLabsModel3(elevenLabsModel || cfg.elevenLabsModel || "scribe_v2");
+    const effectiveElevenModel = resolveElevenLabsModel4(elevenLabsModel || cfg.elevenLabsModel || "scribe_v2");
     const effectiveCloudFastSkipCtc = cloudFastSkipCtc !== void 0 ? Boolean(cloudFastSkipCtc) : Boolean(cfg.cloudFastSkipCtc);
     const effectiveSmartFuseCustom = smartFuseCustomLyrics !== void 0 ? Boolean(smartFuseCustomLyrics) : cfg.smartFuseCustomLyrics !== false;
     const effectiveEnableSelfCorrection = enableSelfCorrection !== void 0 ? Boolean(enableSelfCorrection) : cfg.enableSelfCorrection !== false;
@@ -19285,10 +20746,10 @@ function registerAiLyricsRoute(router, ctx, runners) {
       }
       if (!usedGeminiAsr && effectiveUseEleven && effectiveElevenKey) {
         try {
-          const inferredLang = inferCloudAsrLanguageCode2(songHint, `${customLyricsText || ""} ${mashupTitlesText || ""}`);
+          const inferredLang = inferCloudAsrLanguageCode3(songHint, `${customLyricsText || ""} ${mashupTitlesText || ""}`);
           const [poolRes, elRes] = await Promise.all([
             candidateFetchPromise,
-            transcribeWithElevenLabsScribe2({
+            transcribeWithElevenLabsScribe3({
               audioPath: aiAudioPath,
               apiKey: effectiveElevenKey,
               model: effectiveElevenModel,
@@ -20470,7 +21931,7 @@ function registerAiLearningRoutes(router, ctx) {
 
 // server/brain/routes/aiAlign.mjs
 function createAiAlignRouter(ctx) {
-  const router = Router6();
+  const router = Router8();
   router.use((req, _res, next) => {
     try {
       if (req.method === "POST" && String(req.path || req.url || "").startsWith("/api/ai/") && req.body && typeof req.body === "object") {
@@ -20506,7 +21967,7 @@ function createAppTokenAuthMiddleware(expectedToken) {
       return res.status(401).json({ ok: false, error: "Unauthorized: missing X-App-Token" });
     }
     const providedBuf = Buffer.from(provided, "utf8");
-    if (providedBuf.length !== expectedBuf.length || !crypto5.timingSafeEqual(providedBuf, expectedBuf)) {
+    if (providedBuf.length !== expectedBuf.length || !crypto7.timingSafeEqual(providedBuf, expectedBuf)) {
       return res.status(401).json({ ok: false, error: "Unauthorized: invalid X-App-Token" });
     }
     return next();
@@ -20539,7 +22000,7 @@ function createServerApp(options) {
     const roots = [path21.resolve(ctx.tempDir), path21.resolve(path21.join(ctx.projectRoot, "temp"))];
     for (const rootDir of roots) {
       const full = path21.resolve(rootDir, rel);
-      if ((full === rootDir || full.startsWith(rootDir + path21.sep)) && fs19.existsSync(full)) {
+      if ((full === rootDir || full.startsWith(rootDir + path21.sep)) && fs20.existsSync(full)) {
         req.query = { ...req.query, path: full };
         return streamLocalMedia(req, res);
       }
@@ -20550,9 +22011,42 @@ function createServerApp(options) {
   app.use("/temp", express.static(path21.join(ctx.projectRoot, "temp")));
   app.use("/output", express.static(ctx.outputDir));
   app.use(createSystemRouter(ctx));
+  app.use(createAccountRouter(ctx));
   app.use(createProjectsRouter(ctx));
   app.use(createMediaRouter(ctx));
   app.use(createAiLocalRouter(ctx));
+  app.use((req, res, next) => {
+    if (req.method === "POST" && /^\/api\/ai\/(lyrics-align|gemini-lyrics|realign-region|transcribe-region|forced-align)(?:\?|$)/i.test(req.path)) {
+      const origJson = res.json.bind(res);
+      res.json = (payload) => {
+        try {
+          const ok = payload && payload.ok !== false && payload.success !== false;
+          const lines = Array.isArray(payload?.lines) ? payload.lines : Array.isArray(payload?.lyricsLines) ? payload.lyricsLines : [];
+          if (ok && lines.length > 0 && ctx.accountStore) {
+            ctx.accountStore.recordAiUsage({
+              projectId: req.body?.projectId || "",
+              vocalsPath: req.body?.vocalsPath || req.body?.audioPath || "",
+              videoPath: req.body?.videoPath || "",
+              songTitle: req.body?.songTitle || req.body?.videoTitle || req.body?.fileName || "",
+              aiReceipt: payload?.aiReceipt || "",
+              source: payload?.cloudMode ? "karamax_cloud_ai" : "karamax_ai"
+            });
+          }
+        } catch {
+        }
+        return origJson(payload);
+      };
+    }
+    return next();
+  });
+  const cloudAlignRouter = createCloudAlignRouter(ctx);
+  app.use((req, res, next) => {
+    const cfg = ctx.loadConfig();
+    if (cfg?.useCloudAlign || process.env.KARASTUDIO_USE_CLOUD_ALIGN === "1") {
+      return cloudAlignRouter(req, res, next);
+    }
+    return next();
+  });
   app.use(createAiAlignRouter(ctx));
   app.use(createExportRouter(ctx));
   app.use(createStreamExportRouter(ctx));
@@ -20568,8 +22062,11 @@ function createServerApp(options) {
   return {
     app,
     projectRoot: ctx.projectRoot,
+    dataRoot: ctx.dataRoot,
     tempDir: ctx.tempDir,
     outputDir: ctx.outputDir,
+    accountStore: ctx.accountStore,
+    licenseGuard: ctx.licenseGuard,
     pythonDaemon: ctx.pythonDaemon,
     updateJobProgress: ctx.updateJobProgress,
     terminateAllSubprocesses: ctx.terminateAllSubprocesses

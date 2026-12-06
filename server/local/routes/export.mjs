@@ -165,6 +165,19 @@ function createExportRouter(ctx) {
         media = {},
         mediaFilePath = null
       } = req.body || {};
+      if (ctx.licenseGuard) {
+        const gate = ctx.licenseGuard.evaluateOutputGate({
+          action: "export_adobe",
+          subtitleStyle: subtitleStyle || style || {},
+          mediaKeys: {
+            projectId: req.body?.projectId || "",
+            vocalsPath: media?.vocalsPath || "",
+            videoPath: mediaFilePath || media?.videoPath || "",
+            songTitle
+          }
+        });
+        if (!ctx.licenseGuard.enforceOutputGate(res, gate)) return;
+      }
       const targetPath = String(filePath || savePath || "").trim();
       const resolvedStyle = subtitleStyle || style || {};
       const shiftedLines = normalizeLyricsTimestamps(lines, Number(syncOffsetMs || 0) / 1e3);
@@ -248,12 +261,52 @@ function createExportRouter(ctx) {
   router.post("/api/export/render", async (req, res) => {
     req.setTimeout(9e5);
     res.setTimeout(9e5);
-    const jobId = req.body?.jobId ? String(req.body.jobId) : void 0;
+    const rawBody = req.body || {};
+    let renderBody = rawBody;
+    if (ctx.licenseGuard) {
+      const isBatchExport = Boolean(rawBody.isBatch);
+      const gate = ctx.licenseGuard.evaluateOutputGate({
+        action: isBatchExport ? "export_batch" : "export_video",
+        project: {
+          id: rawBody.projectId || "",
+          proMeta: rawBody.proMeta || rawBody.subtitleStyle?.proMeta || {}
+        },
+        subtitleStyle: rawBody.subtitleStyle || {},
+        exportConfig: {
+          resolution: rawBody.resolution || "1080p",
+          customWidth: rawBody.customWidth,
+          customHeight: rawBody.customHeight,
+          fps: rawBody.fps,
+          formatMode: rawBody.formatMode || rawBody.format || "mp4_h264",
+          forceKaramaxFreeWatermark: Boolean(rawBody.forceKaramaxFreeWatermark)
+        },
+        allowFreeWatermark: Boolean(rawBody.forceKaramaxFreeWatermark),
+        mediaKeys: {
+          projectId: rawBody.projectId || "",
+          vocalsPath: rawBody.vocalsPath || "",
+          videoPath: rawBody.videoPath || "",
+          songTitle: rawBody.songTitle || ""
+        }
+      });
+      if (!ctx.licenseGuard.enforceOutputGate(res, gate)) return;
+      if (gate.forceWatermark) {
+        renderBody = {
+          ...rawBody,
+          resolution: "1080p Full HD (1920 x 1080)",
+          customWidth: 0,
+          customHeight: 0,
+          fps: Math.min(30, Number(rawBody.fps) || 30),
+          formatMode: "mp4_h264",
+          forceKaramaxFreeWatermark: true
+        };
+      }
+    }
+    const jobId = renderBody?.jobId ? String(renderBody.jobId) : void 0;
     ctx.updateJobProgress(jobId, { renderProgress: 3, renderMsg: "Waiting for render slot..." });
     await ctx.renderSemaphore.acquire(jobId || null, 5);
     try {
       const cfg = ctx.loadConfig();
-      const result = await renderKaraokeVideo(req.body || {}, {
+      const result = await renderKaraokeVideo(renderBody, {
         projectRoot: ctx.projectRoot,
         tempDir: ctx.tempDir,
         defaultExportDir: cfg.exportDir || ctx.defaultExportDir,
@@ -327,6 +380,20 @@ function createExportRouter(ctx) {
   router.post("/api/nle/export-capcut", async (req, res) => {
     req.setTimeout(9e5);
     res.setTimeout(9e5);
+    if (ctx.licenseGuard) {
+      const b = req.body || {};
+      const gate = ctx.licenseGuard.evaluateOutputGate({
+        action: "export_capcut",
+        subtitleStyle: b.subtitleStyle || {},
+        mediaKeys: {
+          projectId: b.projectId || "",
+          vocalsPath: b.vocalsPath || "",
+          videoPath: b.videoPath || "",
+          songTitle: b.songTitle || b.projectName || ""
+        }
+      });
+      if (!ctx.licenseGuard.enforceOutputGate(res, gate)) return;
+    }
     const jobId = req.body?.jobId ? String(req.body.jobId) : void 0;
     ctx.updateJobProgress(jobId, { renderProgress: 3, renderMsg: "Đang chờ hàng đợi xuất CapCut..." });
     await ctx.renderSemaphore.acquire(jobId || null, 5);

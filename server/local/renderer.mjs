@@ -191,7 +191,12 @@ async function renderKaraokeVideo(req, ctx) {
     );
     const willHaveAudio = shouldIncludeAudioPre && Boolean(hasMainAudioPre || validExtraAudioTracks.length > 0);
     const useFfmpegSpectrum = Boolean(decor.spectrumEnabled && !isAlphaMode && willHaveAudio);
-    const canUseNvencCuda = (requestedFormatMode === "mp4_hevc" || requestedFormatMode === "mov_hevc") ? Boolean(ctx.hwProfile?.hasHevcNvenc) : !isAlphaMode && Boolean(ctx.hwProfile?.hasNvenc);
+    const forceFreeWatermark = Boolean(req.forceKaramaxFreeWatermark && !isAlphaMode);
+    const canUseNvencCuda = forceFreeWatermark
+      ? false
+      : (requestedFormatMode === "mp4_hevc" || requestedFormatMode === "mov_hevc")
+        ? Boolean(ctx.hwProfile?.hasHevcNvenc)
+        : !isAlphaMode && Boolean(ctx.hwProfile?.hasNvenc);
     const skiaPlan = req.forceAssRenderer === true || Math.abs(visualOffsetSec) >= 0.01 ? null : await prepareSkiaVideoPlan({
       projectRoot: ctx.projectRoot,
       lyricsLines: normalizedLyrics,
@@ -401,6 +406,22 @@ async function renderKaraokeVideo(req, ctx) {
       filterComplex += `;${audioMap}asplit=2[aout_enc][aout_spec];[aout_spec]showfreqs=s=${specW}x${specH}:mode=bar:fscale=log:colors=${specColor},format=rgba,colorkey=0x000000:0.08:0.08,colorchannelmixer=aa=${specOpacity}[specv];${currentVideoLabel}[specv]overlay=${specX}:${specY}:shortest=1[vspec]`;
       audioMap = "[aout_enc]";
       currentVideoLabel = "[vspec]";
+    }
+    if (forceFreeWatermark) {
+      const wmFontCandidates = [
+        path15.join(ctx.projectRoot, "public", "fonts", "BeVietnamPro-Bold.ttf"),
+        path15.join(ctx.projectRoot, "public", "fonts", "Inter-Bold.ttf"),
+        "C:\\Windows\\Fonts\\seguisb.ttf",
+        "C:\\Windows\\Fonts\\segoeui.ttf",
+        "C:\\Windows\\Fonts\\arial.ttf"
+      ];
+      const wmFont = wmFontCandidates.find((fp) => fp && fs14.existsSync(fp)) || "";
+      const wmSize = Math.max(18, Math.round(targetH * 0.024));
+      const padX = Math.max(18, Math.round(targetW * 0.02));
+      const padY = Math.max(16, Math.round(targetH * 0.02));
+      const fontArg = wmFont ? `fontfile='${escapeFfmpegFilterPath(wmFont)}':` : "";
+      filterComplex += `;${currentVideoLabel}drawtext=${fontArg}text='KARAMAX FREE':fontsize=${wmSize}:fontcolor=white@0.82:box=1:boxcolor=black@0.45:boxborderw=8:x=w-tw-${padX}:y=h-th-${padY}[vfreewm]`;
+      currentVideoLabel = "[vfreewm]";
     }
     filterComplex += `;${videoSpec.videoFinalizeFilter(currentVideoLabel)}`;
     let encoderUsed = videoSpec.encoderUsed;

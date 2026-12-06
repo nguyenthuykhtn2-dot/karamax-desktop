@@ -4,6 +4,19 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.1.0] - 2026-12-06 (GĐ 4: Kết Nối CloudServer, Đăng Nhập Google/Web & Khóa Bản Quyền 5 Cửa Ed25519)
+
+### Thêm mới
+- Bổ sung `shared/entitlementPolicy.mjs`: đồng bộ 1:1 chính sách CapCut-style Freemium & 5 cổng xuất Pro giữa `Karamax_CloudServer`, Desktop Backend và giao diện Paywall.
+- Bổ sung `server/local/accountStore.mjs` & `server/local/licenseGuard.mjs`: lưu phiên đăng nhập (`accessToken`, mốc giờ đơn điệu chống chỉnh lùi đồng hồ) mã hóa AES-256-GCM qua DPAPI vào `%APPDATA%\KaraStudioAI_Data\account.json`, xác thực chữ ký **Ed25519** (`LicenseToken` dùng offline 7 ngày gắn chặt `deviceHash` + `aiReceipt`) và cưỡng chế HTTP `402 PRO_REQUIRED` trên cả 5 cổng đầu ra (`POST /api/export/render`, `/api/export/stream/start`, `/api/projects/save-file`, `/api/subtitles/export`, `/api/nle/export-capcut`, Batch `isBatch=true`).
+- Bổ sung `server/local/routes/accountRoutes.mjs`: cổng đồng bộ đăng nhập 1 chạm qua trình duyệt Web / Google OAuth (`desktop-start` / `desktop-poll`), đăng nhập/đăng ký Email, kích hoạt & làm mới gói Pro, gỡ thiết bị cũ, và proxy kho Mẫu VIP R2 (`#4`).
+- Kích hoạt đầy đủ `server/local/cloudAlignClient.mjs`: tự nén vocal chuẩn MP3 mono 16kHz 64kbps qua FFmpeg gửi lên `Karamax_CloudServer` (`/v1/align/submit`, `/region`, `/section-map`), hỗ trợ BYOK Gemini/ElevenLabs (`#2`) kèm hậu xử lý `#3` (`/v1/align/postprocess`), và tự lưu chữ ký `aiReceipt`.
+- Bổ sung hình mờ `KARAMAX FREE` tại `server/local/renderer.mjs` khi người dùng Miễn phí chọn xuất MP4 cơ bản (≤1080p, ≤30fps).
+- Bổ sung `renderer_addons/accountPaywallAddon.js` + `accountPaywallUi.js` + `accountPaywallModal.js` + `accountPaywallAddon.css` (tuân thủ tuyệt đối `UI_UX_GUIDELINES.md`, tách DOM hoàn toàn khi đóng để giữ nguyên phím `Space`): nút tài khoản/gói trên thanh tiêu đề, hộp thoại Đăng nhập Google/Web/Email, quản lý thiết bị, và **Popup trả phí 5 cửa kiểu CapCut** liệt kê từng tính năng Pro đang dùng kèm nút **"Gỡ tính năng Pro & Xuất MP4 cơ bản (1080p · 30fps · có hình mờ)"**.
+- Bổ sung bộ kiểm thử tích hợp tự động `scripts/test_phase4_integration.mjs` (6/6 PASS: Ed25519 tamper/device/clock-rollback, Web handoff, 5 cổng HTTP 402 + render MP4 có hình mờ thật, nén MP3 -> CloudServer -> `aiReceipt`, và mở khóa Pro offline 7 ngày).
+
+---
+
 ## [1.0.1] - 2026-12-06 (GĐ 0–2: Chuẩn Hóa, Tách Module & Vá Bảo Mật Localhost)
 
 ### Thêm mới

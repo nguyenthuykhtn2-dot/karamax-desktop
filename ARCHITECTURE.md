@@ -43,6 +43,7 @@ resources/app/
 │
 ├── shared/                       # [SOURCE] Thuật toán dùng chung (không phụ thuộc Node I/O)
 │   ├── chordCleaner.mjs
+│   ├── entitlementPolicy.mjs     # Chính sách Freemium & 5 cổng xuất Pro (đồng bộ 1:1 với CloudServer + Addon UI)
 │   ├── vietnameseLyricSplitter.mjs
 │   ├── vniEncoder.mjs
 │   ├── actorTagIcons.mjs
@@ -70,14 +71,17 @@ resources/app/
 │   │   ├── audioExporter.mjs
 │   │   ├── renderer.mjs
 │   │   ├── karamaxKax.mjs
-│   │   ├── secretStore.mjs       # AES-256-GCM mã hóa BYOK API key qua master key DPAPI từ Electron Main
-│   │   ├── cloudAlignClient.mjs  # Client gọi Cloud Server (#3 + #5) cho bản client-commercial
+│   │   ├── secretStore.mjs       # AES-256-GCM mã hóa BYOK API key & token qua master key DPAPI từ Electron Main
+│   │   ├── accountStore.mjs      # Lưu phiên đăng nhập mã hóa, deviceHash, chống chỉnh lùi giờ & aiReceipt
+│   │   ├── licenseGuard.mjs      # Xác thực chữ ký Ed25519 (offline 7 ngày) & khóa HTTP 402 trên 5 cổng xuất
+│   │   ├── cloudAlignClient.mjs  # Nén vocal 16kHz MP3 -> gọi CloudServer (#3 + #5) & BYOK #2 -> #3 postprocess
 │   │   └── routes/
 │   │       ├── context.mjs       # Config whitelist + atomic write + jobProgressMap cap
 │   │       ├── system.mjs
-│   │       ├── projects.mjs
+│   │       ├── accountRoutes.mjs # Đăng nhập Web/Google 1 chạm, Email, License refresh, gỡ thiết bị, Mẫu VIP
+│   │       ├── projects.mjs      # Cổng #2 khóa lưu .ksproj chứa tính năng Pro
 │   │       ├── media.mjs
-│   │       ├── export.mjs
+│   │       ├── export.mjs        # Cổng #1/#3/#4/#5 khóa Export Video, Adobe, CapCut, Batch (HTTP 402)
 │   │       └── aiLocal.mjs       # Tách nhạc Local #6, prefetch, verify BYOK keys, trạng thái AI
 │   └── brain/                    # [NHẤC LÊN CLOUD SERVER #3 — BỊ GỠ Ở BẢN CLIENT THƯƠNG MẠI]
 │       ├── alignerCommon.mjs
