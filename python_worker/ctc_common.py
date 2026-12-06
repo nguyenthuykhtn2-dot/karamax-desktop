@@ -1180,6 +1180,27 @@ def snap_and_regularize_line_syllables(
 
             quiet_th = peak_rms * 0.20
             min_valley_f = max(10, int(0.14 / rms_hop_sec))
+
+            def _has_strong_pre_valley_singing(t_start: float, t_end: float, w_idx_end: int) -> bool:
+                """Protect genuine loud/confident sung opening syllables (e.g. slow bolero 'Má dặn')
+                from being discarded by reverb-tail early-latch heuristics across a glottal stop or breath dip."""
+                pa = max(0, min(len(rms_10ms) - 1, int(t_start / rms_hop_sec)))
+                pb = max(pa + 1, min(len(rms_10ms), int(t_end / rms_hop_sec)))
+                if pb <= pa + 6:
+                    return False
+                seg_p = rms_10ms[pa:pb]
+                seg_pk = float(np.max(seg_p))
+                if word_scores is not None and len(word_scores) > w_idx_end:
+                    if any(float(word_scores[wi]) >= -1.80 for wi in range(w_idx_end + 1)):
+                        act_f = int(np.sum(seg_p >= peak_rms * 0.24))
+                        if seg_pk >= peak_rms * 0.45 and (act_f * rms_hop_sec) >= 0.20:
+                            return True
+                if pb > pa + 12:
+                    act_f2 = int(np.sum(seg_p >= peak_rms * 0.30))
+                    if seg_pk >= peak_rms * 0.70 and (act_f2 * rms_hop_sec) >= 0.35:
+                        return True
+                return False
+
             if n >= 2:
                 w0_span = max(et_list[0], st_list[1]) - st_list[0]
                 w1_dur = (st_list[2] if n >= 3 else et_list[1]) - st_list[1]
@@ -1197,7 +1218,7 @@ def snap_and_regularize_line_syllables(
                             run = 0
                     if last_valley_end > va + 4:
                         cand_st = max(st_list[0], (last_valley_end - 1) * rms_hop_sec)
-                        if cand_st < st_list[1] - 0.08:
+                        if cand_st < st_list[1] - 0.08 and not _has_strong_pre_valley_singing(st_list[0], cand_st, 0):
                             st_list[0] = cand_st
                             et_list[0] = max(cand_st + 0.08, min(et_list[0], st_list[1]))
 
@@ -1227,7 +1248,9 @@ def snap_and_regularize_line_syllables(
                         if last_valley_end > va + 6:
                             onset_after_valley = (last_valley_end - 1) * rms_hop_sec
                             avail = st_list[2] - onset_after_valley
-                            if avail >= 0.24:
+                            if avail >= 0.24 and not _has_strong_pre_valley_singing(
+                                st_list[0], onset_after_valley, 1
+                            ):
                                 half = avail * 0.45
                                 st_list[0] = onset_after_valley
                                 et_list[0] = onset_after_valley + max(0.08, half)
@@ -1264,7 +1287,11 @@ def snap_and_regularize_line_syllables(
                                 re_onset = re_idx * rms_hop_sec
                                 max_w0_dur = max(0.28, min(0.46, med_rest * 1.35))
                                 pulled_st = max(st_list[0], re_onset, st_list[1] - max_w0_dur)
-                                if pulled_st > st_list[0] + 0.14 and pulled_st < st_list[1] - 0.10:
+                                if (
+                                    pulled_st > st_list[0] + 0.14
+                                    and pulled_st < st_list[1] - 0.10
+                                    and not _has_strong_pre_valley_singing(st_list[0], pulled_st, 0)
+                                ):
                                     st_list[0] = pulled_st
                                     et_list[0] = st_list[1]
 
