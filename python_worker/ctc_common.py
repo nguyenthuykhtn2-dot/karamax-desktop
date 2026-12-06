@@ -188,6 +188,10 @@ WAV2VEC2_VI_REPO = os.environ.get(
     "KARASTUDIO_WAV2VEC2_VI_REPO",
     "avtanh/wav2vec2-large-xls-r-300m-vietnamese-cv11.0-colab",
 )
+WAV2VEC2_EN_REPO = os.environ.get(
+    "KARASTUDIO_WAV2VEC2_EN_REPO",
+    "facebook/wav2vec2-base-960h",
+)
 LYRIC_ALIGN_VI_REPO = "nguyenvulebinh/lyric-alignment"
 VI_CTC_ENGINES = ("wav2vec2_vi", "lyric_align_vi")
 CUSTOM_MODELS_CFG_PATH = Path(__file__).resolve().parent / "custom_trained_models.json"
@@ -579,6 +583,25 @@ def encode_token_for_wav2vec2_vi(token: str, vocab: Dict[str, int]) -> List[int]
     return ids
 
 
+def encode_token_for_wav2vec2_en(token: str, vocab: Dict[str, int]) -> List[int]:
+    """
+    Convert an English / Latin word token into commercial Apache-2.0 `facebook/wav2vec2-base-960h`
+    CTC label IDs (vocab uses uppercase A-Z and apostrophe).
+    """
+    norm = unicodedata.normalize("NFD", (token or "").strip())
+    norm = "".join(c for c in norm if unicodedata.category(c) != "Mn").replace("đ", "d").replace("Đ", "D")
+    unk_id = vocab.get("<unk>", vocab.get("[UNK]", vocab.get("unk", 0)))
+    pad_tokens = ("<pad>", "[PAD]", "|", " ")
+    ids: List[int] = []
+    for ch in norm:
+        cand = ch.upper() if ch.upper() in vocab else ch.lower()
+        if cand in vocab and cand not in pad_tokens:
+            ids.append(vocab[cand])
+    if not ids:
+        ids.append(int(unk_id))
+    return ids
+
+
 def encode_token_for_lyric_align_vi(token: str, vocab: Dict[str, int]) -> List[int]:
     """
     Convert a written lyric token (including numbers, times like 0h/13h, and English loanwords)
@@ -888,18 +911,35 @@ def load_ctc_backend(
     choice = (engine_choice or "auto").strip().lower()
     allow_noncommercial = os.environ.get("KARASTUDIO_ALLOW_NONCOMMERCIAL", "").strip().lower() in ("1", "true", "yes")
     want_lyric_align = choice == "lyric_align_vi" and not use_custom_ctc
+    if choice == "lyric_align_vi" and not allow_noncommercial and not use_custom_ctc:
+        raise RuntimeError(
+            "nguyenvulebinh/lyric-alignment uses a CC BY-NC 4.0 (non-commercial) license and is disabled by default "
+            "for commercial Karamax builds. Use 'wav2vec2_vi' / custom [NT 30K] CTC, or set "
+            "KARASTUDIO_ALLOW_NONCOMMERCIAL=1 for internal research only."
+        )
     want_mms_explicit = choice == "mms_fa"
     if want_mms_explicit and not allow_noncommercial:
         raise RuntimeError(
             "Meta MMS_FA uses a CC BY-NC 4.0 (non-commercial) license and is disabled by default "
-            "for commercial KaraStudio builds. Use 'wav2vec2_vi' / custom trained CTC, or set "
+            "for commercial Karamax builds. Use 'wav2vec2_vi' / 'wav2vec2_en' / custom [NT 30K] CTC, or set "
             "KARASTUDIO_ALLOW_NONCOMMERCIAL=1 for internal research only."
         )
-    # Default 'auto' strictly prefers commercial-safe wav2vec2_vi (or custom trained CTC),
+    want_en = choice == "wav2vec2_en" or (
+        choice == "auto"
+        and os.environ.get("KARASTUDIO_AUTO_EN_CTC", "0").strip().lower() in ("1", "true", "yes")
+        and bool(lines_input)
+        and not is_predominantly_vietnamese(lines_input)
+    )
+    # Default 'auto' strictly prefers commercial-safe wav2vec2_vi (or custom [NT 30K] CTC),
     # never silently falling back to CC BY-NC MMS_FA.
-    want_vi = want_lyric_align or choice in ("wav2vec2_vi", "auto") or use_custom_ctc
-    target_engine = "lyric_align_vi" if want_lyric_align else ("wav2vec2_vi" if want_vi else "mms_fa")
+    want_vi = (not want_en) and (want_lyric_align or choice in ("wav2vec2_vi", "auto") or use_custom_ctc)
+    target_engine = (
+        "wav2vec2_en"
+        if want_en
+        else ("lyric_align_vi" if want_lyric_align else ("wav2vec2_vi" if want_vi else "mms_fa"))
+    )
     active_vi_repo = custom_ctc_dir if (want_vi and not want_lyric_align and use_custom_ctc) else WAV2VEC2_VI_REPO
+    active_repo = WAV2VEC2_EN_REPO if want_en else active_vi_repo
     device_str = str(device)
 
     with _CTC_LOCK:
@@ -908,7 +948,8 @@ def load_ctc_backend(
             and _CTC_CACHE is not None
             and _CTC_CACHE.get("engine") == target_engine
             and _CTC_CACHE.get("device") == device_str
-            and _CTC_CACHE.get("repo", WAV2VEC2_VI_REPO) == (active_vi_repo if target_engine == "wav2vec2_vi" else _CTC_CACHE.get("repo", WAV2VEC2_VI_REPO))
+            and _CTC_CACHE.get("repo", WAV2VEC2_VI_REPO)
+            == (active_repo if target_engine in ("wav2vec2_vi", "wav2vec2_en") else _CTC_CACHE.get("repo", WAV2VEC2_VI_REPO))
         ):
             emit_progress(76, f"Reusing cached {target_engine} model on {device.type.upper()}...")
             return (
@@ -918,6 +959,35 @@ def load_ctc_backend(
                 _CTC_CACHE["blank_id"],
                 _CTC_CACHE["tokenizer_fn"],
             )
+
+        if want_en:
+            if _CTC_CACHE is not None:
+                unload_ctc_backend()
+            from huggingface_hub import hf_hub_download
+            from transformers import Wav2Vec2ForCTC
+
+            emit_progress(76, f"Loading English Commercial CTC ({WAV2VEC2_EN_REPO} on {device.type.upper()})...")
+            vocab_path = (
+                str(Path(WAV2VEC2_EN_REPO) / "vocab.json")
+                if os.path.isdir(WAV2VEC2_EN_REPO)
+                else hf_hub_download(repo_id=WAV2VEC2_EN_REPO, filename="vocab.json")
+            )
+            vocab = json.loads(Path(vocab_path).read_text(encoding="utf-8-sig"))
+            model = Wav2Vec2ForCTC.from_pretrained(WAV2VEC2_EN_REPO).to(device)
+            model.eval()
+            raw_pad = getattr(model.config, "pad_token_id", None)
+            blank_id = int(vocab.get("<pad>", vocab.get("[PAD]", 0)) if raw_pad is None else raw_pad)
+            if use_cache:
+                _CTC_CACHE = {
+                    "engine": "wav2vec2_en",
+                    "repo": WAV2VEC2_EN_REPO,
+                    "device": device_str,
+                    "model": model,
+                    "vocab": vocab,
+                    "blank_id": blank_id,
+                    "tokenizer_fn": encode_token_for_wav2vec2_en,
+                }
+            return "wav2vec2_en", model, vocab, blank_id, encode_token_for_wav2vec2_en
 
         if want_lyric_align:
             if _CTC_CACHE is not None:

@@ -114,8 +114,14 @@ def _bootstrap_sherpa_runtime() -> None:
                             pass
 
 
+def _is_noncommercial_allowed() -> bool:
+    return os.environ.get("KARASTUDIO_ALLOW_NONCOMMERCIAL", "").strip().lower() in ("1", "true", "yes")
+
+
 def is_sherpa_available() -> bool:
-    """Return True if `sherpa_onnx` with `OfflineRecognizer` can be imported."""
+    """Return True if `sherpa_onnx` with `OfflineRecognizer` can be imported and non-commercial guard allows it."""
+    if not _is_noncommercial_allowed():
+        return False
     _bootstrap_sherpa_runtime()
     try:
         import sherpa_onnx  # type: ignore
@@ -629,6 +635,12 @@ def run_sherpa_transcribe(
     Outputs `[{ lineIndex, role, text, startTime, endTime, syllables }]` matching
     `vocal_transcribe_align.py` and writes JSON to `output_json` (if provided).
     """
+    if not _is_noncommercial_allowed():
+        raise RuntimeError(
+            "sherpa-onnx-zipformer-vi-30M-int8 uses a CC BY-NC-ND 4.0 (non-commercial) license "
+            "and is disabled by default for commercial Karamax builds. Use Faster-Whisper / [NT 30K] "
+            "or set KARASTUDIO_ALLOW_NONCOMMERCIAL=1 for internal research only."
+        )
     sherpa_onnx = _require_sherpa_onnx()
 
     vocals = Path(vocals_path).resolve()

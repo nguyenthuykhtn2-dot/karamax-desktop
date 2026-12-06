@@ -1,0 +1,36 @@
+# Changelog — Karamax
+
+Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây theo chuẩn [Semantic Versioning](https://semver.org/).
+
+---
+
+## [1.0.1] - 2026-12-06 (GĐ 0–2: Chuẩn Hóa, Tách Module & Vá Bảo Mật Localhost)
+
+### Thêm mới
+- Khởi tạo kho Git chính thức với điểm hồi phục `v1.0-baseline` và sao lưu đóng băng ngoài thư mục app.
+- Bổ sung bộ tài liệu quy chuẩn: `ARCHITECTURE.md`, `AI_EDITING_RULES.md`, `CHANGELOG.md`, `THIRD_PARTY_LICENSES.txt`.
+- Bóc tách toàn bộ mã nguồn Backend từ `out/server/index.mjs` (20.391 dòng) về cấu trúc module sạch: `electron/`, `shared/`, `server/local/`, và `server/brain/`.
+- Bổ sung `scripts/build-server.mjs` hỗ trợ 2 đích build: `--target=dev` (đầy đủ máy nhà) và `--target=client-commercial` (gỡ bỏ hoàn toàn `server/brain/`, dùng `cloudAlignClient.mjs`).
+- Bổ sung `server/local/secretStore.mjs` mã hóa BYOK API key (`geminiApiKey`, `elevenLabsApiKey`) bằng AES-256-GCM kết hợp master key DPAPI (`electron.safeStorage`).
+- Bổ sung nhánh forced-align tiếng Anh sạch bản quyền `facebook/wav2vec2-base-960h` (Apache 2.0) trong `python_worker/ctc_common.py`.
+- Đóng gói cục bộ 6 họ font UI trong `out/renderer/assets/ui-fonts/` để khởi chạy hoàn toàn offline.
+
+### Bảo mật & Ổn định
+- Tự động gắn header `X-App-Token` qua Electron `session.defaultSession.webRequest` và tự chuyển cổng nếu cổng `3008` bị chiếm dụng (không sửa bundle UI đóng băng).
+- Middleware Express trả `401 Unauthorized` cho mọi request tới `/api/*`, `/temp/*`, `/output/*` không có `X-App-Token` hợp lệ.
+- Thu hẹp `cors()` về origin nội bộ và gỡ `"Access-Control-Allow-Origin": "*"` ở `streamLocalMedia`.
+- Khóa danh sách trắng `ALLOWED_CONFIG_KEYS` cho `POST /api/config` (chặn tuyệt đối `pythonBinOverride` qua HTTP) và chuyển `saveConfig()` / `writeIntroPresetsSafe()` sang ghi nguyên tử.
+- Khóa `deleteTemplateFile()` chỉ cho phép xóa file nằm trong `templatesDir` (trả `403` nếu vượt phạm vi).
+- Bổ sung file log backend xoay vòng 5 MB tại `%APPDATA%\KaraStudioAI_Data\logs\backend.log`, giới hạn 3 lần restart/60s, chờ `/api/system/health` trước khi mở cửa sổ, sửa `cleanQuit()` chờ `/api/system/shutdown`, khóa `F12` ở bản production.
+- Bổ sung `uncaughtException`, `unhandledRejection`, Express error middleware, giới hạn `jobProgressMap` ≤ 100 mục, dọn dẹp `uploads/` + `proxy_cache/`, và cờ `KARASTUDIO_COMMERCIAL_MODE=1` tắt cào HTML lyric bên thứ ba.
+
+### Dọn dẹp
+- Di chuyển `MODELS_NT_30K_BACKUP` (2,75 GB), `resources/app/backups` (10,3 MB) và 21 file `.bak*` ra khỏi cây chạy thật sang thư mục backup riêng.
+
+---
+
+## [1.0.0] - 2026-12-06 (`v1.0-baseline`)
+
+### Nền tảng ban đầu
+- Tích hợp bộ model tự huấn luyện **`[NT 30K]`**: `NT_whisper_singing_30k_ct2` (CTranslate2 float16) và `NT_wav2vec2_vn_30k_ctc` (XLS-R 300M CTC 96 token dấu thanh).
+- Tích hợp Joint Scoring + 2-Pass Viterbi (`joint_scorer.py` + `joint_weights.json`, khóa Rubato `rho <= 0.35`), tách nhạc Mel-Band RoFormer, xuất `.ASS`/`.KMX`, Skia/NVENC/FFmpeg/WebCodecs 4K, và plugin Adobe Premiere (`KaramaxImporter.prm`).
