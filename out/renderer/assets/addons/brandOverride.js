@@ -48,11 +48,37 @@
       'select:has(option[value="large-v3-turbo"]) option[value="qwen3-asr-1.7b-lyrics-vi"],',
       'select:has(option[value="large-v3-turbo"]) option[value="phowhisper-medium"],',
       'select:has(option[value="large-v3-turbo"]) option[value="phowhisper-large"],',
-      'button[title*="(.kax"] {',
+      'button[title*="(.kax"],',
+      'button[title*="(.kax"] + button:not([title]),',
+      '.ks-menu:has([data-menu-export-capcut]) > div.border-t:first-of-type + button {',
       "  display: none !important;",
       "}",
       ".ks-menu {",
       "  min-width: 295px !important;",
+      "}",
+      ".ks-menu:has([data-menu-export-capcut]) {",
+      "  min-width: 342px !important;",
+      "}",
+      ".ks-menu:has([data-menu-export-capcut]) > button > span {",
+      "  white-space: nowrap;",
+      "}",
+      '.ks-menu:has([data-menu-export-capcut]) button[title*="(.kmx)" i] > span:first-child {',
+      "  color: inherit !important;",
+      "  font-weight: inherit !important;",
+      "}",
+      '.ks-menu:has([data-menu-export-capcut]) button[data-menu-export-capcut="true"] {',
+      "  position: relative;",
+      "  margin-top: 9px;",
+      "}",
+      '.ks-menu:has([data-menu-export-capcut]) button[data-menu-export-capcut="true"]::before {',
+      '  content: "";',
+      "  position: absolute;",
+      "  left: 0;",
+      "  right: 0;",
+      "  top: -5px;",
+      "  height: 1px;",
+      "  background: var(--ks-border, #343946);",
+      "  pointer-events: none;",
       "}"
     ].join("\n");
     (document.head || document.documentElement).appendChild(style);
@@ -60,11 +86,11 @@
 
   function rewriteUiText(raw) {
     if (typeof raw !== "string") return raw;
-    if (!/karastudio|mms_fa|meta\s+mms|lyric-align|wav2vec2|roformer\s+gpu\s*\/\s*mdx|whisper\s+large-v3|\.KAX|After Effects/i.test(raw)) {
+    if (!/karastudio|mms_fa|meta\s+mms|lyric-align|wav2vec2|roformer\s+gpu\s*\/\s*mdx|whisper\s+large-v3|\.KAX|After Effects|file dự án \(\.ksproj\)|Lưu Karamax \(\.kmx/i.test(raw)) {
       return raw;
     }
     // Never rewrite filesystem paths or internal identifiers (e.g. KaraStudioAI_Data, KaraStudio_Output)
-    if (/[\\/]/.test(raw) && !/RoFormer\s+GPU\s*\/\s*MDX|\.KMX\s*\/\s*\.KAX|Premiere\s*\/\s*After Effects/i.test(raw)) {
+    if (/[\\/]/.test(raw) && !/RoFormer\s+GPU\s*\/\s*MDX|\.KMX\s*\/\s*\.KAX|Premiere\s*\/\s*After Effects|Lưu Karamax \(\.kmx/i.test(raw)) {
       return raw;
     }
     if (/KaraStudio(?:AI_Data|_Output|_Audio|_CapCut)/i.test(raw)) {
@@ -83,9 +109,11 @@
     next = next.replace(/\bMeta\s+MMS_FA\b/gi, "Karamax Sync Pro");
     next = next.replace(/\bMMS_FA\b/gi, "Karamax Sync Pro");
     next = next.replace(/\bWav2Vec2-VN\b/gi, "Karamax Sync Pro");
-    // Streamline File menu labels & remove .KAX export branding
+    // Streamline File menu labels: merge Save/Export Project & unify Subtitle Export (.KMX/.ASS/.LRC/.SRT)
+    next = next.replace(/Xuất file dự án \(\.ksproj\)\.\.\./gi, "Lưu dự án (.ksproj)...");
+    next = next.replace(/Mở file dự án \(\.ksproj\)\.\.\./gi, "Mở dự án (.ksproj)...");
     next = next.replace(/\(\.KMX\s*\/\s*\.KAX\s*\/\s*\.KAS\s*\/\s*\.ASS\s*\/\s*\.LRC\s*\/\s*\.SRT\)/gi, "(.KMX / .ASS / .LRC / .SRT)");
-    next = next.replace(/Lưu Karamax \(\.kmx — Premiere \/ After Effects\)\.\.\./gi, "Lưu Karamax (.kmx — Premiere / AE)...");
+    next = next.replace(/Lưu Karamax \(\.kmx — Premiere \/ After Effects\)\.\.\./gi, "Xuất phụ đề (.KMX / .ASS / .LRC / .SRT)...");
     next = next.replace(/Cài Plugin Adobe \(Premiere \/ After Effects\)\.\.\./gi, "Cài Plugin Adobe (Premiere / AE)...");
     return next;
   }
