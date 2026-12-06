@@ -18,6 +18,7 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
   - Chế độ nền xem trước (`Nền Video` / `Nền Ca-rô`) áp dụng riêng cho từng video/dự án thay vì áp dụng hàng loạt trên toàn bộ các tab, có lưu nhớ theo từng tab.
   - Chỉ số `Tone` (`0st`) hỗ trợ kích chuột trực tiếp để nhập giá trị ngay lập tức (`-12st` → `+12st`, hỗ trợ số lẻ như `+1.5` / `-0.5`, phím mũi tên lên/xuống, `Enter`/`Esc`, double-click chữ `Tone` để về `0st`) trong khi vẫn giữ nguyên thao tác kéo và lăn chuột.
 - Bổ sung `renderer_addons/fileMenuAddon.js` + `fileMenuAddon.css`: tổ chức lại menu `Tệp` phân cấp gọn gàng với menu con thả ngang (`Nhập ▸`, `Xuất ▸`, `Dự án gần đây ▸`), bỏ toàn bộ chú thích đuôi tệp rườm rà (`(.ksproj)`, `(.KMX / .ASS / .LRC / .SRT)`), tự ghi nhớ danh sách dự án gần đây, và giữ nguyên mục `Cài Plugin Adobe (Premiere / AE)...`.
+- Bổ sung `renderer_addons/shortcutsAddon.js`: thêm bộ phím tắt dựng nhanh chuẩn CapCut/Premiere (`L` tua đi nhanh 2x→3x, `K` dừng tua nhanh & về 1.0x, `J` tua lùi nhanh 2x→4x→8x, `Q` xóa bên trái đầu phát, `W` xóa bên phải đầu phát có `Ctrl+Z` hoàn tác, `Ctrl +` / `Ctrl -` phóng to / thu nhỏ Timeline; hỗ trợ ổn định cả khi bật bộ gõ UniKey) và cập nhật bảng `Trợ giúp -> Phím tắt`.
 
 ### Bảo mật & Ổn định
 - Tự động gắn header `X-App-Token` qua Electron `session.defaultSession.webRequest` và tự chuyển cổng nếu cổng `3008` bị chiếm dụng (không sửa bundle UI đóng băng).
