@@ -9,7 +9,7 @@ function createSystemRouter(ctx) {
     res.json({
       ok: true,
       app: "Karamax",
-      version: "1.1.0",
+      version: ctx.appVersion || "1.4.0",
       uptimeSec: Math.round(process.uptime()),
       activeSubprocesses: ctx.activeProcs.size
     });

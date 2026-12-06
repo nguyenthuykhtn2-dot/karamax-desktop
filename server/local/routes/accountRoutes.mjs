@@ -4,13 +4,14 @@
 
 import { Router } from "express";
 
-async function fetchCloudJson(baseUrl, endpoint, { method = "GET", token = "", body = null, timeoutMs = 15000 } = {}) {
+async function fetchCloudJson(baseUrl, endpoint, { method = "GET", token = "", body = null, timeoutMs = 15000, appVersion = "" } = {}) {
   const url = `${String(baseUrl || "").replace(/\/+$/, "")}${endpoint}`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const headers = { Accept: "application/json" };
     if (token) headers.Authorization = `Bearer ${token}`;
+    if (appVersion) headers["X-Karamax-Version"] = appVersion;
     const init = { method, headers, signal: controller.signal };
     if (body !== null && method !== "GET" && method !== "HEAD") {
       headers["Content-Type"] = "application/json";

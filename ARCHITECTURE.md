@@ -77,12 +77,15 @@ resources/app/
 │   │   ├── bytecodeLoader.mjs    # Nạp mã byte V8 licenseGuard.jsc trên bản phát hành thương mại
 │   │   ├── runtimeProbe.mjs      # Dò FFmpeg/Python/UVR/RTX/VC++, SHA-256 & giải nén ZIP an toàn
 │   │   ├── runtimeBootstrap.mjs  # Trình tải gói runtime hỗ trợ HTTP Range Pause/Resume + làm mới phần cứng nóng
+│   │   ├── updateManifest.mjs    # SemVer, xác thực chữ ký Ed25519 release_manifest & tải HTTP Range
+│   │   ├── autoUpdater.mjs       # Cập nhật tự động 3 tầng (Ed25519 + SHA-256 kép chống TOCTOU + giữ nguyên dữ liệu)
 │   │   ├── cloudAlignClient.mjs  # Nén vocal 16kHz MP3 -> gọi CloudServer (#3 + #5) & BYOK #2 -> #3 postprocess
 │   │   └── routes/
 │   │       ├── context.mjs       # Config whitelist + atomic write + jobProgressMap cap
 │   │       ├── system.mjs
 │   │       ├── accountRoutes.mjs # Đăng nhập Web/Google 1 chạm, Email, License refresh, gỡ thiết bị, Mẫu VIP
 │   │       ├── runtimeRoutes.mjs # API /api/runtime/* cho First-Run Setup Wizard
+│   │       ├── updateRoutes.mjs  # API /api/updates/* cho Auto-Updater 3 tầng & nâng cấp bắt buộc
 │   │       ├── projects.mjs      # Cổng #2 khóa lưu .ksproj chứa tính năng Pro
 │   │       ├── media.mjs
 │   │       ├── export.mjs        # Cổng #1/#3/#4/#5 khóa Export Video, Adobe, CapCut, Batch (HTTP 402)
@@ -109,14 +112,18 @@ resources/app/
 │   └── karamax.ico               # Biểu tượng 4 độ phân giải trích xuất từ Karamax.exe
 │
 ├── docs/
-│   └── BETA_TESTING_GUIDE.md     # Hướng dẫn 1 trang cho Beta Tester (cấu hình, SHA-256, SmartScreen, Sandbox)
+│   ├── BETA_TESTING_GUIDE.md     # Hướng dẫn 1 trang cho Beta Tester (cấu hình, SHA-256, SmartScreen, Sandbox)
+│   └── RELEASE_AND_DEPLOY_RUNBOOK.md # Sổ tay phát hành 3 tầng, Certum EV signing, R2 & RunPod deploy
 │
 ├── scripts/
 │   ├── build-server.mjs          # Build Electron + Express (--target=dev | --target=client-commercial)
 │   ├── build_release.mjs         # Đóng gói bản thương mại sạch + app.asar + V8 bytecode + Electron Fuses
 │   ├── verify_release.mjs        # Kiểm thử bảo mật & chống sửa 1 byte app.asar (7/7)
 │   ├── build_installer.mjs       # Biên dịch Karamax_Setup_<ver>.exe + installer_manifest.json (SHA-256)
-│   └── test_phase6_installer_and_bootstrap.mjs # Kiểm thử GĐ 6 (HTTP 206 Pause/Resume, SHA-256, NSIS silent install/uninstall)
+│   ├── release_pipeline.mjs      # Phát hành 1 chạm (npm run release): build + verify + NSIS + EV sign + Ed25519 manifest
+│   ├── pack_runtime_zips.mjs     # Đóng gói FFmpeg & Python CPU rút gọn sẵn sàng đẩy Cloudflare R2
+│   ├── test_phase6_installer_and_bootstrap.mjs # Kiểm thử GĐ 6 (HTTP 206 Pause/Resume, SHA-256, NSIS silent install/uninstall)
+│   └── test_phase7_autoupdate_and_release.mjs  # Kiểm thử GĐ 7 (Ed25519 manifest, HTTP 426, TOCTOU SHA-256, release pipeline)
 │
 ├── python_worker/                # Python runtime scripts
 │   ├── [CLIENT #6] local_runtime_utils.py, separate.py, mel_band_roformer.py, onnx_patcher.py

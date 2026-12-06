@@ -1,7 +1,7 @@
 {
   "name": "karamax",
   "productName": "Karamax",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Karamax — AI Karaoke Video Workstation & Batch Auto-Pilot",
   "main": "./out/main/index.js",
   "author": "Karamax",
@@ -14,7 +14,9 @@
     "check:client": "node scripts/build-server.mjs --target=client-commercial --dry-check",
     "build:release": "node scripts/build_release.mjs",
     "verify:release": "node scripts/verify_release.mjs",
-    "build:installer": "node scripts/build_installer.mjs"
+    "build:installer": "node scripts/build_installer.mjs",
+    "release": "node scripts/release_pipeline.mjs",
+    "pack:runtime": "node scripts/pack_runtime_zips.mjs"
   },
   "dependencies": {
     "cors": "^2.8.5",
