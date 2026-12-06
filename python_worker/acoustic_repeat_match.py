@@ -169,14 +169,28 @@ def line_is_anomalous(line: Dict[str, Any]) -> bool:
     dur = max(0.0, et - st)
     words = [w for w in str(line.get("text") or "").split() if w]
     wc = max(1, len(words))
-    # Severely stretched (e.g., 4w line eating 3.45s or 6w line eating 5.54s)
-    if dur >= max(3.25, wc * 0.68):
-        return True
+    sylls = line.get("syllables") or []
+    # Severely stretched check: distinguish a natural slow-ballad final sustained note (e.g. "em về——"
+    # held 3-6.5s at the end of a chorus) from genuinely bloated interior syllables or interlude leaks.
+    if len(sylls) >= 3:
+        body_st = float(sylls[0].get("startTime", st))
+        body_et = float(sylls[-2].get("endTime", et))
+        body_dur = max(0.0, body_et - body_st)
+        last_dur = max(0.0, float(sylls[-1].get("endTime", et)) - float(sylls[-1].get("startTime", et)))
+        if body_dur >= max(3.15, (wc - 1) * 0.68) or last_dur > 7.5:
+            return True
+    elif len(sylls) == 2:
+        first_dur = max(0.0, float(sylls[0].get("endTime", st)) - float(sylls[0].get("startTime", st)))
+        last_dur = max(0.0, float(sylls[-1].get("endTime", et)) - float(sylls[-1].get("startTime", et)))
+        if first_dur >= 2.2 or last_dur > 7.5:
+            return True
+    else:
+        if dur >= max(4.20, wc * 0.78):
+            return True
     # Severely crushed (e.g., 4w line crammed into 0.34s)
     if wc >= 3 and dur < wc * 0.13:
         return True
     # Bridged across a wide internal pause/chop (>= 1.50s gap between adjacent syllables inside one line)
-    sylls = line.get("syllables") or []
     for k in range(1, len(sylls)):
         if float(sylls[k].get("startTime", 0.0)) - float(sylls[k - 1].get("endTime", 0.0)) >= 1.50:
             return True
@@ -340,10 +354,37 @@ def region_needs_repeat_repair(
     if anomalous_count == 0 and text_sim >= 0.50 and (coverage_ratio >= 0.68 or active_cov >= 0.75) and max_gap < 1.35:
         return False, overlapping
 
-    # 3. CRITICAL: Protect a verified DIFFERENT-LYRICS official verse/outro that happens to share the
+    # 3. Protect an already-verified, complete SAME-LYRICS official chorus (e.g. slow ballad with one
+    #    dramatic held syllable) when NO line is a fallback, crushed, or internally gapped >= 1.50s!
+    has_no_fallback = len(official_lines) == len(overlapping)
+    has_structural_defect = False
+    for l in official_lines:
+        l_st = float(l.get("startTime", 0.0))
+        l_et = float(l.get("endTime", l_st))
+        l_wc = max(1, len([w for w in str(l.get("text") or "").split() if w]))
+        if l_wc >= 3 and (l_et - l_st) < l_wc * 0.13:
+            has_structural_defect = True
+            break
+        l_sylls = l.get("syllables") or []
+        for sk in range(1, len(l_sylls)):
+            if float(l_sylls[sk].get("startTime", 0.0)) - float(l_sylls[sk - 1].get("endTime", 0.0)) >= 1.50:
+                has_structural_defect = True
+                break
+        if has_structural_defect:
+            break
+    if (
+        has_no_fallback
+        and not has_structural_defect
+        and len(official_lines) >= max(2, len(tpl_lines) - 1)
+        and text_sim >= 0.65
+        and (official_cov_span >= 0.68 or official_cov_active >= 0.75)
+        and max_gap < 1.35
+    ):
+        return False, overlapping
+
+    # 4. CRITICAL: Protect a verified DIFFERENT-LYRICS official verse/outro that happens to share the
     #    same chord progression / melody as an earlier chorus! Uses official_covered (not good_lines) so
     #    slow sustained ballad outro lines (e.g. 10w held over 7.5s) are NEVER mistaken for errors!
-    has_no_fallback = len(official_lines) == len(overlapping)
     if (
         has_no_fallback
         and len(official_lines) >= 2
@@ -761,15 +802,32 @@ def repair_repeated_choruses_via_acoustics(
 
             # Remove overlapped broken/incomplete lines inside [rep_st, rep_et] while keeping clean neighbors
             ov_ids = {id(x) for x in overlapping}
+            first_new_text = str(new_lines[0].get("text") or "")
+            last_new_text = str(new_lines[-1].get("text") or "")
+
+            def _is_boundary_dup(a_txt: str, b_txt: str) -> bool:
+                if token_jaccard(a_txt, b_txt) >= 0.45:
+                    return True
+                ta = set(normalize_vi_simple(a_txt).split())
+                tb = set(normalize_vi_simple(b_txt).split())
+                if not ta or not tb:
+                    return False
+                min_len = min(len(ta), len(tb))
+                return min_len >= 3 and (len(ta & tb) / float(min_len)) >= 0.65
+
             kept: List[Dict[str, Any]] = []
             for ex in working_lines:
                 if id(ex) in ov_ids:
                     continue
                 es = float(ex.get("startTime", 0.0))
                 ee = float(ex.get("endTime", es))
+                ex_txt = str(ex.get("text") or "")
                 # If an immediately preceding line stretched into rep_st (like #70 02:48.05-02:51.50),
+                # drop it if it is actually a leading-stretched duplicate of new_lines[0], otherwise
                 # compress/trim its end cleanly WITHOUT EVER dropping trailing words!
                 if es < rep_st - 0.25 and ee > rep_st - 0.04:
+                    if _is_boundary_dup(ex_txt, first_new_text):
+                        continue
                     ex_copy = dict(ex)
                     orig_span = max(0.3, ee - es)
                     trim_end = round(max(es + 0.45, rep_st - 0.06), 3)
@@ -803,7 +861,9 @@ def repair_repeated_choruses_via_acoustics(
                             ex_copy["endTime"] = tr_sylls[-1]["endTime"]
                     kept.append(ex_copy)
                     continue
-                # Drop any remaining partial overlap fully inside [rep_st, rep_et]
+                # Drop any remaining partial overlap fully inside [rep_st, rep_et] or trailing duplicate of new_lines[-1]
+                if es < rep_et + 0.15 and ee > rep_et - 0.25 and _is_boundary_dup(ex_txt, last_new_text):
+                    continue
                 if (min(rep_et + 0.15, ee) - max(rep_st - 0.15, es)) > 0.35 * max(0.2, ee - es):
                     continue
                 kept.append(ex)

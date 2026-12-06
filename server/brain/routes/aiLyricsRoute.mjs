@@ -703,7 +703,7 @@ export function registerAiLyricsRoute(router, ctx, runners) {
             delete cleaned._songTag;
             return cleaned;
           });
-          if (activePoolIsMashup) {
+          if (activePoolIsMashup || activePoolIsCustom || hasOfflineFallbackLines) {
             officialMatchedLines = finalLines.filter((l) => !l._isWhisperFallback);
           }
           methodUsed += ` + Acoustic DTW (${dtwRes.repairedEvents.length} \u0111o\u1EA1n l\u1EB7p)`;

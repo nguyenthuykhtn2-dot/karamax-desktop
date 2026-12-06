@@ -1,7 +1,7 @@
 import { stripChordNotationFromLine } from "../../shared/chordCleaner.mjs";
 import { VOCALIZATION_FILLER_EXACT, exactLowerToken, isWhisperHyphenOrVocalizationGibberish } from "../../shared/textGuards.mjs";
 import { capitalizeFirstChar, tokenizeLyricWords } from "../local/subtitles.mjs";
-import { WHISPER_HALLUCINATION_RE, alignOfficialSliceToAcoustic, buildAcousticSyllableLine, buildTitlePrefixQueries, extractSongMetadata, findBestRepeatedOfficialBlock, findNearestBoundingLines, flattenOfficialLinesToWords, flattenWhisperToAcousticWords, hasConsecutiveWordStutter, hasDjTailEcho, isIsolatedShortVocalChop, isLrclibCandidateValid, isMetadataCreditLine, isStrongTitleMatch, isTrailingCustomOutroVocalization, normalizeVi, parseLrcLines, pickBestCandidate, splitAcousticRunIntoSubLines, splitPlainOfficialLines } from "./alignerCommon.mjs";
+import { WHISPER_HALLUCINATION_RE, alignOfficialSliceToAcoustic, buildAcousticSyllableLine, buildTitlePrefixQueries, extractSongMetadata, findBestRepeatedOfficialBlock, findNearestBoundingLines, flattenOfficialLinesToWords, flattenWhisperToAcousticWords, hasConsecutiveWordStutter, hasDjTailEcho, isIsolatedShortVocalChop, isLrclibCandidateValid, isMetadataCreditLine, isStrongTitleMatch, isTrailingCustomOutroVocalization, normalizeVi, parseLrcLines, pickBestCandidate, splitAcousticRunIntoSubLines, splitPlainOfficialLines, wordSimilarity } from "./alignerCommon.mjs";
 import { BROWSER_UA, DEFAULT_LYRICS_CACHE_TTL_MS, LrclibCache, decodeHtmlEntities, fetchJsonWithStatus, fetchLrclibSearchJsonCached, fetchTextWithTimeout, hashLyricsCacheKey, isTransientHttpStatus, loadSharedDiskCache, saveSharedDiskCache } from "./lyricsCache.mjs";
 import path4 from "path";
 
@@ -645,18 +645,36 @@ function alignLrclibWithWhisper(lrclibData, whisperLines, defaultRole = "Nam", o
     const { runStart, runEnd, match } = bestHit;
     const matchGlobalStart = runStart + match.segStart;
     const matchGlobalEnd = runStart + match.segEnd;
+    const startLineWords = tokenizeLyricWords(officialLines[match.startLine]?.text || "");
+    const prevLineWords = match.startLine > 0 ? tokenizeLyricWords(officialLines[match.startLine - 1]?.text || "") : [];
+    const leadRefWords = [...prevLineWords.slice(-3), ...startLineWords.slice(0, 3)];
     let padStart = matchGlobalStart;
     for (let step = 0; step < 4 && padStart > runStart; step++) {
       const prev = padStart - 1;
       if (acousticConsumed[prev] || blockedRepeat[prev]) break;
-      if (acousticWords[padStart].startTime - acousticWords[prev].endTime > 4) break;
+      const pauseGap = acousticWords[padStart].startTime - acousticWords[prev].endTime;
+      if (pauseGap > 4) break;
+      if (pauseGap > 0.35) {
+        const prevTxt = acousticWords[prev].text;
+        const strongLeadMatch = leadRefWords.some((rw) => wordSimilarity(rw, prevTxt) >= 0.72);
+        if (!strongLeadMatch) break;
+      }
       padStart = prev;
     }
+    const endLineWords = tokenizeLyricWords(officialLines[match.endLine]?.text || "");
+    const nextLineWords = match.endLine + 1 < officialLines.length ? tokenizeLyricWords(officialLines[match.endLine + 1]?.text || "") : [];
+    const tailRefWords = [...endLineWords.slice(-3), ...nextLineWords.slice(0, 3)];
     let padEnd = matchGlobalEnd;
     for (let step = 0; step < 4 && padEnd < runEnd; step++) {
       const next = padEnd + 1;
       if (acousticConsumed[next] || blockedRepeat[next]) break;
-      if (acousticWords[next].startTime - acousticWords[padEnd].endTime > 4) break;
+      const pauseGap = acousticWords[next].startTime - acousticWords[padEnd].endTime;
+      if (pauseGap > 4) break;
+      if (pauseGap > 0.35) {
+        const nextTxt = acousticWords[next].text;
+        const strongTailMatch = tailRefWords.some((rw) => wordSimilarity(rw, nextTxt) >= 0.72);
+        if (!strongTailMatch) break;
+      }
       padEnd = next;
     }
     const sliceStartLine = padStart < matchGlobalStart ? Math.max(0, match.startLine - 1) : match.startLine;

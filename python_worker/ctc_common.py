@@ -1557,7 +1557,12 @@ def snap_and_regularize_line_syllables(
                         if last_act > 2:
                             tail_end_sec = (ga + last_act + 1) * rms_hop_sec
                             if tail_end_sec > et_list[k] + 0.04 and tail_end_sec <= g_et - 0.04:
-                                et_list[k] = min(et_list[k] + 0.95, tail_end_sec)
+                                max_interior_ext = (
+                                    2.60
+                                    if (classify_vi_coda(words[k]) in ("open", "nasal") and (g_et - g_st) >= 1.40)
+                                    else 0.95
+                                )
+                                et_list[k] = min(et_list[k] + max_interior_ext, tail_end_sec)
 
             last_dur = et_list[-1] - st_list[-1]
             if last_dur > 0.75:
