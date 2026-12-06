@@ -837,7 +837,7 @@ async function runPass2SelfCorrection({
         if (typeof onProgress === "function") {
           onProgress(
             89 + Math.round(((wi + 1) / Math.max(1, windows.length)) * 8),
-            `Tự kiểm chứng & sửa lỗi lượt 2 (${wi + 1}/${windows.length} vùng · ${altEngine === "wav2vec2_en" ? "Wav2Vec2-EN" : "Wav2Vec2-VN [NT]"})...`
+            `Tự kiểm chứng & sửa lỗi lượt 2 (${wi + 1}/${windows.length} vùng · ${altEngine === "wav2vec2_en" ? "Karamax Sync Global" : "Karamax Sync Pro"})...`
           );
         }
         const sliceInput = working.slice(win.startIdx, win.endIdx + 1);

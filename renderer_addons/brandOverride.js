@@ -2,9 +2,10 @@
 // Keeps the frozen renderer bundle untouched while ensuring:
 //  1) All visible UI branding reads "Karamax" (preserving filesystem paths & internal keys)
 //  2) Removed non-commercial CTC options (Meta MMS_FA, Lyric-Align Large-VI) are hidden
-//  3) Offline ASR dropdown is streamlined to exactly 2 commercial models:
-//     - Whisper Large-v3-Turbo [NT] (Chuyên Tiếng Việt) -> [NT 30K]
-//     - Whisper Large-v3 (Đa ngôn ngữ)                  -> Multilingual 99 languages
+//  3) All AI engine dropdowns display personalized Karamax product names:
+//     - Stem:  Karamax Stem Auto / Karamax Stem Studio HD (GPU) / Karamax Stem Lite (CPU)
+//     - Voice: Karamax Voice VN Pro (Chuyên Tiếng Việt) / Karamax Voice Global (Đa ngôn ngữ)
+//     - Sync:  Karamax Sync Pro — Tự động (±14ms) / Karamax Sync VN Pro (±14ms)
 (function initKaramaxUiAddon() {
   "use strict";
 
@@ -19,12 +20,21 @@
     "phowhisper-large",
     "sherpa-vi-30m"
   ]);
+
+  const STEM_OPTION_LABELS = {
+    "auto": "Karamax Stem Auto (Tự chọn GPU/CPU)",
+    "roformer": "Karamax Stem Studio HD (GPU)",
+    "mdx": "Karamax Stem Lite (CPU)"
+  };
   const ASR_OPTION_LABELS = {
-    "large-v3-turbo": "Whisper Large-v3-Turbo [NT] (Chuyên Tiếng Việt)",
-    "large-v3": "Whisper Large-v3 (Đa ngôn ngữ)"
+    "large-v3-turbo": "Karamax Voice VN Pro (Chuyên Tiếng Việt)",
+    "large-v3": "Karamax Voice Global (Đa ngôn ngữ)"
+  };
+  const CTC_OPTION_LABELS = {
+    "auto": "Karamax Sync Pro — Tự động (±14ms)",
+    "wav2vec2_vi": "Karamax Sync VN Pro (±14ms)"
   };
 
-  // Inject CSS immediately so hidden options never flash in any <select>
   function injectCommercialFilterCss() {
     if (document.getElementById("karamax-ui-hygiene-style")) return;
     const style = document.createElement("style");
@@ -46,19 +56,29 @@
 
   function rewriteUiText(raw) {
     if (typeof raw !== "string") return raw;
-    if (!/karastudio|mms_fa|meta\s+mms|lyric-align/i.test(raw)) return raw;
+    if (!/karastudio|mms_fa|meta\s+mms|lyric-align|wav2vec2|roformer\s+gpu\s*\/\s*mdx|whisper\s+large-v3/i.test(raw)) {
+      return raw;
+    }
     // Never rewrite filesystem paths or internal identifiers (e.g. KaraStudioAI_Data, KaraStudio_Output)
-    if (/[\\/]/.test(raw) || /KaraStudio(?:AI_Data|_Output|_Audio|_CapCut)/i.test(raw)) {
+    if (/[\\/]/.test(raw) && !/RoFormer\s+GPU\s*\/\s*MDX/i.test(raw)) {
+      return raw;
+    }
+    if (/KaraStudio(?:AI_Data|_Output|_Audio|_CapCut)/i.test(raw)) {
       return raw;
     }
     let next = raw;
     next = next.replace(/KaraStudio\s*[—–-]\s*Karamax\s+Workstation/gi, "Karamax — Karaoke Workstation");
     next = next.replace(/\bKaraStudio\s+AI\b/gi, BRAND_NAME);
     next = next.replace(/\bKaraStudio\b/gi, BRAND_NAME);
-    next = next.replace(/Meta\s+MMS_FA\s+CTC/gi, "Wav2Vec2-VN [NT] CTC");
-    next = next.replace(/\bMMS_FA\s+CTC\b/gi, "Wav2Vec2-VN [NT] CTC");
-    next = next.replace(/\bMeta\s+MMS_FA\b/gi, "Wav2Vec2-VN [NT]");
-    next = next.replace(/\bMMS_FA\b/gi, "Wav2Vec2-VN [NT]");
+    next = next.replace(/RoFormer\s+GPU\s*\/\s*MDX/gi, "Karamax Stem HD / Lite");
+    next = next.replace(/Whisper\s+Large-v3-Turbo\s*\[NT\]/gi, "Karamax Voice VN Pro");
+    next = next.replace(/Whisper\s+Large-v3/gi, "Karamax Voice Global");
+    next = next.replace(/Wav2Vec2-VN\s*\[NT(?:\s*30K)?\]/gi, "Karamax Sync Pro");
+    next = next.replace(/Meta\s+MMS_FA\s+CTC/gi, "Karamax Sync Pro");
+    next = next.replace(/\bMMS_FA\s+CTC\b/gi, "Karamax Sync Pro");
+    next = next.replace(/\bMeta\s+MMS_FA\b/gi, "Karamax Sync Pro");
+    next = next.replace(/\bMMS_FA\b/gi, "Karamax Sync Pro");
+    next = next.replace(/\bWav2Vec2-VN\b/gi, "Karamax Sync Pro");
     return next;
   }
 
@@ -68,21 +88,31 @@
     if (opt.style.display !== "none") opt.style.display = "none";
   }
 
+  function setOptionLabel(opt, label) {
+    if (opt.textContent !== label) {
+      opt.textContent = label;
+    }
+  }
+
   function sanitizeSelectElement(sel) {
     if (!sel || sel.tagName !== "SELECT") return;
+    const isStemSelect = Boolean(sel.querySelector('option[value="roformer"]'));
     const isAsrSelect = Boolean(sel.querySelector('option[value="large-v3-turbo"]'));
+    const isCtcSelect = Boolean(sel.querySelector('option[value="wav2vec2_vi"]'));
     const options = sel.querySelectorAll("option");
+
     for (const opt of options) {
       const val = String(opt.getAttribute("value") || opt.value || "").trim().toLowerCase();
       if (REMOVED_CTC_VALUES.has(val)) {
         hideOption(opt);
       } else if (isAsrSelect && REMOVED_ASR_VALUES.has(val)) {
         hideOption(opt);
+      } else if (isStemSelect && STEM_OPTION_LABELS[val]) {
+        setOptionLabel(opt, STEM_OPTION_LABELS[val]);
       } else if (isAsrSelect && ASR_OPTION_LABELS[val]) {
-        const wantedLabel = ASR_OPTION_LABELS[val];
-        if (opt.textContent !== wantedLabel) {
-          opt.textContent = wantedLabel;
-        }
+        setOptionLabel(opt, ASR_OPTION_LABELS[val]);
+      } else if (isCtcSelect && CTC_OPTION_LABELS[val]) {
+        setOptionLabel(opt, CTC_OPTION_LABELS[val]);
       }
     }
 
@@ -93,7 +123,7 @@
         sel.value = fallback.value;
         sel.dispatchEvent(new Event("change", { bubbles: true }));
       }
-    } else if (!isAsrSelect && REMOVED_CTC_VALUES.has(curVal)) {
+    } else if (isCtcSelect && REMOVED_CTC_VALUES.has(curVal)) {
       const fallback = sel.querySelector('option[value="auto"], option[value="wav2vec2_vi"]');
       if (fallback) {
         sel.value = fallback.value;

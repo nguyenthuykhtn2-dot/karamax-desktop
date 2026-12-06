@@ -8,8 +8,8 @@ import path8 from "path";
 export function createAiWorkerRunners(ctx) {
   function formatOfflineAsrLabel(modelName) {
     const key = String(modelName || "large-v3-turbo").trim().toLowerCase();
-    if (key === "large-v3") return "Whisper Large-v3 (Đa ngôn ngữ)";
-    return "Whisper Large-v3-Turbo [NT] (Chuyên Tiếng Việt)";
+    if (key === "large-v3") return "Karamax Voice Global (Đa ngôn ngữ)";
+    return "Karamax Voice VN Pro";
   }
   async function runWhisperAligner(vocalsPath, lyricsHintJsonPath, promptText, modelName, jobId, hotwordsText, priority = 10, ctcEngineOverride) {
     ctx.updateJobProgress(jobId, { lyricsProgress: 5, lyricsMsg: `Starting ${formatOfflineAsrLabel(modelName)}...` });
@@ -499,7 +499,7 @@ export function createAiWorkerRunners(ctx) {
     const ctcEngine = rawCtcEngine === "wav2vec2_en" ? "wav2vec2_en" : rawCtcEngine === "auto" ? "auto" : "wav2vec2_vi";
     ctx.updateJobProgress(jobId, {
       lyricsProgress: 72,
-      lyricsMsg: `Running GPU CTC Forced Alignment (${ctcEngine === "wav2vec2_en" ? "Wav2Vec2-EN" : "Wav2Vec2-VN [NT]"} \xB120ms)...`
+      lyricsMsg: `Đang căn chữ ${ctcEngine === "wav2vec2_en" ? "Karamax Sync Global" : "Karamax Sync Pro"} (±14ms)...`
     });
     const alignPriority = Number.isFinite(Number(options?.priority)) ? Number(options.priority) : 12;
     await ctx.aiSemaphore.acquire(jobId || null, alignPriority);

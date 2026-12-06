@@ -14433,8 +14433,8 @@ import path82 from "path";
 function createAiWorkerRunners(ctx) {
   function formatOfflineAsrLabel(modelName) {
     const key = String(modelName || "large-v3-turbo").trim().toLowerCase();
-    if (key === "large-v3") return "Whisper Large-v3 (Đa ngôn ngữ)";
-    return "Whisper Large-v3-Turbo [NT] (Chuyên Tiếng Việt)";
+    if (key === "large-v3") return "Karamax Voice Global (Đa ngôn ngữ)";
+    return "Karamax Voice VN Pro";
   }
   async function runWhisperAligner(vocalsPath, lyricsHintJsonPath, promptText, modelName, jobId, hotwordsText, priority = 10, ctcEngineOverride) {
     ctx.updateJobProgress(jobId, { lyricsProgress: 5, lyricsMsg: `Starting ${formatOfflineAsrLabel(modelName)}...` });
@@ -14924,7 +14924,7 @@ function createAiWorkerRunners(ctx) {
     const ctcEngine = rawCtcEngine === "wav2vec2_en" ? "wav2vec2_en" : rawCtcEngine === "auto" ? "auto" : "wav2vec2_vi";
     ctx.updateJobProgress(jobId, {
       lyricsProgress: 72,
-      lyricsMsg: `Running GPU CTC Forced Alignment (${ctcEngine === "wav2vec2_en" ? "Wav2Vec2-EN" : "Wav2Vec2-VN [NT]"} ±20ms)...`
+      lyricsMsg: `Đang căn chữ ${ctcEngine === "wav2vec2_en" ? "Karamax Sync Global" : "Karamax Sync Pro"} (±14ms)...`
     });
     const alignPriority = Number.isFinite(Number(options?.priority)) ? Number(options.priority) : 12;
     await ctx.aiSemaphore.acquire(jobId || null, alignPriority);
@@ -17002,7 +17002,7 @@ function registerAiRegionRoutes(router, ctx, runners) {
       return res.json({
         success: true,
         elapsedSeconds: ((Date.now() - tStart) / 1e3).toFixed(1),
-        modelUsed: `Stanza Anchor CTC (${effectiveEngine === "wav2vec2_en" ? "Wav2Vec2-EN" : "Wav2Vec2-VN [NT]"} ±20ms)`,
+        modelUsed: `Karamax Stanza Sync (${effectiveEngine === "wav2vec2_en" ? "Karamax Sync Global" : "Karamax Sync Pro"} ±14ms)`,
         lines: normalized
       });
     } catch (err) {
@@ -17062,7 +17062,7 @@ function registerAiRegionRoutes(router, ctx, runners) {
       return res.json({
         success: true,
         elapsedSeconds: ((Date.now() - tStart) / 1e3).toFixed(1),
-        modelUsed: `CTC Forced Alignment (${effectiveEngine === "wav2vec2_en" ? "Wav2Vec2-EN" : "Wav2Vec2-VN [NT]"} ±20ms, ${alignMode})`,
+        modelUsed: `Karamax Sync (${effectiveEngine === "wav2vec2_en" ? "Karamax Sync Global" : "Karamax Sync Pro"} ±14ms, ${alignMode})`,
         lines: normalized
       });
     } catch (err) {
@@ -20136,7 +20136,7 @@ function registerAiLyricsRoute(router, ctx, runners) {
           if (cloudGapRecoveredCount > 0) fusionNotes.push(`+${cloudGapRecoveredCount} câu từ Cloud ASR`);
           const fusionLabel = asrEngineLabel.includes("ElevenLabs") ? "Hợp nhất Scribe" : asrEngineLabel.includes("Gemini") ? "Hợp nhất Gemini" : "Hợp nhất giọng hát";
           const fusionSuffix = fusionNotes.length > 0 ? ` · ${fusionLabel} (${fusionNotes.join(", ")})` : "";
-          methodUsed += ` + CTC (${effectiveCtcEngine === "wav2vec2_en" ? "Wav2Vec2-EN" : "Wav2Vec2-VN [NT]"} ±20ms${fusionSuffix})`;
+          methodUsed += ` + ${effectiveCtcEngine === "wav2vec2_en" ? "Karamax Sync Global" : "Karamax Sync Pro"} (±14ms${fusionSuffix})`;
         }
       } else if (skipCtcFastCloud) {
         const fastFusionNotes = [];

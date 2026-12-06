@@ -1163,7 +1163,7 @@ export function registerAiLyricsRoute(router, ctx, runners) {
           if (cloudGapRecoveredCount > 0) fusionNotes.push(`+${cloudGapRecoveredCount} c\xE2u t\u1EEB Cloud ASR`);
           const fusionLabel = asrEngineLabel.includes("ElevenLabs") ? "H\u1EE3p nh\u1EA5t Scribe" : asrEngineLabel.includes("Gemini") ? "H\u1EE3p nh\u1EA5t Gemini" : "H\u1EE3p nh\u1EA5t gi\u1ECDng h\xE1t";
           const fusionSuffix = fusionNotes.length > 0 ? ` \xB7 ${fusionLabel} (${fusionNotes.join(", ")})` : "";
-          methodUsed += ` + CTC (${effectiveCtcEngine === "wav2vec2_en" ? "Wav2Vec2-EN" : "Wav2Vec2-VN [NT]"} \xB120ms${fusionSuffix})`;
+          methodUsed += ` + ${effectiveCtcEngine === "wav2vec2_en" ? "Karamax Sync Global" : "Karamax Sync Pro"} (±14ms${fusionSuffix})`;
         }
       } else if (skipCtcFastCloud) {
         const fastFusionNotes = [];

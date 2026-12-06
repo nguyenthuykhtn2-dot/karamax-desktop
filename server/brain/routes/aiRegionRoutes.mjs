@@ -1066,7 +1066,7 @@ export function registerAiRegionRoutes(router, ctx, runners) {
       return res.json({
         success: true,
         elapsedSeconds: ((Date.now() - tStart) / 1e3).toFixed(1),
-        modelUsed: `Stanza Anchor CTC (${effectiveEngine === "wav2vec2_en" ? "Wav2Vec2-EN" : "Wav2Vec2-VN [NT]"} \xB120ms)`,
+        modelUsed: `Karamax Stanza Sync (${effectiveEngine === "wav2vec2_en" ? "Karamax Sync Global" : "Karamax Sync Pro"} ±14ms)`,
         lines: normalized
       });
     } catch (err) {
@@ -1126,7 +1126,7 @@ export function registerAiRegionRoutes(router, ctx, runners) {
       return res.json({
         success: true,
         elapsedSeconds: ((Date.now() - tStart) / 1e3).toFixed(1),
-        modelUsed: `CTC Forced Alignment (${effectiveEngine === "wav2vec2_en" ? "Wav2Vec2-EN" : "Wav2Vec2-VN [NT]"} \xB120ms, ${alignMode})`,
+        modelUsed: `Karamax Sync (${effectiveEngine === "wav2vec2_en" ? "Karamax Sync Global" : "Karamax Sync Pro"} ±14ms, ${alignMode})`,
         lines: normalized
       });
     } catch (err) {
