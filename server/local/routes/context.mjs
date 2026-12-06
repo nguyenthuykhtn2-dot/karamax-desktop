@@ -39,6 +39,16 @@ function createServerContext(options) {
   function normalizeStemFormat(raw) {
     return String(raw || "").trim().toLowerCase() === "flac" ? "flac" : "wav";
   }
+  function normalizeCommercialCtcEngine(raw) {
+    const v = String(raw || "auto").trim().toLowerCase();
+    if (v === "wav2vec2_vi" || v === "wav2vec2_en" || v === "auto") return v;
+    return "auto";
+  }
+  function normalizeCommercialWhisperModel(raw) {
+    const v = String(raw || "medium").trim().toLowerCase();
+    if (v === "sherpa-vi-30m" || v === "sherpa") return "large-v3-turbo";
+    return raw || "medium";
+  }
   function isMaskedOrEmptyApiKey(value) {
     if (typeof value !== "string") return true;
     const trimmed = value.trim();
@@ -187,6 +197,8 @@ function createServerContext(options) {
         merged.geminiModel = resolveActiveGeminiModel(merged.geminiModel);
         merged.elevenLabsModel = resolveElevenLabsModel(merged.elevenLabsModel);
         merged.stemFormat = normalizeStemFormat(merged.stemFormat);
+        merged.ctcEngine = normalizeCommercialCtcEngine(merged.ctcEngine);
+        merged.whisperModel = normalizeCommercialWhisperModel(merged.whisperModel);
         if (merged.useGeminiAudio && merged.useElevenLabsScribe) {
           merged.useElevenLabsScribe = false;
         }
@@ -252,6 +264,8 @@ function createServerContext(options) {
     merged.geminiModel = resolveActiveGeminiModel(merged.geminiModel);
     merged.elevenLabsModel = resolveElevenLabsModel(merged.elevenLabsModel);
     merged.stemFormat = normalizeStemFormat(merged.stemFormat);
+    merged.ctcEngine = normalizeCommercialCtcEngine(merged.ctcEngine);
+    merged.whisperModel = normalizeCommercialWhisperModel(merged.whisperModel);
     cachedGeminiApiKey = String(merged.geminiApiKey || "");
     cachedElevenLabsApiKey = String(merged.elevenLabsApiKey || "");
     writeConfigAtomicEncrypted(merged);
