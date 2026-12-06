@@ -45,9 +45,9 @@ function createServerContext(options) {
     return "auto";
   }
   function normalizeCommercialWhisperModel(raw) {
-    const v = String(raw || "medium").trim().toLowerCase();
-    if (v === "sherpa-vi-30m" || v === "sherpa") return "large-v3-turbo";
-    return raw || "medium";
+    const v = String(raw || "large-v3-turbo").trim().toLowerCase();
+    if (v === "large-v3") return "large-v3";
+    return "large-v3-turbo";
   }
   function isMaskedOrEmptyApiKey(value) {
     if (typeof value !== "string") return true;
@@ -165,7 +165,7 @@ function createServerContext(options) {
   function loadConfig() {
     const defaults = {
       exportDir: defaultExportDir,
-      whisperModel: "medium",
+      whisperModel: "large-v3-turbo",
       ctcEngine: "auto",
       vocalEngine: "auto",
       ktvLeadMs: 15,

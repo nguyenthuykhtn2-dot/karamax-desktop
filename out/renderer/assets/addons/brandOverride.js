@@ -1,15 +1,30 @@
 // Karamax UI Brand & Commercial Model Hygiene Addon
 // Keeps the frozen renderer bundle untouched while ensuring:
 //  1) All visible UI branding reads "Karamax" (preserving filesystem paths & internal keys)
-//  2) Removed non-commercial models (Meta MMS_FA, Lyric-Align Large-VI, Sherpa-ONNX) are hidden from dropdowns
+//  2) Removed non-commercial CTC options (Meta MMS_FA, Lyric-Align Large-VI) are hidden
+//  3) Offline ASR dropdown is streamlined to exactly 2 commercial models:
+//     - Whisper Large-v3-Turbo [NT] (Chuyên Tiếng Việt) -> [NT 30K]
+//     - Whisper Large-v3 (Đa ngôn ngữ)                  -> Multilingual 99 languages
 (function initKaramaxUiAddon() {
   "use strict";
 
   const BRAND_NAME = "Karamax";
   const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "INPUT", "TEXTAREA", "NOSCRIPT"]);
-  const REMOVED_OPTION_VALUES = new Set(["mms_fa", "lyric_align_vi", "sherpa-vi-30m"]);
+  const REMOVED_CTC_VALUES = new Set(["mms_fa", "lyric_align_vi", "sherpa-vi-30m"]);
+  const REMOVED_ASR_VALUES = new Set([
+    "medium",
+    "small",
+    "qwen3-asr-1.7b-lyrics-vi",
+    "phowhisper-medium",
+    "phowhisper-large",
+    "sherpa-vi-30m"
+  ]);
+  const ASR_OPTION_LABELS = {
+    "large-v3-turbo": "Whisper Large-v3-Turbo [NT] (Chuyên Tiếng Việt)",
+    "large-v3": "Whisper Large-v3 (Đa ngôn ngữ)"
+  };
 
-  // Inject CSS immediately so removed <option>s never flash in any <select>
+  // Inject CSS immediately so hidden options never flash in any <select>
   function injectCommercialFilterCss() {
     if (document.getElementById("karamax-ui-hygiene-style")) return;
     const style = document.createElement("style");
@@ -17,7 +32,12 @@
     style.textContent = [
       'option[value="mms_fa"],',
       'option[value="lyric_align_vi"],',
-      'option[value="sherpa-vi-30m"] {',
+      'option[value="sherpa-vi-30m"],',
+      'select:has(option[value="large-v3-turbo"]) option[value="medium"],',
+      'select:has(option[value="large-v3-turbo"]) option[value="small"],',
+      'select:has(option[value="large-v3-turbo"]) option[value="qwen3-asr-1.7b-lyrics-vi"],',
+      'select:has(option[value="large-v3-turbo"]) option[value="phowhisper-medium"],',
+      'select:has(option[value="large-v3-turbo"]) option[value="phowhisper-large"] {',
       "  display: none !important;",
       "}"
     ].join("\n");
@@ -42,18 +62,39 @@
     return next;
   }
 
-  function sanitizeOptionElement(el) {
-    if (!el || el.tagName !== "OPTION") return;
-    const val = String(el.getAttribute("value") || el.value || "").trim().toLowerCase();
-    if (!REMOVED_OPTION_VALUES.has(val)) return;
-    if (!el.hidden) el.hidden = true;
-    if (!el.disabled) el.disabled = true;
-    el.style.display = "none";
+  function hideOption(opt) {
+    if (!opt.hidden) opt.hidden = true;
+    if (!opt.disabled) opt.disabled = true;
+    if (opt.style.display !== "none") opt.style.display = "none";
+  }
 
-    // If parent <select> still holds a removed non-commercial value from legacy storage, switch cleanly to "auto"
-    const sel = el.parentElement;
-    if (sel && sel.tagName === "SELECT" && REMOVED_OPTION_VALUES.has(String(sel.value || "").trim().toLowerCase())) {
-      const fallback = sel.querySelector('option[value="auto"], option[value="wav2vec2_vi"], option[value="large-v3-turbo"]');
+  function sanitizeSelectElement(sel) {
+    if (!sel || sel.tagName !== "SELECT") return;
+    const isAsrSelect = Boolean(sel.querySelector('option[value="large-v3-turbo"]'));
+    const options = sel.querySelectorAll("option");
+    for (const opt of options) {
+      const val = String(opt.getAttribute("value") || opt.value || "").trim().toLowerCase();
+      if (REMOVED_CTC_VALUES.has(val)) {
+        hideOption(opt);
+      } else if (isAsrSelect && REMOVED_ASR_VALUES.has(val)) {
+        hideOption(opt);
+      } else if (isAsrSelect && ASR_OPTION_LABELS[val]) {
+        const wantedLabel = ASR_OPTION_LABELS[val];
+        if (opt.textContent !== wantedLabel) {
+          opt.textContent = wantedLabel;
+        }
+      }
+    }
+
+    const curVal = String(sel.value || "").trim().toLowerCase();
+    if (isAsrSelect && REMOVED_ASR_VALUES.has(curVal)) {
+      const fallback = sel.querySelector('option[value="large-v3-turbo"]');
+      if (fallback) {
+        sel.value = fallback.value;
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    } else if (!isAsrSelect && REMOVED_CTC_VALUES.has(curVal)) {
+      const fallback = sel.querySelector('option[value="auto"], option[value="wav2vec2_vi"]');
       if (fallback) {
         sel.value = fallback.value;
         sel.dispatchEvent(new Event("change", { bubbles: true }));
@@ -75,8 +116,14 @@
 
   function processElementAttrs(el) {
     if (!el || el.nodeType !== Node.ELEMENT_NODE || SKIP_TAGS.has(el.tagName)) return;
+    if (el.tagName === "SELECT") {
+      sanitizeSelectElement(el);
+      return;
+    }
     if (el.tagName === "OPTION") {
-      sanitizeOptionElement(el);
+      if (el.parentElement && el.parentElement.tagName === "SELECT") {
+        sanitizeSelectElement(el.parentElement);
+      }
       return;
     }
     for (const attr of ["title", "aria-label", "placeholder"]) {

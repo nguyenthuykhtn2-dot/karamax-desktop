@@ -7,11 +7,9 @@ import path8 from "path";
 
 export function createAiWorkerRunners(ctx) {
   function formatOfflineAsrLabel(modelName) {
-    const key = String(modelName || "medium").trim().toLowerCase();
-    if (key === "qwen3-asr-1.7b-lyrics-vi") return "Qwen3-ASR 1.7B Lyrics-VI";
-    if (key === "phowhisper-medium") return "PhoWhisper Medium";
-    if (key === "phowhisper-large") return "PhoWhisper Large";
-    return `Faster-Whisper (${modelName})`;
+    const key = String(modelName || "large-v3-turbo").trim().toLowerCase();
+    if (key === "large-v3") return "Whisper Large-v3 (Đa ngôn ngữ)";
+    return "Whisper Large-v3-Turbo [NT] (Chuyên Tiếng Việt)";
   }
   async function runWhisperAligner(vocalsPath, lyricsHintJsonPath, promptText, modelName, jobId, hotwordsText, priority = 10, ctcEngineOverride) {
     ctx.updateJobProgress(jobId, { lyricsProgress: 5, lyricsMsg: `Starting ${formatOfflineAsrLabel(modelName)}...` });

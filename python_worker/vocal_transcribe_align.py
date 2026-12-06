@@ -1259,9 +1259,22 @@ def unload_asr_model(model: Any) -> None:
         pass
 
 
+def should_use_custom_singing_whisper(model_name: str, custom_cfg: Dict[str, Any]) -> bool:
+    """
+    Use custom-trained [NT 30K] Vietnamese singing Whisper ONLY when the user selects
+    the Vietnamese model (`large-v3-turbo` / default). When the user explicitly selects
+    `large-v3` (Multilingual), load genuine multilingual Faster-Whisper `large-v3`.
+    """
+    key = (model_name or "large-v3-turbo").strip().lower()
+    if key == "large-v3" or is_qwen3_asr_model(key) or is_phowhisper_model(key):
+        return False
+    custom_w_dir = str(custom_cfg.get("faster_whisper_dir") or "").strip()
+    return bool(custom_cfg.get("enabled")) and bool(custom_w_dir) and (Path(custom_w_dir) / "model.bin").exists()
+
+
 def load_asr_model(model_name: str, cpu_threads: int) -> Tuple[Any, str]:
-    """Load Custom Fine-Tuned Singing Whisper, Qwen3-ASR, PhoWhisper, or Faster-Whisper (CTranslate2)."""
-    key = (model_name or "medium").strip().lower()
+    """Load Custom Fine-Tuned Singing Whisper [NT 30K] (VI) or Faster-Whisper Large-v3 (Multilingual)."""
+    key = (model_name or "large-v3-turbo").strip().lower()
     if key in QWEN3_ASR_REPO_MAP:
         repo_id = QWEN3_ASR_REPO_MAP[key]
         emit_progress(26, f"Đang tải {repo_id} (Qwen3-ASR Chuyên Nhạc Việt GPU)...")
@@ -1269,9 +1282,9 @@ def load_asr_model(model_name: str, cpu_threads: int) -> Tuple[Any, str]:
             adapter = Qwen3ASRModelAdapter(repo_id)
             return adapter, f"{key} ({adapter.device.type.upper()})"
         except Exception as exc:
-            emit_progress(27, f"Qwen3-ASR-1.7B-Lyrics-Viet chưa sẵn sàng ({exc}), tự chuyển về Faster-Whisper medium...")
-            model_name = "medium"
-            key = "medium"
+            emit_progress(27, f"Qwen3-ASR-1.7B-Lyrics-Viet chưa sẵn sàng ({exc}), tự chuyển về Whisper [NT]...")
+            model_name = "large-v3-turbo"
+            key = "large-v3-turbo"
 
     if key in PHOWHISPER_REPO_MAP:
         repo_id = PHOWHISPER_REPO_MAP[key]
@@ -1280,13 +1293,13 @@ def load_asr_model(model_name: str, cpu_threads: int) -> Tuple[Any, str]:
             adapter = PhoWhisperModelAdapter(repo_id)
             return adapter, f"{key} ({adapter.device.type.upper()})"
         except Exception as exc:
-            emit_progress(27, f"PhoWhisper chưa sẵn sàng ({exc}), tự chuyển về Faster-Whisper medium...")
-            model_name = "medium"
-            key = "medium"
+            emit_progress(27, f"PhoWhisper chưa sẵn sàng ({exc}), tự chuyển về Whisper [NT]...")
+            model_name = "large-v3-turbo"
+            key = "large-v3-turbo"
 
     custom_cfg = get_custom_trained_models_cfg()
     custom_w_dir = str(custom_cfg.get("faster_whisper_dir") or "").strip()
-    if bool(custom_cfg.get("enabled")) and custom_w_dir and (Path(custom_w_dir) / "model.bin").exists():
+    if should_use_custom_singing_whisper(key, custom_cfg):
         if "av" not in sys.modules:
             try:
                 import av  # noqa: F401
@@ -1554,8 +1567,8 @@ def transcribe_targeted_holes(
     total_dur = len(audio) / float(sr)
 
     _cc = get_custom_trained_models_cfg()
-    _m_low = (model_name or "medium").strip().lower()
-    _eff_key = "custom_trained_whisper" if (_cc.get("enabled") and not is_qwen3_asr_model(_m_low) and not is_phowhisper_model(_m_low)) else _m_low
+    _m_low = (model_name or "large-v3-turbo").strip().lower()
+    _eff_key = "custom_trained_whisper" if should_use_custom_singing_whisper(_m_low, _cc) else _m_low
     cache_key = f"{_eff_key}:{int(cpu_threads)}"
     if model_cache is not None and cache_key in model_cache:
         model, _model_tag = model_cache[cache_key]
@@ -1727,8 +1740,8 @@ def transcribe_and_align(
     vad_thresh = float(np.percentile(rms, 95)) * 0.11 if len(rms) > 0 else 0.01
 
     _cc = get_custom_trained_models_cfg()
-    _m_low = (model_name or "medium").strip().lower()
-    _eff_key = "custom_trained_whisper" if (_cc.get("enabled") and not is_qwen3_asr_model(_m_low) and not is_phowhisper_model(_m_low)) else _m_low
+    _m_low = (model_name or "large-v3-turbo").strip().lower()
+    _eff_key = "custom_trained_whisper" if should_use_custom_singing_whisper(_m_low, _cc) else _m_low
     cache_key = f"{_eff_key}:{int(cpu_threads)}"
     if model_cache is not None and cache_key in model_cache:
         model, _model_tag = model_cache[cache_key]
