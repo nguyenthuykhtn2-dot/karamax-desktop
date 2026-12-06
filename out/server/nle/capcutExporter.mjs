@@ -1005,10 +1005,17 @@ function computeSparseSegments(timedLyrics, style, fullDurSec, fps) {
 
   const raw = [];
   if (style?.showIntroCard) {
+    const icCfg = style?.karamax?.decoration?.introCard || {};
     const firstLyricStart = timedLyrics.length > 0 ? Number(timedLyrics[0].startTime) || 10 : 10;
-    const introDur = Math.max(3, Math.min(12, Number(style.introCardDuration) || 6));
-    const introStart = Math.max(0, Number(style.introCardStartSec) || 0.5);
-    raw.push([0, Math.min(fullDurSec, Math.max(introStart + introDur + 0.6, Math.min(firstLyricStart, 10)))]);
+    if (icCfg.timingMode === "custom") {
+      const st = Math.max(0, Number.isFinite(Number(icCfg.startSec)) ? Number(icCfg.startSec) : 0.5);
+      const dur = Math.max(0.5, Number(icCfg.durationSec) || 6.5);
+      raw.push([Math.max(0, st - 0.2), Math.min(fullDurSec, st + dur + 0.6)]);
+    } else {
+      const introDur = Math.max(3, Math.min(12, Number(icCfg.durationSec || style.introCardDuration) || 6));
+      const introStart = Math.max(0, Number(icCfg.startSec ?? style.introCardStartSec) || 0.5);
+      raw.push([0, Math.min(fullDurSec, Math.max(introStart + introDur + 0.6, Math.min(firstLyricStart, 10)))]);
+    }
   }
   for (const ln of timedLyrics) {
     raw.push([
@@ -1080,6 +1087,7 @@ async function renderSparseAlphaSegment({
   codecMode, // "qtrle" | "prores"
   outMovPath,
   watermarkImagePath,
+  introLogoImagePath,
   signalCustomImagePath,
   registerProcess,
   jobId,
@@ -1182,6 +1190,7 @@ async function renderSparseAlphaSegment({
     timedLines: segLines,
     skiaStyle,
     watermarkImagePath: watermarkImagePath || null,
+    introLogoImagePath: introLogoImagePath || null,
     signalCustomImagePath: signalCustomImagePath || null,
     ringSab,
     slotBytes
@@ -1505,6 +1514,7 @@ export async function exportProjectToCapCut(req = {}, ctx = {}) {
       const leadPad = Math.max(4, Number(style.countdownLeadTime) || 3.5) + 2.5;
       const codecMode = mode === "smart_alpha_prores" ? "prores" : "qtrle";
       const wmImg = style?.karamax?.decoration?.watermarkImagePath || style?.watermarkImagePath || null;
+      const introLogoImg = style?.karamax?.decoration?.introCard?.logoImagePath || wmImg;
       const sigImg = style?.karamax?.signal?.customImagePath || style?.signalCustomImagePath || null;
 
       let doneFramesAcc = 0;
@@ -1528,6 +1538,7 @@ export async function exportProjectToCapCut(req = {}, ctx = {}) {
           codecMode,
           outMovPath: outMov,
           watermarkImagePath: wmImg && fs.existsSync(wmImg) ? wmImg : null,
+          introLogoImagePath: introLogoImg && fs.existsSync(introLogoImg) ? introLogoImg : null,
           signalCustomImagePath: sigImg && fs.existsSync(sigImg) ? sigImg : null,
           registerProcess: ctx.registerProcess,
           jobId: req.jobId,

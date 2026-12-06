@@ -267,6 +267,7 @@ async function main() {
     timedLines,
     skiaStyle,
     watermarkImagePath,
+    introLogoImagePath,
     signalCustomImagePath,
     ringSab,
     slotBytes
@@ -314,8 +315,9 @@ async function main() {
       return null;
     }
   };
-  const [watermarkImage, signalCustomImage] = await Promise.all([
+  const [watermarkImage, introLogoImage, signalCustomImage] = await Promise.all([
     tryLoadImg(watermarkImagePath),
+    tryLoadImg(introLogoImagePath),
     tryLoadImg(signalCustomImagePath)
   ]);
 
@@ -342,6 +344,7 @@ async function main() {
     syncOffsetMs: 0,
     slotSchedule,
     watermarkImage,
+    introLogoImage,
     signalCustomImage
   };
 

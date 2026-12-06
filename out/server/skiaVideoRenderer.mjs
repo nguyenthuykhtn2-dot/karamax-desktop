@@ -742,9 +742,12 @@ export async function prepareSkiaVideoPlan({
 
   const decor = resolvedStyle?.decoration || {};
   const wmImgPath = subtitleStyle?.watermarkPosition !== "none" ? decor.watermarkImagePath || "" : "";
+  const rawIntroLogoPath = String(decor.introCard?.logoImagePath || "").trim();
+  const introLogoImgPath = rawIntroLogoPath || (decor.introCard?.useWatermarkLogo !== false ? decor.watermarkImagePath || "" : "");
   const sigImgPath = decor.signalCustomImagePath || "";
-  const [watermarkImage, signalCustomImage] = await Promise.all([
+  const [watermarkImage, introLogoImage, signalCustomImage] = await Promise.all([
     tryLoadSkiaImage(runtime.loadImage, wmImgPath),
+    tryLoadSkiaImage(runtime.loadImage, introLogoImgPath),
     tryLoadSkiaImage(runtime.loadImage, sigImgPath)
   ]);
 
@@ -925,6 +928,7 @@ export async function prepareSkiaVideoPlan({
     syncOffsetMs: 0,
     slotSchedule,
     watermarkImage,
+    introLogoImage,
     signalCustomImage
   };
 
@@ -1089,6 +1093,7 @@ export async function prepareSkiaVideoPlan({
         timedLines,
         skiaStyle,
         watermarkImagePath: wmImgPath,
+        introLogoImagePath: introLogoImgPath,
         signalCustomImagePath: sigImgPath,
         ringSab,
         slotBytes

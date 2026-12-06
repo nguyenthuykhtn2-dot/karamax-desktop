@@ -265,12 +265,17 @@ export async function exportKaraokeCanvasStream({
   const wmUrl = decor.watermarkImagePath
     ? `${baseUrl}/api/media/stream?path=${encodeURIComponent(decor.watermarkImagePath)}`
     : null;
+  const introLogoPath = String(decor.introCard?.logoImagePath || "").trim();
+  const introLogoUrl = introLogoPath
+    ? `${baseUrl}/api/media/stream?path=${encodeURIComponent(introLogoPath)}`
+    : null;
   const sigImgUrl =
     decor.signalMode === "pic" && decor.signalCustomImagePath
       ? `${baseUrl}/api/media/stream?path=${encodeURIComponent(decor.signalCustomImagePath)}`
       : null;
-  const [watermarkImage, signalCustomImage] = await Promise.all([
+  const [watermarkImage, introLogoImage, signalCustomImage] = await Promise.all([
     loadOptionalImage(wmUrl),
+    loadOptionalImage(introLogoUrl),
     loadOptionalImage(sigImgUrl)
   ]);
 
@@ -454,6 +459,7 @@ export async function exportKaraokeCanvasStream({
             durationSec: dur,
             slotSchedule,
             watermarkImage,
+            introLogoImage,
             signalCustomImage,
             specData: state?.specData || audioOpts?.specData || null,
             formatText: audioOpts?.formatText || null

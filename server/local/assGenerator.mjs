@@ -426,7 +426,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
   const rawIntroChannel = String(introCfg.channelLine || "").trim();
   const rawIntroCues = Array.isArray(introCfg.cues) ? introCfg.cues : [];
   if (styleConfig.showIntroCard !== false && (rawIntroTitle || rawIntroSub || rawIntroChannel || (introCfg.timingMode === "multi" && rawIntroCues.some((c) => c?.title)))) {
-    const durDefault = Math.max(1.2, Number(introCfg.durationSec) || 6.5);
+    const durDefault = Math.max(0.5, Number(introCfg.durationSec) || 6.5);
     const introWins = [];
     const firstLineSt = sorted.length > 0 ? sorted[0].startTime : 8.5;
     const pushAutoIntro = () => {
@@ -437,7 +437,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
       if (et - st >= 1.2) introWins.push({ start: st, end: et, title: rawIntroTitle, sub: rawIntroSub });
     };
     if (introCfg.timingMode === "custom") {
-      const st = Math.max(0, Number(introCfg.startSec) || 0.5);
+      const st = Number.isFinite(Number(introCfg.startSec)) ? Math.max(0, Number(introCfg.startSec)) : 0.5;
       introWins.push({ start: st, end: st + durDefault, title: rawIntroTitle, sub: rawIntroSub });
     } else if (introCfg.timingMode === "multi") {
       const src = rawIntroCues.length > 0 ? rawIntroCues : [{ startSec: Number(introCfg.startSec) || 0.5, durationSec: durDefault }];

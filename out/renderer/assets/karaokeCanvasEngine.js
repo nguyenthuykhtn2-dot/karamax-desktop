@@ -1297,6 +1297,7 @@ function drawIntroCard(ctx, width, height, fontPx, strokeUnitPx, scaleRatio, sty
   return drawIntroCardBanner(ctx, width, height, t, style, resolved, timedLines, {
     fmt,
     watermarkImage: opts?.watermarkImage || null,
+    introLogoImage: opts?.introLogoImage || null,
     durationSec: Number(opts?.durationSec) || 0
   });
 }

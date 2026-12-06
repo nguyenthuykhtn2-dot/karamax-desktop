@@ -304,6 +304,7 @@ export const DEFAULT_INTRO_CARD_CONFIG = Object.freeze({
   badgeTitle: "KARAOKE",
   badgeSubtitle: "Studio HD",
   useWatermarkLogo: true,
+  logoImagePath: "",
   fontFamily: "",
   subFontFamily: "",
   titleFontStyle: "auto",
@@ -419,6 +420,7 @@ export function normalizeIntroCardConfig(style) {
     badgeTitle: String(raw.badgeTitle !== void 0 ? raw.badgeTitle : DEFAULT_INTRO_CARD_CONFIG.badgeTitle).trim(),
     badgeSubtitle: String(raw.badgeSubtitle !== void 0 ? raw.badgeSubtitle : DEFAULT_INTRO_CARD_CONFIG.badgeSubtitle).trim(),
     useWatermarkLogo: raw.useWatermarkLogo !== false,
+    logoImagePath: String(raw.logoImagePath || "").trim(),
     fontFamily: String(raw.fontFamily || "").trim(),
     subFontFamily: String(raw.subFontFamily || "").trim(),
     titleFontStyle: validStyle(raw.titleFontStyle),
@@ -448,7 +450,7 @@ export function normalizeIntroCardConfig(style) {
     sheenEnabled: raw.sheenEnabled !== false,
     timingMode: validTiming(raw.timingMode),
     startSec: Math.max(0, Number.isFinite(Number(raw.startSec)) ? Number(raw.startSec) : 0.5),
-    durationSec: clamp(Number(raw.durationSec) || 6.5, 1.2, 45),
+    durationSec: clamp(Number(raw.durationSec) || 6.5, 0.5, 3600),
     cues
   };
 }
@@ -480,7 +482,7 @@ export function resolveIntroCardWindows(style, timedLines, totalDurationSec = 0)
 
   if (cfg.timingMode === "custom") {
     const startT = Math.max(0, cfg.startSec);
-    const endT = startT + Math.max(1.2, cfg.durationSec);
+    const endT = startT + Math.max(0.5, cfg.durationSec);
     return [{ startT, endT, label: "Mốc tùy chỉnh", cfg }];
   }
 
@@ -650,28 +652,94 @@ function drawSheenOverlay(ctx, x, y, w, h, elapsedSec, enabled, skewPx = 0) {
   ctx.restore();
 }
 
+const _browserIntroLogoCache = new Map();
+
+function getBrowserIntroLogoImage(logoPath) {
+  const clean = String(logoPath || "").trim();
+  if (!clean || typeof window === "undefined" || typeof window.Image !== "function") return null;
+  const cached = _browserIntroLogoCache.get(clean);
+  if (cached) {
+    return cached.ready ? cached.img : null;
+  }
+  const entry = { img: null, ready: false };
+  _browserIntroLogoCache.set(clean, entry);
+  try {
+    const img = new window.Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      if (img.naturalWidth > 0 || img.width > 0) {
+        entry.img = img;
+        entry.ready = true;
+        try {
+          window.dispatchEvent(new CustomEvent("karastudio:introLogoLoaded", { detail: { path: clean } }));
+        } catch {
+          // Ignore
+        }
+      }
+    };
+    img.onerror = () => {
+      _browserIntroLogoCache.delete(clean);
+    };
+    const apiBase = "http://127.0.0.1:3008";
+    img.src = `${apiBase}/api/media/stream?path=${encodeURIComponent(clean)}`;
+  } catch {
+    entry.img = null;
+    entry.ready = false;
+  }
+  return null;
+}
+
 function drawLogoOrMonogram(ctx, cx, cy, size, logoImg, badgeTitle, accentColor, textColor, fontStack) {
+  const r = size * 0.46;
   if (logoImg && logoImg.complete !== false && (logoImg.width > 0 || logoImg.naturalWidth > 0)) {
     const iw = logoImg.naturalWidth || logoImg.width;
     const ih = logoImg.naturalHeight || logoImg.height;
-    const aspect = iw / Math.max(1, ih);
-    let dw = size;
-    let dh = size;
-    if (aspect > 1) dh = size / aspect;
-    else dw = size * aspect;
+    const diam = r * 2;
+    const scaleCover = Math.max(diam / Math.max(1, iw), diam / Math.max(1, ih));
+    const dw = iw * scaleCover;
+    const dh = ih * scaleCover;
     ctx.save();
+    // Circular drop shadow & neutral dark backing for transparent PNGs
     ctx.shadowColor = "rgba(0,0,0,0.55)";
     ctx.shadowBlur = size * 0.14;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(15, 18, 24, 0.78)";
+    ctx.fill();
+    ctx.shadowColor = "transparent";
+    ctx.shadowBlur = 0;
+
+    // Strictly clip uploaded logo to a circle matching the cover emblem format
+    let drawn = false;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.clip();
     try {
       ctx.drawImage(logoImg, cx - dw * 0.5, cy - dh * 0.5, dw, dh);
+      drawn = true;
+    } catch {
+      drawn = false;
+    }
+    ctx.restore();
+
+    if (drawn) {
+      // Metallic accent ring matching the cover template border
+      const ringGrad = ctx.createLinearGradient(cx - r, cy - r, cx + r, cy + r);
+      ringGrad.addColorStop(0, shadeHex(accentColor, 48));
+      ringGrad.addColorStop(0.5, accentColor);
+      ringGrad.addColorStop(1, shadeHex(accentColor, -38));
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.lineWidth = Math.max(2, size * 0.075);
+      ctx.strokeStyle = ringGrad;
+      ctx.stroke();
       ctx.restore();
       return;
-    } catch {
-      ctx.restore();
     }
+    ctx.restore();
   }
   // Crisp broadcast circular monogram badge
-  const r = size * 0.46;
   const words = String(badgeTitle || "KS").trim().split(/\s+/).filter(Boolean);
   const initials = words.length >= 2
     ? (words[0][0] + words[1][0]).toUpperCase()
@@ -855,7 +923,12 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
   const channelText = cfg.channelLine || String(style?.watermarkText || "").trim() || (useSampleText ? "KARAOKE NHẠC SỐNG HD" : "");
   const badgeTitle = cfg.badgeTitle || "KARAOKE";
   const badgeSub = cfg.badgeSubtitle || "";
-  const logoImg = cfg.useWatermarkLogo ? opts.watermarkImage || null : null;
+  const explicitIntroLogo = cfg.logoImagePath
+    ? (opts.introLogoImage || getBrowserIntroLogoImage(cfg.logoImagePath))
+    : null;
+  const logoImg = cfg.useWatermarkLogo
+    ? (explicitIntroLogo || opts.introLogoImage || opts.watermarkImage || null)
+    : null;
 
   const scale = (cfg.scalePct / 100) * (opts.isThumbnail ? 1.0 : 1.0);
   const titleScale = cfg.titleSizePct / 100;
