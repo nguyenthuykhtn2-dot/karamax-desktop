@@ -4,6 +4,14 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.1.2] - 2026-12-06 (Vá lỗi bộ lọc khoảng lặng đầu câu bỏ sót chữ đầu có thanh nặng / ngân dài)
+
+### Sửa lỗi
+- **`python_worker/ctc_common.py`** (`snap_and_regularize_line_syllables`): bổ sung hàm bảo vệ `_has_strong_pre_valley_singing()` cho cả 3 nhánh đẩy đầu câu vượt thung lũng năng lượng (vốn chỉ nhằm lọc đuôi vang reverb yếu từ câu trước). Ngăn chặn việc xóa nhầm chữ đầu hát thật rõ tiếng/độ tin cậy CTC cao khi chữ kế tiếp có thanh nặng hoặc khoảng ngắt hơi ngắn (`>= 140ms`) — khắc phục dứt điểm lỗi trễ `+1.11s` chữ `"Má"` trên dòng nhạc bolero/dân ca (như `Má Thương Con Hoài` từ `02:35.91` về chuẩn `02:34.80`).
+- Đã đồng bộ 1:1 sang `Karamax_CloudServer/gpu_worker/vendor` và xác nhận `benchmark_regression.py` đạt **4/4 PASS (100.00%)**.
+
+---
+
 ## [1.1.1] - 2026-12-06 (Vá lỗi Khớp lời Ballad chậm, Custom-Paste DTW/CTC Audit & `padStart`)
 
 ### Sửa lỗi
