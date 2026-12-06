@@ -1,0 +1,189 @@
+/* Karamax Export Lock Modal — Premiere-Style Flat Workstation Progress Dialog (--ks-* tokens) */
+#kmx-export-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 12000;
+  background-color: rgba(0, 0, 0, 0.74);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  font-family: "Inter", "Be Vietnam Pro", "Segoe UI", system-ui, -apple-system, sans-serif;
+  user-select: none;
+  cursor: default;
+}
+
+#kmx-export-modal-backdrop.is-open {
+  display: flex;
+}
+
+#kmx-export-modal {
+  width: 468px;
+  max-width: 92vw;
+  background-color: var(--ks-bg-panel, #1F1F1F);
+  border: 1px solid var(--ks-border-control, #454545);
+  border-radius: 5px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.72);
+  color: var(--ks-text-primary, #E6E6E6);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+#kmx-export-modal .kmx-em-head {
+  padding: 9px 14px;
+  background-color: var(--ks-bg-header, #272727);
+  border-bottom: 1px solid var(--ks-border, #353535);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+#kmx-export-modal .kmx-em-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+#kmx-export-modal .kmx-em-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background-color: var(--ks-accent-bright, #4B9CF5);
+  flex-shrink: 0;
+}
+
+#kmx-export-modal.is-done .kmx-em-dot {
+  background-color: var(--ks-status-ok, #2D9D78);
+}
+
+#kmx-export-modal .kmx-em-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ks-text-primary, #E6E6E6);
+  white-space: nowrap;
+}
+
+#kmx-export-modal .kmx-em-spec {
+  font-family: "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  color: var(--ks-text-secondary, #A6A6A6);
+  white-space: nowrap;
+}
+
+#kmx-export-modal .kmx-em-body {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+#kmx-export-modal .kmx-em-file {
+  padding: 6px 9px;
+  background-color: var(--ks-bg-well, #161616);
+  border: 1px solid var(--ks-border, #353535);
+  border-radius: 3px;
+  font-size: 11px;
+  color: var(--ks-text-primary, #E6E6E6);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#kmx-export-modal .kmx-em-progress-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+#kmx-export-modal .kmx-em-stage {
+  font-size: 11px;
+  color: var(--ks-text-secondary, #A6A6A6);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+#kmx-export-modal .kmx-em-pct {
+  font-family: "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ks-accent-bright, #4B9CF5);
+  flex-shrink: 0;
+}
+
+#kmx-export-modal.is-done .kmx-em-pct {
+  color: var(--ks-status-ok, #2D9D78);
+}
+
+#kmx-export-modal .kmx-em-track {
+  width: 100%;
+  height: 7px;
+  background-color: var(--ks-bg-well, #161616);
+  border: 1px solid var(--ks-border, #353535);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+#kmx-export-modal .kmx-em-bar {
+  height: 100%;
+  width: 0%;
+  background-color: var(--ks-accent, #2680EB);
+  transition: width 140ms ease;
+}
+
+#kmx-export-modal.is-done .kmx-em-bar {
+  background-color: var(--ks-status-ok, #2D9D78);
+}
+
+#kmx-export-modal .kmx-em-stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+#kmx-export-modal .kmx-em-stat-box {
+  padding: 6px 9px;
+  background-color: var(--ks-bg-panel-alt, #232323);
+  border: 1px solid var(--ks-border-subtle, #2B2B2B);
+  border-radius: 3px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+#kmx-export-modal .kmx-em-stat-label {
+  font-size: 10.5px;
+  color: var(--ks-text-secondary, #A6A6A6);
+}
+
+#kmx-export-modal .kmx-em-stat-val {
+  font-family: "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ks-text-primary, #E6E6E6);
+}
+
+#kmx-export-modal .kmx-em-hint {
+  font-size: 10.5px;
+  color: var(--ks-text-muted, #6E6E6E);
+  line-height: 1.4;
+}
+
+#kmx-export-modal .kmx-em-foot {
+  padding: 9px 14px;
+  background-color: var(--ks-bg-panel-alt, #232323);
+  border-top: 1px solid var(--ks-border, #353535);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
