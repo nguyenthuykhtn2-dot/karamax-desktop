@@ -22,7 +22,7 @@
 | **#3** | Bộ não căn chữ & hậu xử lý (`joint_scorer.py`, `joint_weights.json`, `mashupAligner`, `lyricsAligner`, `sectionMapParser`, `aiSelfLearning` / `teacher_priors`, `acoustic_onsets.py`, `acoustic_repeat_match.py`, `beat_grid.py`) | **Cloud Server** (`server/brain/` + GPU Worker) | Trong bản dev máy nhà chạy cục bộ (`--target=dev`); bản thương mại gửi khách bị **loại bỏ 100%** (`--target=client-commercial`) |
 | **#4** | Kho Template Karaoke VIP & Intro Presets | **Cloud Server** (Cloudflare R2) | Cấp Signed URL thời hạn 5 phút |
 | **#5** | Bộ model AI tự huấn luyện **`[NT 30K]`** (`NT_whisper_singing_30k_ct2` 1.51 GB + `NT_wav2vec2_vn_30k_ctc` 1.18 GB) + nhánh ngoại ngữ sạch bản quyền (`facebook/wav2vec2-base-960h`, `Qwen/Qwen3-ForcedAligner-0.6B`) | **Cloud Server** (GPU Serverless — RunPod / Modal) | Không đóng gói trong bản Client phát hành cho khách |
-| **#6** | Tách nhạc Local (`separate.py`, `mel_band_roformer.py`, `onnx_patcher.py`) | **Client Local** (`python_worker/`) | Bản mặc định gọn nhẹ dùng ONNX; bản tùy chọn GPU RTX dùng RoFormer (MIT) |
+| **#6** | Tách nhạc Local (`local_runtime_utils.py`, `separate.py`, `mel_band_roformer.py`, `onnx_patcher.py`) | **Client Local** (`python_worker/`) | Bản mặc định gọn nhẹ dùng ONNX (~480 MB, tải 1 lần qua First-Run Setup Wizard); bản tùy chọn GPU RTX dùng RoFormer (MIT) |
 | **#7–#10** | Xuất phụ đề (`.ASS`/`.KMX`/`.LRC`/`.SRT`), Render 1080p/4K (Skia/NVENC/FFmpeg/WebCodecs), UI đóng băng (`out/renderer/assets/index-BMfrwukX.js`), Plugin Adobe Premiere (`.prm` + Frame Server) | **Client Local** | Khóa xuất sạch 4K & Batch Auto-Pilot bằng License Ed25519 ở GĐ 4 |
 
 ---
@@ -74,11 +74,15 @@ resources/app/
 │   │   ├── secretStore.mjs       # AES-256-GCM mã hóa BYOK API key & token qua master key DPAPI từ Electron Main
 │   │   ├── accountStore.mjs      # Lưu phiên đăng nhập mã hóa, deviceHash, chống chỉnh lùi giờ & aiReceipt
 │   │   ├── licenseGuard.mjs      # Xác thực chữ ký Ed25519 (offline 7 ngày) & khóa HTTP 402 trên 5 cổng xuất
+│   │   ├── bytecodeLoader.mjs    # Nạp mã byte V8 licenseGuard.jsc trên bản phát hành thương mại
+│   │   ├── runtimeProbe.mjs      # Dò FFmpeg/Python/UVR/RTX/VC++, SHA-256 & giải nén ZIP an toàn
+│   │   ├── runtimeBootstrap.mjs  # Trình tải gói runtime hỗ trợ HTTP Range Pause/Resume + làm mới phần cứng nóng
 │   │   ├── cloudAlignClient.mjs  # Nén vocal 16kHz MP3 -> gọi CloudServer (#3 + #5) & BYOK #2 -> #3 postprocess
 │   │   └── routes/
 │   │       ├── context.mjs       # Config whitelist + atomic write + jobProgressMap cap
 │   │       ├── system.mjs
 │   │       ├── accountRoutes.mjs # Đăng nhập Web/Google 1 chạm, Email, License refresh, gỡ thiết bị, Mẫu VIP
+│   │       ├── runtimeRoutes.mjs # API /api/runtime/* cho First-Run Setup Wizard
 │   │       ├── projects.mjs      # Cổng #2 khóa lưu .ksproj chứa tính năng Pro
 │   │       ├── media.mjs
 │   │       ├── export.mjs        # Cổng #1/#3/#4/#5 khóa Export Video, Adobe, CapCut, Batch (HTTP 402)
@@ -100,11 +104,22 @@ resources/app/
 │       └── routes/
 │           └── aiAlign.mjs       # Toàn bộ endpoint canh lời, realign-region, forced-align, section-map, learning
 │
+├── installer/
+│   ├── karamax.nsi               # Kịch bản bộ cài đặt Windows NSIS Modern UI 2 (LZMA Solid, per-user, giữ dữ liệu khi gỡ)
+│   └── karamax.ico               # Biểu tượng 4 độ phân giải trích xuất từ Karamax.exe
+│
+├── docs/
+│   └── BETA_TESTING_GUIDE.md     # Hướng dẫn 1 trang cho Beta Tester (cấu hình, SHA-256, SmartScreen, Sandbox)
+│
 ├── scripts/
-│   └── build-server.mjs          # Build Electron + Express (--target=dev | --target=client-commercial)
+│   ├── build-server.mjs          # Build Electron + Express (--target=dev | --target=client-commercial)
+│   ├── build_release.mjs         # Đóng gói bản thương mại sạch + app.asar + V8 bytecode + Electron Fuses
+│   ├── verify_release.mjs        # Kiểm thử bảo mật & chống sửa 1 byte app.asar (7/7)
+│   ├── build_installer.mjs       # Biên dịch Karamax_Setup_<ver>.exe + installer_manifest.json (SHA-256)
+│   └── test_phase6_installer_and_bootstrap.mjs # Kiểm thử GĐ 6 (HTTP 206 Pause/Resume, SHA-256, NSIS silent install/uninstall)
 │
 ├── python_worker/                # Python runtime scripts
-│   ├── [CLIENT #6] separate.py, mel_band_roformer.py, onnx_patcher.py
+│   ├── [CLIENT #6] local_runtime_utils.py, separate.py, mel_band_roformer.py, onnx_patcher.py
 │   └── [CLOUD #3+#5] ai_daemon.py, vocal_transcribe_align.py, ctc_common.py, ctc_forced_align.py,
 │                     ctc_phrase_spotter.py, joint_scorer.py, joint_weights.json, acoustic_onsets.py,
 │                     acoustic_repeat_match.py, beat_grid.py, vi_spoken_norm.py, custom_trained_models.json,

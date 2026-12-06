@@ -247,6 +247,17 @@ export function renderAuthModal({ status, reasonMsg = "", onClose, actions }) {
   details.appendChild(srvBox);
   body.appendChild(details);
 
+  const rtWrap = el("div", "kmx-ap-row");
+  rtWrap.appendChild(el("span", "kmx-ap-sub", "Tách nhạc nền chạy miễn phí trên máy tính của bạn:"));
+  const openRtBtn = el("button", "kmx-ap-btn kmx-ap-btn-sm", "Gói tách nhạc Local");
+  openRtBtn.type = "button";
+  openRtBtn.addEventListener("click", () => {
+    cleanupClose();
+    window.dispatchEvent(new CustomEvent("karamax:openSetupWizard"));
+  });
+  rtWrap.appendChild(openRtBtn);
+  body.appendChild(rtWrap);
+
   return { backdrop, cleanup: cleanupClose };
 }
 
@@ -356,6 +367,12 @@ export function renderAccountModal({ status, onClose, actions }) {
     });
     footRow.appendChild(upBtn);
   }
+  const rtBtn = el("button", "kmx-ap-btn", "Gói tách nhạc Local");
+  rtBtn.type = "button";
+  rtBtn.addEventListener("click", () => {
+    onClose();
+    window.dispatchEvent(new CustomEvent("karamax:openSetupWizard"));
+  });
   const refBtn = el("button", "kmx-ap-btn", "Làm mới gói");
   refBtn.type = "button";
   refBtn.addEventListener("click", async () => {
@@ -375,6 +392,7 @@ export function renderAccountModal({ status, onClose, actions }) {
     await actions.logout();
     onClose();
   });
+  footRow.appendChild(rtBtn);
   footRow.appendChild(refBtn);
   footRow.appendChild(outBtn);
   foot.appendChild(footRow);

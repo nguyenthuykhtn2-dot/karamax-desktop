@@ -19,7 +19,7 @@ _THIS_DIR = Path(__file__).resolve().parent
 if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
-from ctc_common import (  # noqa: E402
+from local_runtime_utils import (  # noqa: E402
     SHARED_MODELS_ROOT,
     bootstrap_runtime_paths,
     emit_progress,
