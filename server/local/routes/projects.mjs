@@ -118,6 +118,14 @@ function createProjectsRouter(ctx) {
       if (!filePath || !project) {
         return res.status(400).json({ ok: false, error: "Thi\u1EBFu \u0111\u01B0\u1EDDng d\u1EABn ho\u1EB7c d\u1EEF li\u1EC7u d\u1EF1 \xE1n." });
       }
+      if (ctx.licenseGuard) {
+        const gate = ctx.licenseGuard.evaluateOutputGate({
+          action: "save_project",
+          project,
+          subtitleStyle: project?.subtitleStyle || null
+        });
+        if (!ctx.licenseGuard.enforceOutputGate(res, gate)) return;
+      }
       ctx.projectStore.saveSingleProjectFile(filePath, project);
       return res.json({ ok: true, filePath });
     } catch (err) {

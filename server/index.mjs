@@ -8,10 +8,12 @@ import { createStreamExportRouter } from "#runtime/webcodecsMuxer.mjs";
 import { createServerContext } from "./local/routes/context.mjs";
 import { streamLocalMedia } from "./local/media.mjs";
 import { createSystemRouter } from "./local/routes/system.mjs";
+import { createAccountRouter } from "./local/routes/accountRoutes.mjs";
 import { createProjectsRouter } from "./local/routes/projects.mjs";
 import { createMediaRouter } from "./local/routes/media.mjs";
 import { createExportRouter } from "./local/routes/export.mjs";
 import { createAiLocalRouter } from "./local/routes/aiLocal.mjs";
+import { createCloudAlignRouter } from "./local/cloudAlignClient.mjs";
 import { createAiAlignRouter } from "#align-router";
 
 const SAYASUB_NOT_FOUND_ERROR = "Kh\xF4ng t\xECm th\u1EA5y tr\xECnh m\u1EDF t\u1EC7p (SayaSub2.exe) tr\xEAn m\xE1y.";
@@ -85,9 +87,47 @@ function createServerApp(options) {
   app.use("/output", express.static(ctx.outputDir));
 
   app.use(createSystemRouter(ctx));
+  app.use(createAccountRouter(ctx));
   app.use(createProjectsRouter(ctx));
   app.use(createMediaRouter(ctx));
   app.use(createAiLocalRouter(ctx));
+
+  // Record AI Sync usage on backend for CapCut-style Free/Pro output gate accuracy
+  app.use((req, res, next) => {
+    if (req.method === "POST" && /^\/api\/ai\/(lyrics-align|gemini-lyrics|realign-region|transcribe-region|forced-align)(?:\?|$)/i.test(req.path)) {
+      const origJson = res.json.bind(res);
+      res.json = (payload) => {
+        try {
+          const ok = payload && payload.ok !== false && payload.success !== false;
+          const lines = Array.isArray(payload?.lines) ? payload.lines : Array.isArray(payload?.lyricsLines) ? payload.lyricsLines : [];
+          if (ok && lines.length > 0 && ctx.accountStore) {
+            ctx.accountStore.recordAiUsage({
+              projectId: req.body?.projectId || "",
+              vocalsPath: req.body?.vocalsPath || req.body?.audioPath || "",
+              videoPath: req.body?.videoPath || "",
+              songTitle: req.body?.songTitle || req.body?.videoTitle || req.body?.fileName || "",
+              aiReceipt: payload?.aiReceipt || "",
+              source: payload?.cloudMode ? "karamax_cloud_ai" : "karamax_ai"
+            });
+          }
+        } catch {
+          // non-fatal
+        }
+        return origJson(payload);
+      };
+    }
+    return next();
+  });
+
+  // Allow switching to Cloud Alignment at runtime even in dev build when enabled
+  const cloudAlignRouter = createCloudAlignRouter(ctx);
+  app.use((req, res, next) => {
+    const cfg = ctx.loadConfig();
+    if (cfg?.useCloudAlign || process.env.KARASTUDIO_USE_CLOUD_ALIGN === "1") {
+      return cloudAlignRouter(req, res, next);
+    }
+    return next();
+  });
   app.use(createAiAlignRouter(ctx));
   app.use(createExportRouter(ctx));
   app.use(createStreamExportRouter(ctx));
@@ -110,8 +150,11 @@ function createServerApp(options) {
   return {
     app,
     projectRoot: ctx.projectRoot,
+    dataRoot: ctx.dataRoot,
     tempDir: ctx.tempDir,
     outputDir: ctx.outputDir,
+    accountStore: ctx.accountStore,
+    licenseGuard: ctx.licenseGuard,
     pythonDaemon: ctx.pythonDaemon,
     updateJobProgress: ctx.updateJobProgress,
     terminateAllSubprocesses: ctx.terminateAllSubprocesses

@@ -1,6 +1,8 @@
+import { createAccountStore } from "../accountStore.mjs";
 import { FontLibraryManager } from "../fonts.mjs";
 import { redactSecret, resolveActiveGeminiModel } from "../geminiAudioAligner.mjs";
 import { buildPythonWorkerEnv, detectHardwareProfile, resolvePythonBinary } from "../hardware.mjs";
+import { createLicenseGuard } from "../licenseGuard.mjs";
 import { ProjectWorkspaceStore } from "../projects.mjs";
 import { DaemonCancelledError, PythonDaemonManager } from "../pythonDaemon.mjs";
 import { AsyncSemaphore } from "../semaphore.mjs";
@@ -152,7 +154,8 @@ function createServerContext(options) {
     "enableSelfLearning",
     "enableCloudDistillation",
     "savedGlobalActors",
-    "cloudApiUrl"
+    "cloudApiUrl",
+    "useCloudAlign"
   ]);
   function writeConfigAtomicEncrypted(cfgObj) {
     const toDisk = {
@@ -276,6 +279,8 @@ function createServerContext(options) {
   const fontLibrary = new FontLibraryManager(projectRoot, udLayout.fontsDir);
   const projectStore = new ProjectWorkspaceStore(dataRoot);
   const templateStore = new TemplateStore(dataRoot);
+  const accountStore = createAccountStore({ dataRoot, loadConfig });
+  const licenseGuard = createLicenseGuard({ accountStore });
   const aiSemaphore = new AsyncSemaphore(hwProfile.aiConcurrency);
   const renderSemaphore = new AsyncSemaphore(hwProfile.renderConcurrency);
   const jobProgressMap = /* @__PURE__ */ new Map();
@@ -605,6 +610,8 @@ data: ${JSON.stringify(event)}
     fontLibrary,
     projectStore,
     templateStore,
+    accountStore,
+    licenseGuard,
     aiSemaphore,
     renderSemaphore,
     jobProgressMap,

@@ -734,6 +734,33 @@ export function createStreamExportRouter(ctx = {}) {
       const fps = clampNum(body.fps, 1, 120, 30);
       const durationSec = Math.max(0, Number(body.durationSec) || 0);
       const alphaMode = Boolean(body.alphaMode);
+      if (ctx?.licenseGuard) {
+        const gate = ctx.licenseGuard.evaluateOutputGate({
+          action: body.isBatch ? "export_batch" : "export_video",
+          project: {
+            id: body.projectId || "",
+            proMeta: body.proMeta || body.subtitleStyle?.proMeta || {}
+          },
+          subtitleStyle: body.subtitleStyle || {},
+          exportConfig: {
+            resolution: body.resolution || "",
+            width,
+            height,
+            fps,
+            formatMode: body.formatMode || body.alphaCodec || body.codec || "mp4_h264",
+            alphaMode,
+            forceKaramaxFreeWatermark: false
+          },
+          allowFreeWatermark: false,
+          mediaKeys: {
+            projectId: body.projectId || "",
+            vocalsPath: body.vocalsPath || "",
+            videoPath: body.videoPath || "",
+            songTitle: body.songTitle || ""
+          }
+        });
+        if (!ctx.licenseGuard.enforceOutputGate(res, gate)) return;
+      }
       const isHevc =
         String(body.codec || "").toLowerCase().includes("hevc") ||
         String(body.codec || "").toLowerCase().includes("265");

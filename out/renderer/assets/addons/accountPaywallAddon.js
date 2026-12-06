@@ -1,0 +1,469 @@
+// Karamax Phase 4 Account Bar, Web/Google Auth Handoff & CapCut-Style 5-Gate Paywall Addon
+// Keeps frozen bundle index-BMfrwukX.js 100% untouched while wiring:
+//  1) Flat --ks-* Account/Plan control aligned in the top titlebar (zero #root mutation)
+//  2) 1-Click Web / Google OAuth browser handoff + Email Login/Register + Device management
+//  3) Dual-layer CapCut-style 5-Gate Paywall (pre-flight click guard + HTTP 402 fetch interceptor)
+//  4) Seamless "Gỡ tính năng Pro & Xuất MP4 cơ bản (1080p · 30fps · có hình mờ)" export flow
+
+import { u as useStudioStore } from "../index-BMfrwukX.js";
+import { detectUsedProFeatures, getGateDisplayLabel } from "./entitlementPolicy.mjs";
+import { createTitlebarAccountButton, renderAccountModal, renderAuthModal } from "./accountPaywallUi.js";
+import { renderPaywallModal, runStrippedFreeVideoExport } from "./accountPaywallModal.js";
+
+const API_BASE = "http://127.0.0.1:3008";
+const AI_SYNC_STORAGE_KEY = "karamax_ai_synced_projects_v1";
+
+let accountStatus = {
+  ok: true,
+  cloudApiUrl: "http://127.0.0.1:4000",
+  cloudReachable: false,
+  authenticated: false,
+  isPro: false,
+  plan: "free",
+  user: null,
+  devices: [],
+  plans: []
+};
+
+let activeModalHandle = null;
+let titlebarWidget = null;
+let origFetchRef = null;
+
+// ---------------------------------------------------------------------------
+// AI Sync Project Usage Tracker (mirrors backend accountStore.aiReceipts)
+// ---------------------------------------------------------------------------
+function loadAiSyncedMap() {
+  try {
+    const raw = window.localStorage.getItem(AI_SYNC_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveAiSyncedMap(map) {
+  try {
+    const entries = Object.entries(map || {}).slice(-80);
+    window.localStorage.setItem(AI_SYNC_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function markActiveProjectAiSynced(aiReceipt = "") {
+  try {
+    const st = useStudioStore.getState();
+    const pid = st?.activeProjectId;
+    if (!pid) return;
+    const map = loadAiSyncedMap();
+    map[pid] = { usedAiSync: true, aiReceipt: String(aiReceipt || ""), at: Date.now() };
+    saveAiSyncedMap(map);
+  } catch {
+    // non-fatal
+  }
+}
+
+function isProjectMarkedAiSynced(projectId) {
+  if (!projectId) return false;
+  const map = loadAiSyncedMap();
+  return Boolean(map[projectId]?.usedAiSync);
+}
+
+// ---------------------------------------------------------------------------
+// Backend API Helpers (use raw fetch to avoid recursive interceptor loops)
+// ---------------------------------------------------------------------------
+async function apiJson(endpoint, opts = {}) {
+  const fetcher = origFetchRef || window.fetch.bind(window);
+  const res = await fetcher(`${API_BASE}${endpoint}`, {
+    method: opts.method || "GET",
+    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+    ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {})
+  });
+  const data = await res.json().catch(() => ({ ok: false, message: `HTTP ${res.status}` }));
+  return { ok: res.ok && data?.ok !== false, status: res.status, data };
+}
+
+function setBanner(msg) {
+  try {
+    const st = useStudioStore.getState();
+    if (typeof st?.setStatusBanner === "function") st.setStatusBanner(msg);
+  } catch {
+    // non-fatal
+  }
+}
+
+async function syncAccountStatus(probe = true) {
+  try {
+    const res = await apiJson(`/api/account/status?probe=${probe ? "1" : "0"}`);
+    if (res.ok && res.data) {
+      accountStatus = res.data;
+      titlebarWidget?.update(accountStatus);
+    }
+  } catch {
+    // keep cached state
+  }
+  return accountStatus;
+}
+
+// ---------------------------------------------------------------------------
+// Modal Lifecycle (strictly detached when closed so Space & shortcuts work)
+// ---------------------------------------------------------------------------
+function closeActiveModal() {
+  if (!activeModalHandle) return;
+  const h = activeModalHandle;
+  activeModalHandle = null;
+  try {
+    if (h.backdrop) {
+      h.backdrop.removeAttribute("aria-modal");
+      const m = h.backdrop.querySelector(".ks-modal");
+      if (m) m.classList.remove("ks-modal");
+      h.backdrop.remove();
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function mountModal(handle) {
+  closeActiveModal();
+  activeModalHandle = handle;
+  if (handle?.backdrop) {
+    document.body.appendChild(handle.backdrop);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Account Actions
+// ---------------------------------------------------------------------------
+const accountActions = {
+  async startBrowserLogin({ onWaiting, onSuccess, onError }) {
+    const startRes = await apiJson("/api/account/desktop-start", { method: "POST", body: {} });
+    if (!startRes.ok || !startRes.data?.state || !startRes.data?.loginUrl) {
+      onError?.(startRes.data?.message || "Không thể kết nối máy chủ Karamax để mở đăng nhập trình duyệt.");
+      return { ok: false };
+    }
+    const { state, loginUrl } = startRes.data;
+    if (window.electronAPI?.openExternal) {
+      await window.electronAPI.openExternal(loginUrl);
+    } else {
+      window.open(loginUrl, "_blank", "noopener");
+    }
+
+    let stopped = false;
+    let pollTimer = null;
+    const stop = () => {
+      stopped = true;
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    };
+    onWaiting?.(stop);
+
+    const startedAt = Date.now();
+    pollTimer = setInterval(async () => {
+      if (stopped) return;
+      if (Date.now() - startedAt > 5 * 60 * 1000) {
+        stop();
+        onError?.("Phiên đăng nhập trình duyệt đã hết hạn (5 phút). Vui lòng thử lại.");
+        return;
+      }
+      const pollRes = await apiJson(`/api/account/desktop-poll?state=${encodeURIComponent(state)}`);
+      if (stopped) return;
+      if (pollRes.ok && pollRes.data?.status === "authenticated") {
+        stop();
+        await syncAccountStatus(false);
+        setBanner(`Đã đăng nhập Karamax (${accountStatus.user?.email || ""})`);
+        onSuccess?.();
+      } else if (pollRes.status === 410 || pollRes.status === 403) {
+        stop();
+        onError?.(pollRes.data?.message || "Phiên đăng nhập đã đóng hoặc bị từ chối.");
+      }
+    }, 1500);
+    return { ok: true };
+  },
+
+  async submitEmailAuth(mode, { email, password, displayName }) {
+    const ep = mode === "register" ? "/api/account/register" : "/api/account/login";
+    const res = await apiJson(ep, { method: "POST", body: { email, password, displayName } });
+    if (res.ok) {
+      await syncAccountStatus(false);
+      setBanner(`Đã đăng nhập Karamax (${accountStatus.user?.email || email})`);
+      return { ok: true };
+    }
+    return { ok: false, message: res.data?.message || res.data?.error || "Xác thực thất bại." };
+  },
+
+  async saveCloudConfig(patch) {
+    const res = await apiJson("/api/account/config", { method: "POST", body: patch });
+    if (res.ok && res.data) {
+      accountStatus = res.data;
+      titlebarWidget?.update(accountStatus);
+      return res.data;
+    }
+    return accountStatus;
+  },
+
+  async refreshAccount() {
+    const res = await apiJson("/api/account/refresh", { method: "POST", body: {} });
+    if (res.ok && res.data) {
+      accountStatus = res.data;
+      titlebarWidget?.update(accountStatus);
+      setBanner(accountStatus.isPro ? "Đã kích hoạt gói Karamax Pro!" : "Đã cập nhật trạng thái tài khoản.");
+      return accountStatus;
+    }
+    return { ok: false, isPro: false, message: res.data?.message || "Không thể làm mới gói." };
+  },
+
+  async resetDevice(deviceHash) {
+    const res = await apiJson("/api/account/reset-device", { method: "POST", body: { deviceHash } });
+    if (res.ok && res.data?.status) {
+      accountStatus = res.data.status;
+      titlebarWidget?.update(accountStatus);
+    }
+    return res.data || { ok: false };
+  },
+
+  async logout() {
+    const res = await apiJson("/api/account/logout", { method: "POST", body: {} });
+    if (res.ok && res.data) {
+      accountStatus = res.data;
+      titlebarWidget?.update(accountStatus);
+      setBanner("Đã đăng xuất tài khoản Karamax.");
+    }
+  },
+
+  openAuthModal(reasonMsg = "") {
+    const handle = renderAuthModal({
+      status: accountStatus,
+      reasonMsg,
+      onClose: closeActiveModal,
+      actions: accountActions
+    });
+    mountModal(handle);
+  },
+
+  openAccountModal() {
+    if (!accountStatus.authenticated) {
+      accountActions.openAuthModal();
+      return;
+    }
+    const handle = renderAccountModal({
+      status: accountStatus,
+      onClose: closeActiveModal,
+      actions: accountActions
+    });
+    mountModal(handle);
+  },
+
+  openUpgradeModal() {
+    const handle = renderPaywallModal({
+      status: accountStatus,
+      gateInfo: {
+        action: "export_video",
+        gateLabel: "Karamax Pro",
+        features: [],
+        canStripToFreeExport: false,
+        customMessage: "Nâng cấp Karamax Pro để mở khóa xuất 4K 60fps sạch, xuất Adobe Premiere / CapCut PC, lưu dự án Pro và chạy hàng loạt."
+      },
+      onClose: closeActiveModal,
+      onStripFreeExport: null,
+      actions: accountActions
+    });
+    mountModal(handle);
+  }
+};
+
+function openPaywallForGate(gateInfo) {
+  const canStrip = Boolean(gateInfo?.canStripToFreeExport && gateInfo?.action === "export_video");
+  const handle = renderPaywallModal({
+    status: accountStatus,
+    gateInfo: {
+      ...gateInfo,
+      gateLabel: gateInfo?.gateLabel || getGateDisplayLabel(gateInfo?.action)
+    },
+    onClose: closeActiveModal,
+    onStripFreeExport: canStrip
+      ? () => void runStrippedFreeVideoExport({ useStudioStore, apiJson, setBanner, openPaywallForGate })
+      : null,
+    actions: accountActions
+  });
+  mountModal(handle);
+}
+
+// ---------------------------------------------------------------------------
+// Local Store Pre-Flight Gate Evaluation + Dual-Layer Interception
+// ---------------------------------------------------------------------------
+function evaluateLocalStoreGate(action) {
+  if (accountStatus?.isPro) return { requiresPro: false };
+  const st = useStudioStore.getState();
+  const pid = st?.activeProjectId || "";
+  const usedAiSync = isProjectMarkedAiSynced(pid);
+  const report = detectUsedProFeatures({
+    project: {
+      id: pid,
+      proMeta: usedAiSync ? { usedAiSync: true } : {}
+    },
+    subtitleStyle: st?.subtitleStyle || {},
+    exportConfig: st?.exportConfig || {},
+    action,
+    allowFreeWatermark: false
+  });
+  return {
+    ...report,
+    gateLabel: getGateDisplayLabel(action)
+  };
+}
+
+function installNetworkPaywallInterceptor() {
+  if (typeof window.fetch !== "function" || window.__karamaxPaywallFetchHooked) return;
+  window.__karamaxPaywallFetchHooked = true;
+  origFetchRef = window.fetch.bind(window);
+
+  window.fetch = async function paywallHookedFetch(input, init) {
+    const url = typeof input === "string" ? input : input && typeof input.url === "string" ? input.url : "";
+    const res = await origFetchRef(input, init);
+
+    // Track AI Sync usage on active project
+    if (res.ok && /\/api\/ai\/(lyrics-align|gemini-lyrics|realign-region|transcribe-region|forced-align)(?:\?|$)/i.test(url)) {
+      res.clone().json().then((d) => {
+        if (d && d.ok !== false && d.success !== false) {
+          markActiveProjectAiSynced(d.aiReceipt || "");
+        }
+      }).catch(() => {});
+    }
+
+    // Intercept Backend 402 PRO_REQUIRED, 401 CLOUD_AUTH_REQUIRED, 429 FREE_DAILY_LIMIT_REACHED
+    if (!res.ok && /\/api\//i.test(url) && !/\/api\/account\//i.test(url)) {
+      if (res.status === 402 || res.status === 401 || res.status === 429) {
+        res.clone().json().then((d) => {
+          if (res.status === 402 && d?.code === "PRO_REQUIRED") {
+            openPaywallForGate(d);
+          } else if (res.status === 401 && d?.code === "CLOUD_AUTH_REQUIRED") {
+            accountActions.openAuthModal(d.message || "Vui lòng đăng nhập tài khoản Karamax để dùng AI Đồng bộ.");
+          } else if (res.status === 429 && d?.code === "FREE_DAILY_LIMIT_REACHED") {
+            openPaywallForGate({
+              action: "export_video",
+              gateLabel: "Giới hạn dùng thử AI hôm nay",
+              features: [],
+              canStripToFreeExport: false,
+              customMessage: d.message
+            });
+          }
+        }).catch(() => {});
+      }
+    }
+    return res;
+  };
+}
+
+function installPreFlightClickGuard() {
+  document.addEventListener(
+    "click",
+    (ev) => {
+      if (accountStatus?.isPro) return;
+      const target = ev.target;
+      if (!(target instanceof Element)) return;
+      if (target.closest(".kmx-ap-backdrop") || target.closest("#kmx-account-bar-host")) return;
+
+      const btn = target.closest("button");
+      if (!btn || btn.disabled) return;
+      const txt = (btn.textContent || "").replace(/\s+/g, " ").trim();
+      const title = (btn.getAttribute("title") || "").trim();
+
+      let action = null;
+      if (btn.getAttribute("data-export-submit-btn") === "true" || /^Xuất\s+(MP4|MOV|Video)\b/i.test(txt)) {
+        action = "export_video";
+      } else if (
+        btn.getAttribute("data-menu-export-capcut") === "true" ||
+        /Đẩy sang CapCut PC|Xuất sang CapCut|Dự án CapCut PC/i.test(txt)
+      ) {
+        action = "export_capcut";
+      } else if (/^Xuất hàng loạt$/i.test(txt)) {
+        action = "export_batch";
+      } else if (
+        /Xuất phụ đề|Xuất sang Adobe/i.test(txt) ||
+        /Xuất phụ đề|\(\.kmx\)/i.test(title) ||
+        (/Tệp phụ đề/i.test(txt) && /Ctrl\+Shift\+S/i.test(txt))
+      ) {
+        action = "export_adobe";
+      } else if (/Lưu dự án thành|Lưu dự án.*\.ksproj|Lưu tệp dự án|Xuất dự án.*\.ksproj/i.test(txt)) {
+        action = "save_project";
+      }
+
+      if (!action) return;
+      const gate = evaluateLocalStoreGate(action);
+      if (!gate.requiresPro) return;
+
+      ev.preventDefault();
+      ev.stopPropagation();
+      ev.stopImmediatePropagation();
+      openPaywallForGate(gate);
+    },
+    true
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Bootstrap
+// ---------------------------------------------------------------------------
+function initAccountPaywallAddon() {
+  installNetworkPaywallInterceptor();
+  installPreFlightClickGuard();
+
+  titlebarWidget = createTitlebarAccountButton(() => {
+    void syncAccountStatus(true).then(() => {
+      accountActions.openAccountModal();
+    });
+  });
+  document.body.appendChild(titlebarWidget.host);
+  titlebarWidget.alignToHeader();
+
+  window.addEventListener("resize", () => titlebarWidget?.alignToHeader());
+  let resizeObservedEl = null;
+  const ro = typeof ResizeObserver === "function" ? new ResizeObserver(() => titlebarWidget?.alignToHeader()) : null;
+  const attachHeaderResizeObserver = () => {
+    titlebarWidget?.alignToHeader();
+    if (!ro) return;
+    const minBtn = document.querySelector('button[title="Thu nhỏ"]');
+    const anchorGroup = minBtn ? minBtn.closest(".app-no-drag") : null;
+    if (anchorGroup && anchorGroup !== resizeObservedEl) {
+      if (resizeObservedEl) ro.unobserve(resizeObservedEl);
+      resizeObservedEl = anchorGroup;
+      ro.observe(anchorGroup);
+    }
+  };
+  attachHeaderResizeObserver();
+  const root = document.getElementById("root");
+  if (root) {
+    const mo = new MutationObserver(() => attachHeaderResizeObserver());
+    mo.observe(root, { childList: true, subtree: true });
+    setTimeout(() => mo.disconnect(), 12000);
+  }
+
+  window.addEventListener("keydown", (ev) => {
+    if (ev.code === "Escape" && activeModalHandle) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (typeof activeModalHandle.cleanup === "function") activeModalHandle.cleanup();
+      else closeActiveModal();
+    }
+  }, true);
+
+  window.__karamaxAccount = {
+    getStatus: () => accountStatus,
+    refresh: () => syncAccountStatus(true),
+    openAuth: (msg) => accountActions.openAuthModal(msg),
+    openAccount: () => accountActions.openAccountModal(),
+    openPaywall: (gate) => openPaywallForGate(gate)
+  };
+
+  void syncAccountStatus(true);
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", initAccountPaywallAddon, { once: true });
+} else {
+  initAccountPaywallAddon();
+}

@@ -175,6 +175,13 @@ async function runBuild() {
           );
         }
       }
+      const sharedPolicySrc = path.join(APP_ROOT, "shared", "entitlementPolicy.mjs");
+      if (fs.existsSync(sharedPolicySrc)) {
+        writeUtf8NoBom(
+          path.join(addonsOutDir, "entitlementPolicy.mjs"),
+          fs.readFileSync(sharedPolicySrc, "utf8")
+        );
+      }
     }
   }
 
