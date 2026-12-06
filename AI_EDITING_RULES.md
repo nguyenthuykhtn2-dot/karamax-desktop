@@ -14,11 +14,13 @@
    - Chỉ chạm các file liên quan trực tiếp tới yêu cầu.
    - Không tái cấu trúc lan man sang các module đang chạy ổn định.
 4. **Đúng thư mục Source — CẤM SỬA TAY FILE BUILD**:
-   - ✅ ĐƯỢC phép sửa: `electron/`, `shared/`, `server/local/`, `server/brain/`, `server/index.mjs`, `renderer_addons/`, `python_worker/`, `scripts/`.
+   - ✅ ĐƯỢC phép sửa: `electron/`, `shared/`, `server/local/`, `server/brain/`, `server/index.mjs`, `renderer_addons/`, `python_worker/`, `installer/`, `docs/`, `scripts/`.
    - ❌ **TUYỆT ĐỐI KHÔNG sửa tay**:
      - `out/server/index.mjs` *(luôn build lại bằng `node scripts/build-server.mjs`)*
      - `out/main/index.js` và `out/preload/index.cjs` *(luôn sửa trong `electron/` rồi build)*
+     - `out/renderer/assets/addons/*` *(luôn sửa trong `renderer_addons/` rồi build để tự đồng bộ)*
      - `out/renderer/assets/index-BMfrwukX.js` *(1.91 MB minified — ĐÃ ĐÓNG BĂNG vĩnh viễn)*
+     - `Karamax.exe` gốc trong thư mục dev *(chỉ đóng Fuse & PE Integrity lên bản sao `Karamax_Release_Staging` qua `npm run build:release`)*
 
 ---
 
@@ -68,3 +70,15 @@
      - `vX.Y+1.0` (Minor): thêm tính năng mới tương thích ngược.
      - `vX+1.0.0` (Major): thay đổi kiến trúc hoặc giao thức Server/Client.
    - Nếu phát hiện lỗi sau khi phát hành: quay lui tức thời bằng `git checkout vX.Y.Z`.
+
+---
+
+## 4. Kỷ Luật Cập Nhật 3 Tầng Cho Khách Hàng
+
+| Tầng | Khi nào cập nhật? | Lệnh chuẩn | Khách có phải tải lại `.exe`? |
+| :--- | :--- | :--- | :--- |
+| **Tầng 1 — Cloud AI & Mẫu VIP (`#1,#3,#4,#5`)** | Cải thiện `[NT 30K]`, `joint_weights.json`, `mashupAligner`, Template R2 | `node J:\AITUDONGHOA.VN\Karamax_CloudServer\scripts\sync_brain_from_app.mjs` → Deploy Cloud/RunPod | ❌ **Không** (tự nhận ngay) |
+| **Tầng 2 — Gói Tách Nhạc Local (`#6`)** | Cập nhật `ffmpeg`, `python_runtime` CPU hoặc model UVR/RoFormer | `npm run pack:runtime` → Upload `.zip` lên Cloudflare R2 → cập nhật `SHA-256` trên CloudServer | ❌ **Không** (chỉ tải phần đổi) |
+| **Tầng 3 — Vỏ App Desktop (`v1.x.x`)** | Sửa UI `renderer_addons/`, Render, Export, Plugin Adobe, Auto-Updater | `npm run release -- --from-cloud-env` (thêm `--sign-ev` khi có Certum EV) → Upload `Karamax_Setup_*.exe` & `release_manifest.json` | ✅ **Có** (tự báo cập nhật, xác thực Ed25519 + SHA-256, giữ nguyên `%APPDATA%\KaraStudioAI_Data`) |
+
+> **Luật cứng phát hành Tầng 3:** Trước khi gửi bản cài mới ra ngoài, **BẮT BUỘC** đạt 100% PASS trên `npm run verify:release` (7/7), `test_phase4_integration.mjs` (6/6), `test_phase6_installer_and_bootstrap.mjs` (5/5) và `test_phase7_autoupdate_and_release.mjs` (5/5). Xem chi tiết tại `docs/RELEASE_AND_DEPLOY_RUNBOOK.md`.

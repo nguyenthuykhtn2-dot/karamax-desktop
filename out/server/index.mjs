@@ -5719,6 +5719,15 @@ function createServerContext(options) {
   const projectRoot = options.projectRoot;
   const unpackedRoot = resolveUnpackedRoot(projectRoot);
   const safeCwd = resolveSafeCwd(projectRoot);
+  let appVersion = "1.4.0";
+  try {
+    const pkgPath = path13.join(projectRoot, "package.json");
+    if (fs12.existsSync(pkgPath)) {
+      const parsedPkg = JSON.parse(fs12.readFileSync(pkgPath, "utf8"));
+      if (parsedPkg?.version) appVersion = String(parsedPkg.version);
+    }
+  } catch {
+  }
   const sayaSubNotFoundError = options.sayaSubNotFoundError || "Không tìm thấy trình mở tệp (SayaSub2.exe) trên máy.";
   const udLayout = initUserDataLayout(unpackedRoot);
   migrateLegacyUserData(unpackedRoot, udLayout);
@@ -6279,6 +6288,7 @@ data: ${JSON.stringify(event)}
     projectRoot,
     unpackedRoot,
     safeCwd,
+    appVersion,
     dataRoot,
     udLayout,
     tempDir,
@@ -7102,7 +7112,7 @@ function createSystemRouter(ctx) {
     res.json({
       ok: true,
       app: "Karamax",
-      version: "1.1.0",
+      version: ctx.appVersion || "1.4.0",
       uptimeSec: Math.round(process.uptime()),
       activeSubprocesses: ctx.activeProcs.size
     });
@@ -7295,13 +7305,14 @@ function createSystemRouter(ctx) {
 
 // server/local/routes/accountRoutes.mjs
 import { Router } from "express";
-async function fetchCloudJson(baseUrl, endpoint, { method = "GET", token = "", body = null, timeoutMs = 15e3 } = {}) {
+async function fetchCloudJson(baseUrl, endpoint, { method = "GET", token = "", body = null, timeoutMs = 15e3, appVersion = "" } = {}) {
   const url = `${String(baseUrl || "").replace(/\/+$/, "")}${endpoint}`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const headers = { Accept: "application/json" };
     if (token) headers.Authorization = `Bearer ${token}`;
+    if (appVersion) headers["X-Karamax-Version"] = appVersion;
     const init = { method, headers, signal: controller.signal };
     if (body !== null && method !== "GET" && method !== "HEAD") {
       headers["Content-Type"] = "application/json";
@@ -8378,9 +8389,608 @@ function createRuntimeRouter(ctx) {
   return router;
 }
 
+// server/local/routes/updateRoutes.mjs
+import { Router as Router3 } from "express";
+
+// server/local/autoUpdater.mjs
+import fs15 from "fs";
+import path15 from "path";
+import { spawn as spawn5 } from "child_process";
+
+// server/local/updateManifest.mjs
+import fs14 from "fs";
+import path14 from "path";
+var SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
+function parseSemver(raw) {
+  const m = String(raw || "").trim().replace(/^v/i, "").match(/^(\d+)\.(\d+)\.(\d+)/);
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+function compareSemver(a, b) {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  if (!pa || !pb) return 0;
+  for (let i = 0; i < 3; i++) {
+    if (pa[i] !== pb[i]) return pa[i] > pb[i] ? 1 : -1;
+  }
+  return 0;
+}
+function sanitizeInstallerFileName(raw, fallback = "Karamax_Setup.exe") {
+  const base = path14.basename(String(raw || fallback)).replace(/[^a-zA-Z0-9._-]/g, "_");
+  return base.toLowerCase().endsWith(".exe") ? base : `${base}.exe`;
+}
+function verifySignedReleaseManifest(signedManifest, publicKeyPem) {
+  if (!signedManifest || typeof signedManifest !== "string") {
+    return { valid: false, code: "MANIFEST_UNSIGNED", message: "Release manifest thiếu chữ ký Ed25519." };
+  }
+  if (!publicKeyPem || typeof publicKeyPem !== "string") {
+    return { valid: false, code: "NO_PUBLIC_KEY", message: "Chưa có khóa công khai Ed25519 để xác thực bản cập nhật." };
+  }
+  const verified = verifyEd25519SignedToken(signedManifest, publicKeyPem);
+  if (!verified.valid || !verified.payload) {
+    return {
+      valid: false,
+      code: "MANIFEST_SIGNATURE_INVALID",
+      message: `Chữ ký Ed25519 của bản cập nhật không hợp lệ (${verified.reason || "INVALID_SIGNATURE"}).`
+    };
+  }
+  const m = verified.payload;
+  if (m.typ !== "kmx_release_manifest" || !parseSemver(m.latestVersion)) {
+    return {
+      valid: false,
+      code: "MANIFEST_MALFORMED",
+      message: "Cấu trúc release_manifest không hợp lệ."
+    };
+  }
+  return { valid: true, manifest: m };
+}
+async function downloadResumableToPart({ url, partPath, fallbackSize = 0, userAgent = "KaramaxDesktop/1.4", signal, onProgress }) {
+  const existingBytes = fs14.existsSync(partPath) ? fs14.statSync(partPath).size : 0;
+  const headers = { "User-Agent": userAgent };
+  if (existingBytes > 0) headers.Range = `bytes=${existingBytes}-`;
+  const res = await fetch(url, { headers, signal, redirect: "follow" });
+  if (res.status === 416 && existingBytes > 0) {
+    return { bytes: existingBytes };
+  }
+  if (!res.ok && res.status !== 206) {
+    throw new Error(`HTTP ${res.status} khi tải bộ cài đặt.`);
+  }
+  const isPartial = res.status === 206 && existingBytes > 0;
+  const startOffset = isPartial ? existingBytes : 0;
+  const contentLen = Number(res.headers.get("content-length") || "0") || 0;
+  const cr = String(res.headers.get("content-range") || "").match(/\/(\d+)$/);
+  const totalBytes = cr ? Number(cr[1]) : contentLen > 0 ? startOffset + contentLen : Number(fallbackSize) || 0;
+  const out = fs14.createWriteStream(partPath, { flags: isPartial ? "a" : "w" });
+  const reader = res.body?.getReader?.();
+  if (!reader) {
+    out.close();
+    throw new Error("Download stream unavailable.");
+  }
+  let written = startOffset;
+  let anchorAt = Date.now();
+  let anchorBytes = written;
+  let smoothSpeed = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const buf = Buffer.from(value);
+      if (!out.write(buf)) {
+        await new Promise((r) => out.once("drain", r));
+      }
+      written += buf.length;
+      const now = Date.now();
+      const dt = (now - anchorAt) / 1e3;
+      if (dt >= 0.2) {
+        const instSpd = (written - anchorBytes) / dt;
+        smoothSpeed = smoothSpeed > 0 ? smoothSpeed * 0.65 + instSpd * 0.35 : instSpd;
+        anchorAt = now;
+        anchorBytes = written;
+        const rem = Math.max(0, totalBytes - written);
+        const pct = totalBytes > 0 ? Math.min(99, Math.round(written / totalBytes * 100)) : 0;
+        onProgress?.({
+          downloadedBytes: written,
+          totalBytes,
+          percent: pct,
+          speedBytesPerSec: Math.round(smoothSpeed),
+          etaSec: smoothSpeed > 1024 ? Math.ceil(rem / smoothSpeed) : null
+        });
+      }
+    }
+    await new Promise((resolve, reject) => out.end((e) => e ? reject(e) : resolve()));
+  } catch (streamErr) {
+    try {
+      await reader.cancel();
+    } catch {
+    }
+    await new Promise((resolve) => out.end(() => resolve()));
+    throw streamErr;
+  }
+  return { bytes: written, totalBytes };
+}
+
+// server/local/autoUpdater.mjs
+function createAutoUpdater(ctx) {
+  const defaultUpdatesDir = path15.join(ctx.dataRoot, "updates");
+  let activeController = null;
+  let activeDownloadPromise = null;
+  let stopIntent = null;
+  let lastCheck = {
+    checkedAt: 0,
+    reachable: false,
+    signatureVerified: false,
+    currentVersion: ctx.appVersion || "1.4.0",
+    latestVersion: ctx.appVersion || "1.4.0",
+    minClientVersion: "1.0.1",
+    updateAvailable: false,
+    updateRequired: false,
+    releaseNotes: [],
+    publishedAt: "",
+    installer: null,
+    manifest: null,
+    code: "IDLE",
+    error: ""
+  };
+  let downloadState = {
+    state: "idle",
+    // idle | downloading | paused | verifying | ready | error | cancelled
+    targetVersion: "",
+    fileName: "",
+    filePath: "",
+    downloadedBytes: 0,
+    totalBytes: 0,
+    percent: 0,
+    speedBytesPerSec: 0,
+    etaSec: null,
+    verifiedSha256: "",
+    code: "",
+    message: "",
+    error: "",
+    updatedAt: Date.now()
+  };
+  function patchDownload(patch) {
+    downloadState = { ...downloadState, ...patch, updatedAt: Date.now() };
+  }
+  async function resolveTrustedPublicKey(baseUrl, overrideKey = "") {
+    if (overrideKey) return overrideKey;
+    const envKey = String(process.env.KARAMAX_RELEASE_PUBKEY_PEM || "").trim().replace(/\\n/g, "\n");
+    if (envKey) return envKey;
+    const cached = ctx.accountStore?.getEd25519PublicKeyPem?.() || "";
+    if (cached) return cached;
+    if (!baseUrl) return "";
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 3500);
+    try {
+      const res = await fetch(`${baseUrl.replace(/\/+$/, "")}/v1/meta`, {
+        headers: { Accept: "application/json" },
+        signal: ctrl.signal
+      });
+      if (res.ok) {
+        const meta = await res.json();
+        if (meta?.ed25519PublicKeyPem) {
+          ctx.accountStore?.setEd25519PublicKeyPem?.(meta.ed25519PublicKeyPem);
+          return meta.ed25519PublicKeyPem;
+        }
+      }
+    } catch {
+    } finally {
+      clearTimeout(timer);
+    }
+    return "";
+  }
+  async function checkForUpdates(opts = {}) {
+    const currentVersion = String(opts.currentVersionOverride || ctx.appVersion || "1.4.0");
+    const baseUrl = String(opts.cloudBaseUrlOverride || ctx.accountStore?.getCloudApiUrl?.() || "").replace(/\/+$/, "");
+    const manifestUrl = opts.manifestUrlOverride || (baseUrl ? `${baseUrl}/v1/updates/latest` : "");
+    if (!manifestUrl) {
+      lastCheck = {
+        ...lastCheck,
+        checkedAt: Date.now(),
+        reachable: false,
+        currentVersion,
+        code: "CLOUD_NOT_CONFIGURED",
+        error: "Chưa cấu hình địa chỉ máy chủ cập nhật Karamax."
+      };
+      return { ok: false, check: { ...lastCheck }, download: { ...downloadState } };
+    }
+    const trustedPubKey = await resolveTrustedPublicKey(baseUrl, opts.publicKeyOverride || "");
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), Number(opts.timeoutMs) || 5e3);
+    try {
+      const res = await fetch(manifestUrl, {
+        headers: { Accept: "application/json", "X-Karamax-Version": currentVersion },
+        signal: ctrl.signal
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status} từ máy chủ cập nhật.`);
+      const body = await res.json();
+      const verified = verifySignedReleaseManifest(body?.signedManifest, trustedPubKey);
+      if (!verified.valid) {
+        lastCheck = {
+          ...lastCheck,
+          checkedAt: Date.now(),
+          reachable: true,
+          signatureVerified: false,
+          currentVersion,
+          updateAvailable: false,
+          updateRequired: false,
+          manifest: null,
+          installer: null,
+          code: verified.code,
+          error: verified.message
+        };
+        return { ok: false, code: verified.code, error: verified.message, check: { ...lastCheck }, download: { ...downloadState } };
+      }
+      const m = verified.manifest;
+      const updateAvailable = compareSemver(m.latestVersion, currentVersion) > 0;
+      const updateRequired = Boolean(parseSemver(m.minClientVersion)) && compareSemver(currentVersion, m.minClientVersion) < 0;
+      lastCheck = {
+        checkedAt: Date.now(),
+        reachable: true,
+        signatureVerified: true,
+        currentVersion,
+        latestVersion: m.latestVersion,
+        minClientVersion: m.minClientVersion || "1.0.1",
+        updateAvailable,
+        updateRequired,
+        releaseNotes: Array.isArray(m.releaseNotes) ? m.releaseNotes : [],
+        publishedAt: m.publishedAt || "",
+        installer: m.installer || null,
+        manifest: m,
+        code: updateRequired ? "UPDATE_REQUIRED" : updateAvailable ? "UPDATE_AVAILABLE" : "UP_TO_DATE",
+        error: ""
+      };
+      const updatesDir = opts.updatesDirOverride ? path15.resolve(opts.updatesDirOverride) : defaultUpdatesDir;
+      const expectedSha = String(m.installer?.sha256 || "").toLowerCase();
+      if (updateAvailable && m.installer?.fileName && SHA256_HEX_RE.test(expectedSha)) {
+        const candidate = path15.join(updatesDir, sanitizeInstallerFileName(m.installer.fileName));
+        if (fs15.existsSync(candidate)) {
+          try {
+            const actualSha = (await computeFileSha256(candidate)).toLowerCase();
+            if (actualSha === expectedSha) {
+              const sz = fs15.statSync(candidate).size;
+              patchDownload({
+                state: "ready",
+                targetVersion: m.latestVersion,
+                fileName: path15.basename(candidate),
+                filePath: candidate,
+                downloadedBytes: sz,
+                totalBytes: sz,
+                percent: 100,
+                verifiedSha256: actualSha,
+                code: "READY_TO_INSTALL",
+                message: `Bản cài đặt v${m.latestVersion} đã tải sẵn & xác thực SHA-256.`,
+                error: ""
+              });
+            }
+          } catch {
+          }
+        }
+      }
+      return { ok: true, check: { ...lastCheck }, download: { ...downloadState } };
+    } catch (err) {
+      lastCheck = {
+        ...lastCheck,
+        checkedAt: Date.now(),
+        reachable: false,
+        currentVersion,
+        code: "UPDATE_CHECK_FAILED",
+        error: err?.message || String(err)
+      };
+      return { ok: false, code: "UPDATE_CHECK_FAILED", error: lastCheck.error, check: { ...lastCheck }, download: { ...downloadState } };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  async function startDownload(opts = {}) {
+    if (activeDownloadPromise && ["downloading", "verifying"].includes(downloadState.state)) {
+      return { ok: true, alreadyRunning: true, download: { ...downloadState } };
+    }
+    if (!lastCheck.signatureVerified || !lastCheck.manifest?.installer) {
+      const recheck = await checkForUpdates(opts);
+      if (!recheck.ok || !lastCheck.signatureVerified || !lastCheck.manifest?.installer) {
+        return {
+          ok: false,
+          code: recheck.code || "MANIFEST_SIGNATURE_INVALID",
+          error: recheck.error || "Chưa xác thực được bản cập nhật đã ký Ed25519.",
+          download: { ...downloadState }
+        };
+      }
+    }
+    const inst = lastCheck.manifest.installer;
+    const expectedSha = String(inst.sha256 || "").trim().toLowerCase();
+    if (!SHA256_HEX_RE.test(expectedSha)) {
+      const msg = "Bản cập nhật thiếu mã băm SHA-256 hợp lệ trong release_manifest — từ chối tải để bảo vệ máy tính.";
+      patchDownload({ state: "error", code: "MISSING_SHA256", error: msg, message: msg });
+      return { ok: false, code: "MISSING_SHA256", error: msg, download: { ...downloadState } };
+    }
+    if (!inst.url || !/^https?:\/\//i.test(inst.url)) {
+      const msg = "URL tải bộ cài đặt không hợp lệ.";
+      patchDownload({ state: "error", code: "INVALID_DOWNLOAD_URL", error: msg, message: msg });
+      return { ok: false, code: "INVALID_DOWNLOAD_URL", error: msg, download: { ...downloadState } };
+    }
+    const updatesDir = opts.updatesDirOverride ? path15.resolve(opts.updatesDirOverride) : defaultUpdatesDir;
+    fs15.mkdirSync(updatesDir, { recursive: true });
+    const fileName = sanitizeInstallerFileName(inst.fileName, `Karamax_Setup_${lastCheck.latestVersion}.exe`);
+    const finalPath = path15.join(updatesDir, fileName);
+    const partPath = `${finalPath}.part`;
+    stopIntent = null;
+    activeController = new AbortController();
+    patchDownload({
+      state: "downloading",
+      targetVersion: lastCheck.latestVersion,
+      fileName,
+      filePath: "",
+      downloadedBytes: 0,
+      totalBytes: Number(inst.sizeBytes) || 0,
+      percent: 0,
+      speedBytesPerSec: 0,
+      etaSec: null,
+      verifiedSha256: "",
+      code: "",
+      error: "",
+      message: `Đang tải Karamax v${lastCheck.latestVersion}...`
+    });
+    activeDownloadPromise = (async () => {
+      try {
+        await downloadResumableToPart({
+          url: inst.url,
+          partPath,
+          fallbackSize: inst.sizeBytes,
+          userAgent: `KaramaxDesktop/${ctx.appVersion || "1.4.0"}`,
+          signal: activeController.signal,
+          onProgress: (p) => patchDownload({ ...p, message: `Đang tải ${fileName}...` })
+        });
+        patchDownload({
+          state: "verifying",
+          percent: 99,
+          speedBytesPerSec: 0,
+          etaSec: 0,
+          message: `Đang xác thực mã SHA-256 cho ${fileName}...`
+        });
+        const actualSha = (await computeFileSha256(partPath)).toLowerCase();
+        if (actualSha !== expectedSha) {
+          try {
+            fs15.unlinkSync(partPath);
+          } catch {
+          }
+          const err = new Error(
+            `INSTALLER_SHA256_MISMATCH: tệp tải về không khớp chữ ký SHA-256 (kỳ vọng ${expectedSha.slice(0, 12)}..., nhận được ${actualSha.slice(0, 12)}...). Đã xóa bản lỗi.`
+          );
+          err.code = "INSTALLER_SHA256_MISMATCH";
+          throw err;
+        }
+        moveFileReplacing(partPath, finalPath);
+        const finalSize = fs15.statSync(finalPath).size;
+        patchDownload({
+          state: "ready",
+          filePath: finalPath,
+          downloadedBytes: finalSize,
+          totalBytes: finalSize,
+          percent: 100,
+          speedBytesPerSec: 0,
+          etaSec: 0,
+          verifiedSha256: actualSha,
+          code: "READY_TO_INSTALL",
+          error: "",
+          message: `Đã tải & xác thực toàn vẹn Karamax v${lastCheck.latestVersion} (Ed25519 + SHA-256).`
+        });
+      } catch (err) {
+        if (stopIntent === "pause") {
+          patchDownload({
+            state: "paused",
+            speedBytesPerSec: 0,
+            etaSec: null,
+            code: "PAUSED",
+            error: "",
+            message: "Đã tạm dừng tải bản cập nhật. Nhấn Tiếp tục để tải nốt."
+          });
+          return;
+        }
+        if (stopIntent === "cancel") {
+          try {
+            if (fs15.existsSync(partPath)) fs15.unlinkSync(partPath);
+          } catch {
+          }
+          patchDownload({
+            state: "cancelled",
+            speedBytesPerSec: 0,
+            etaSec: null,
+            code: "CANCELLED",
+            error: "",
+            message: "Đã hủy tải bản cập nhật."
+          });
+          return;
+        }
+        patchDownload({
+          state: "error",
+          speedBytesPerSec: 0,
+          etaSec: null,
+          code: err?.code || "DOWNLOAD_FAILED",
+          error: err?.message || String(err),
+          message: err?.message || String(err)
+        });
+      } finally {
+        activeController = null;
+        activeDownloadPromise = null;
+        stopIntent = null;
+      }
+    })();
+    return { ok: true, started: true, download: { ...downloadState }, promise: activeDownloadPromise };
+  }
+  function pauseDownload() {
+    if (!activeController) {
+      return { ok: false, message: "Không có bản cập nhật nào đang tải.", download: { ...downloadState } };
+    }
+    stopIntent = "pause";
+    activeController.abort();
+    return { ok: true, download: { ...downloadState } };
+  }
+  function cancelDownload(opts = {}) {
+    const updatesDir = opts.updatesDirOverride ? path15.resolve(opts.updatesDirOverride) : defaultUpdatesDir;
+    stopIntent = "cancel";
+    if (activeController) {
+      activeController.abort();
+    } else {
+      if (downloadState.fileName) {
+        const part = path15.join(updatesDir, `${downloadState.fileName}.part`);
+        try {
+          if (fs15.existsSync(part)) fs15.unlinkSync(part);
+        } catch {
+        }
+      }
+      patchDownload({
+        state: "cancelled",
+        speedBytesPerSec: 0,
+        etaSec: null,
+        code: "CANCELLED",
+        error: "",
+        message: "Đã hủy tải bản cập nhật."
+      });
+    }
+    return { ok: true, download: { ...downloadState } };
+  }
+  async function applyUpdate({ dryRun = false, silent = false } = {}) {
+    if (downloadState.state !== "ready" || !downloadState.filePath || !fs15.existsSync(downloadState.filePath)) {
+      return { ok: false, code: "NO_VERIFIED_INSTALLER", error: "Chưa có bộ cài đặt hợp lệ sẵn sàng để chạy." };
+    }
+    const expectedSha = String(lastCheck.manifest?.installer?.sha256 || downloadState.verifiedSha256 || "").toLowerCase();
+    if (!SHA256_HEX_RE.test(expectedSha)) {
+      return { ok: false, code: "MISSING_SHA256", error: "Thiếu mã băm SHA-256 xác thực." };
+    }
+    const liveSha = (await computeFileSha256(downloadState.filePath)).toLowerCase();
+    if (liveSha !== expectedSha) {
+      try {
+        fs15.unlinkSync(downloadState.filePath);
+      } catch {
+      }
+      patchDownload({
+        state: "error",
+        filePath: "",
+        code: "INSTALLER_TOCTOU_SHA256_MISMATCH",
+        error: "Phát hiện tệp cài đặt bị thay đổi trên đĩa trước khi chạy — đã xóa để bảo vệ máy tính."
+      });
+      return { ok: false, code: "INSTALLER_TOCTOU_SHA256_MISMATCH", error: downloadState.error };
+    }
+    if (dryRun) {
+      return {
+        ok: true,
+        dryRun: true,
+        installerPath: downloadState.filePath,
+        targetVersion: downloadState.targetVersion,
+        verifiedSha256: liveSha
+      };
+    }
+    const child = spawn5(downloadState.filePath, silent ? ["/S"] : [], {
+      detached: true,
+      windowsHide: false,
+      stdio: "ignore"
+    });
+    child.unref();
+    setTimeout(() => {
+      try {
+        ctx.terminateAllSubprocesses?.();
+      } catch {
+      }
+      process.exit(0);
+    }, 650).unref();
+    return {
+      ok: true,
+      launching: true,
+      installerPath: downloadState.filePath,
+      targetVersion: downloadState.targetVersion,
+      verifiedSha256: liveSha
+    };
+  }
+  return {
+    checkForUpdates,
+    startDownload,
+    pauseDownload,
+    cancelDownload,
+    applyUpdate,
+    getStatusSnapshot: () => ({
+      currentVersion: ctx.appVersion || "1.4.0",
+      check: { ...lastCheck, manifest: void 0 },
+      download: { ...downloadState }
+    }),
+    waitActive: () => activeDownloadPromise
+  };
+}
+
+// server/local/routes/updateRoutes.mjs
+function createUpdateRouter(ctx) {
+  const router = Router3();
+  const updater = ctx.autoUpdater || createAutoUpdater(ctx);
+  ctx.autoUpdater = updater;
+  router.get("/api/updates/status", async (req, res) => {
+    try {
+      const shouldCheck = req.query.check === "1" || req.query.check === "true";
+      if (shouldCheck) {
+        await updater.checkForUpdates();
+      }
+      return res.json({ ok: true, ...updater.getStatusSnapshot() });
+    } catch (err) {
+      return res.status(500).json({ ok: false, error: err?.message || String(err) });
+    }
+  });
+  router.post("/api/updates/check", async (_req, res) => {
+    try {
+      const out = await updater.checkForUpdates();
+      return res.json({
+        ok: out.ok,
+        code: out.code || out.check?.code || "OK",
+        error: out.error || "",
+        ...updater.getStatusSnapshot()
+      });
+    } catch (err) {
+      return res.status(500).json({ ok: false, error: err?.message || String(err) });
+    }
+  });
+  router.post("/api/updates/download", async (_req, res) => {
+    try {
+      const out = await updater.startDownload();
+      if (!out.ok) {
+        return res.status(400).json({
+          ok: false,
+          code: out.code || "DOWNLOAD_FAILED",
+          error: out.error || "Không thể tải bản cập nhật.",
+          download: out.download
+        });
+      }
+      return res.status(out.started ? 202 : 200).json({
+        ok: true,
+        started: Boolean(out.started),
+        alreadyRunning: Boolean(out.alreadyRunning),
+        download: out.download
+      });
+    } catch (err) {
+      return res.status(500).json({ ok: false, error: err?.message || String(err) });
+    }
+  });
+  router.post("/api/updates/pause", (_req, res) => {
+    return res.json(updater.pauseDownload());
+  });
+  router.post("/api/updates/cancel", (_req, res) => {
+    return res.json(updater.cancelDownload());
+  });
+  router.post("/api/updates/apply", async (req, res) => {
+    try {
+      const dryRun = Boolean(req.body?.dryRun);
+      const silent = Boolean(req.body?.silent);
+      const out = await updater.applyUpdate({ dryRun, silent });
+      if (!out.ok) {
+        return res.status(400).json(out);
+      }
+      return res.json(out);
+    } catch (err) {
+      return res.status(500).json({ ok: false, error: err?.message || String(err) });
+    }
+  });
+  return router;
+}
+
 // server/local/routes/projects.mjs
 import { Router as Router4 } from "express";
-import fs14 from "fs";
+import fs16 from "fs";
 import path20 from "path";
 function createProjectsRouter(ctx) {
   const router = Router4();
@@ -8523,18 +9133,18 @@ function createProjectsRouter(ctx) {
   const introPresetsFile = path20.join(ctx.projectStore.projectsDir, "intro_card_presets.json");
   const readIntroPresetsSafe = () => {
     try {
-      if (!fs14.existsSync(introPresetsFile)) return [];
-      const parsed = JSON.parse(fs14.readFileSync(introPresetsFile, "utf8"));
+      if (!fs16.existsSync(introPresetsFile)) return [];
+      const parsed = JSON.parse(fs16.readFileSync(introPresetsFile, "utf8"));
       return Array.isArray(parsed) ? parsed : Array.isArray(parsed?.presets) ? parsed.presets : [];
     } catch {
       return [];
     }
   };
   const writeIntroPresetsSafe = (list) => {
-    fs14.mkdirSync(path20.dirname(introPresetsFile), { recursive: true });
+    fs16.mkdirSync(path20.dirname(introPresetsFile), { recursive: true });
     const tmpFile = `${introPresetsFile}.tmp.${process.pid}.${Date.now()}`;
-    fs14.writeFileSync(tmpFile, JSON.stringify({ version: 1, updatedAt: Date.now(), presets: list }, null, 2), "utf8");
-    fs14.renameSync(tmpFile, introPresetsFile);
+    fs16.writeFileSync(tmpFile, JSON.stringify({ version: 1, updatedAt: Date.now(), presets: list }, null, 2), "utf8");
+    fs16.renameSync(tmpFile, introPresetsFile);
   };
   router.get("/api/intro-presets", (_req, res) => {
     try {
@@ -8688,12 +9298,12 @@ function createProjectsRouter(ctx) {
 // server/local/routes/media.mjs
 import { clearPreviewProxyCache, getPreviewProxyStatus, requestPreviewProxy } from "./previewProxy.mjs";
 import { spawn as spawn42 } from "child_process";
-import { Router as Router3 } from "express";
+import { Router as Router32 } from "express";
 import fs17 from "fs";
 import multer from "multer";
 import path18 from "path";
 function createMediaRouter(ctx) {
-  const router = Router3();
+  const router = Router32();
   const upload = multer({ dest: ctx.uploadsDir });
   router.get("/api/media/stream", streamLocalMedia);
   router.get("/api/media/pcm", (req, res) => {
@@ -10956,9 +11566,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 // server/local/audioExporter.mjs
 import { buildProAudioGraph, measureAudioLead } from "./proExporter.mjs";
 import { buildSafeOutputFilePath } from "./userDataPaths.mjs";
-import { spawn as spawn5 } from "child_process";
+import { spawn as spawn52 } from "child_process";
 import fs132 from "fs";
-import path14 from "path";
+import path142 from "path";
 var VALID_TRACKS = /* @__PURE__ */ new Set(["beat", "vocals", "mix"]);
 function sanitizeFileStem(raw) {
   const withoutExt = raw.replace(/\.[^.]+$/, "");
@@ -10976,7 +11586,7 @@ function buildPitchFilterChain(pitchShift, hasRubberband, sampleRate) {
 }
 function runFfmpegAudioExport(args, registerProcess, jobId) {
   return new Promise((resolve, reject) => {
-    const proc = registerProcess(spawn5("ffmpeg", args, { windowsHide: true }), jobId);
+    const proc = registerProcess(spawn52("ffmpeg", args, { windowsHide: true }), jobId);
     let errTail = "";
     proc.stderr?.on("data", (chunk) => {
       errTail = (errTail + chunk.toString()).slice(-1200);
@@ -11002,7 +11612,7 @@ async function exportSeparatedAudio(req, ctx) {
   if (tracks.length === 0) {
     throw new Error("Vui lòng chọn ít nhất 1 nguồn âm thanh cần xuất (Beat hoặc Lời).");
   }
-  const customSaveExt = req.customSavePath && tracks.length === 1 ? path14.extname(req.customSavePath).toLowerCase() : "";
+  const customSaveExt = req.customSavePath && tracks.length === 1 ? path142.extname(req.customSavePath).toLowerCase() : "";
   const format = customSaveExt === ".wav" ? "wav" : customSaveExt === ".mp3" ? "mp3" : req.format === "wav" ? "wav" : "mp3";
   const mp3Bitrate = req.mp3Bitrate === 192 || req.mp3Bitrate === 256 || req.mp3Bitrate === 320 ? req.mp3Bitrate : 320;
   const wavBitDepth = req.wavBitDepth === 24 ? 24 : 16;
@@ -11031,7 +11641,7 @@ async function exportSeparatedAudio(req, ctx) {
       throw new Error("Không có kênh âm thanh nào đang bật để xuất Bản trộn!");
     }
   }
-  const exportDir = req.customSavePath ? path14.dirname(req.customSavePath) : req.customExportDir?.trim() || ctx.defaultExportDir;
+  const exportDir = req.customSavePath ? path142.dirname(req.customSavePath) : req.customExportDir?.trim() || ctx.defaultExportDir;
   fs132.mkdirSync(exportDir, { recursive: true });
   const baseStem = sanitizeFileStem(req.sourceName || "KaraStudio_Track");
   const applyPitch = Boolean(req.applyPitchShift);
@@ -11051,14 +11661,14 @@ async function exportSeparatedAudio(req, ctx) {
     if (req.customSavePath && tracks.length === 1) {
       const expectedExt = `.${format}`;
       targetPath = req.customSavePath.toLowerCase().endsWith(expectedExt) ? req.customSavePath : `${req.customSavePath}${expectedExt}`;
-      fileName = path14.basename(targetPath);
+      fileName = path142.basename(targetPath);
     } else {
       const resolved = buildSafeOutputFilePath(exportDir, baseStem, `${suffix}${pitchTag}`, format, cleanFileName, "KaraStudio_Audio");
       targetPath = resolved.outputPath;
       fileName = resolved.fileName;
     }
-    const tmpPath = path14.join(
-      path14.dirname(targetPath),
+    const tmpPath = path142.join(
+      path142.dirname(targetPath),
       `.tmp_${process.pid}_${Date.now()}_${i}.${format}`
     );
     const args = ["-y"];
@@ -11163,7 +11773,7 @@ async function exportSeparatedAudio(req, ctx) {
 
 // server/local/karamaxKax.mjs
 import { execFile } from "child_process";
-import fs15 from "fs";
+import fs152 from "fs";
 import os4 from "os";
 import path16 from "path";
 import { promisify } from "util";
@@ -11195,11 +11805,11 @@ function findKaramaxInstallation(customDir) {
   ];
   for (const base of baseDirs) {
     try {
-      if (!fs15.existsSync(base)) continue;
-      if (fs15.existsSync(path16.join(base, "Karamaxl.exe"))) {
+      if (!fs152.existsSync(base)) continue;
+      if (fs152.existsSync(path16.join(base, "Karamaxl.exe"))) {
         candidates.push(base);
       }
-      const subdirs = fs15.readdirSync(base, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort(compareVersionDesc);
+      const subdirs = fs152.readdirSync(base, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort(compareVersionDesc);
       for (const sub of subdirs) {
         candidates.push(path16.join(base, sub));
       }
@@ -11208,12 +11818,12 @@ function findKaramaxInstallation(customDir) {
   }
   for (const dir of candidates) {
     const toolPath = path16.join(dir, "Karamaxl.exe");
-    if (fs15.existsSync(toolPath)) {
+    if (fs152.existsSync(toolPath)) {
       const subPath = path16.join(dir, "SayaSub2.exe");
       return {
         installDir: dir,
         karamaxlPath: toolPath,
-        sayaSubPath: fs15.existsSync(subPath) ? subPath : null,
+        sayaSubPath: fs152.existsSync(subPath) ? subPath : null,
         version: path16.basename(dir)
       };
     }
@@ -11638,7 +12248,7 @@ async function convertKasToKaxWithKaramaxl(kasFilePath, outputKaxPath, lineCount
       "Không tìm thấy Karamax SubtitleMaker (Karamaxl.exe) trên máy. Vui lòng cài đặt công cụ hỗ trợ hoặc xuất định dạng .KAS để mở bằng Karamax."
     );
   }
-  fs15.mkdirSync(path16.dirname(outputKaxPath), { recursive: true });
+  fs152.mkdirSync(path16.dirname(outputKaxPath), { recursive: true });
   await execFileAsync(
     install.karamaxlPath,
     ["-i", kasFilePath, "-o", outputKaxPath, "-t", "kax"],
@@ -11648,10 +12258,10 @@ async function convertKasToKaxWithKaramaxl(kasFilePath, outputKaxPath, lineCount
       windowsHide: true
     }
   );
-  if (!fs15.existsSync(outputKaxPath)) {
+  if (!fs152.existsSync(outputKaxPath)) {
     throw new Error("Karamaxl.exe không tạo được tệp .kax đầu ra.");
   }
-  const head = fs15.readFileSync(outputKaxPath).subarray(0, 4);
+  const head = fs152.readFileSync(outputKaxPath).subarray(0, 4);
   if (head.toString("ascii") !== "KAX\0") {
     throw new Error("Tệp .kax đầu ra không đúng định dạng KAX.");
   }
@@ -11667,20 +12277,20 @@ async function convertKasToKaxWithKaramaxl(kasFilePath, outputKaxPath, lineCount
 }
 async function exportKaxFile(outputKaxPath, lines, styleConfig = {}, opts = {}, customKaramaxDir) {
   const kasContent = generateKaramaxKasContent(lines, styleConfig, opts);
-  const tmpDir = fs15.mkdtempSync(path16.join(os4.tmpdir(), "karastudio-kax-"));
+  const tmpDir = fs152.mkdtempSync(path16.join(os4.tmpdir(), "karastudio-kax-"));
   const tmpKas = path16.join(tmpDir, "export.kas");
   try {
-    fs15.writeFileSync(tmpKas, kasContent, "utf8");
+    fs152.writeFileSync(tmpKas, kasContent, "utf8");
     return await convertKasToKaxWithKaramaxl(tmpKas, outputKaxPath, lines.length, customKaramaxDir);
   } finally {
     try {
-      fs15.rmSync(tmpDir, { recursive: true, force: true });
+      fs152.rmSync(tmpDir, { recursive: true, force: true });
     } catch {
     }
   }
 }
 async function importKaxFile(kaxFilePath, customKaramaxDir) {
-  if (!fs15.existsSync(kaxFilePath)) {
+  if (!fs152.existsSync(kaxFilePath)) {
     throw new Error("Không tìm thấy tệp .kax.");
   }
   const install = findKaramaxInstallation(customKaramaxDir);
@@ -11689,7 +12299,7 @@ async function importKaxFile(kaxFilePath, customKaramaxDir) {
       "Không tìm thấy Karamaxl.exe để đọc tệp .kax."
     );
   }
-  const tmpDir = fs15.mkdtempSync(path16.join(os4.tmpdir(), "karastudio-kax-in-"));
+  const tmpDir = fs152.mkdtempSync(path16.join(os4.tmpdir(), "karastudio-kax-in-"));
   const tmpKas = path16.join(tmpDir, "imported.kas");
   try {
     await execFileAsync(
@@ -11701,14 +12311,14 @@ async function importKaxFile(kaxFilePath, customKaramaxDir) {
         windowsHide: true
       }
     );
-    if (!fs15.existsSync(tmpKas)) {
+    if (!fs152.existsSync(tmpKas)) {
       throw new Error("Karamaxl.exe không đọc được tệp .kax này.");
     }
-    const raw = fs15.readFileSync(tmpKas, "utf8");
+    const raw = fs152.readFileSync(tmpKas, "utf8");
     return parseKaramaxKasContent(raw);
   } finally {
     try {
-      fs15.rmSync(tmpDir, { recursive: true, force: true });
+      fs152.rmSync(tmpDir, { recursive: true, force: true });
     } catch {
     }
   }
@@ -11720,7 +12330,7 @@ import { prepareSkiaVideoPlan } from "./skiaVideoRenderer.mjs";
 import { buildSafeOutputFilePath as buildSafeOutputFilePath2, escapeFfmpegFilterPath } from "./userDataPaths.mjs";
 import { spawn as spawn6 } from "child_process";
 import fs142 from "fs";
-import path15 from "path";
+import path152 from "path";
 function parseFfmpegTimeToSec(line) {
   const m = line.match(/time=(\d{2}):(\d{2}):(\d{2}\.\d{2})/);
   if (!m) return null;
@@ -11753,7 +12363,7 @@ async function renderKaraokeVideo(req, ctx) {
   const exportDir = req.customExportDir?.trim() || ctx.defaultExportDir;
   fs142.mkdirSync(exportDir, { recursive: true });
   const customOutputName = typeof req.outputFileName === "string" ? req.outputFileName.trim().replace(/\.(mp4|mov|webm|mkv)$/i, "").trim() : "";
-  const baseName = customOutputName || (req.videoPath ? path15.basename(req.videoPath, path15.extname(req.videoPath)) : "KaraStudio_Track");
+  const baseName = customOutputName || (req.videoPath ? path152.basename(req.videoPath, path152.extname(req.videoPath)) : "KaraStudio_Track");
   const suffix = customOutputName ? "" : req.outputSuffix !== void 0 ? String(req.outputSuffix) : "_Karaoke";
   const requestedFormatMode = String(
     req.formatMode || (String(req.format || "").toLowerCase().includes("hevc") ? "mp4_hevc" : "mp4_h264")
@@ -11766,7 +12376,7 @@ async function renderKaraokeVideo(req, ctx) {
     if (!fp || !fs142.existsSync(fp)) return false;
     const pm = probeMediaMeta(fp);
     if (pm.hasVideo === true) return true;
-    return pm.probeOk === false && (t2.hasVideo === true || VIDEO_EXTENSIONS.has(path15.extname(fp).toLowerCase()));
+    return pm.probeOk === false && (t2.hasVideo === true || VIDEO_EXTENSIONS.has(path152.extname(fp).toLowerCase()));
   }) : null;
   const mainVideoHidden = Boolean(req.mainVideoHidden);
   const visualOffsetSec = visibleExtraVideoTrack ? Number(visibleExtraVideoTrack.offsetSec) || 0 : 0;
@@ -11844,7 +12454,7 @@ async function renderKaraokeVideo(req, ctx) {
     const outFps = Number(req.fps) > 0 ? Number(req.fps) : Math.round(visualMeta.fps || 30) || 30;
     const runtimeRoot = ctx.unpackedRoot || ctx.projectRoot;
     const safeCwd = ctx.safeCwd || runtimeRoot;
-    const publicFontsDir = path15.join(runtimeRoot, "public", "fonts");
+    const publicFontsDir = path152.join(runtimeRoot, "public", "fonts");
     let resolvedFontsDir = fs142.existsSync(publicFontsDir) ? publicFontsDir : "";
     const requestedFonts = /* @__PURE__ */ new Set();
     const pushFont = (f) => {
@@ -11918,7 +12528,7 @@ async function renderKaraokeVideo(req, ctx) {
     let assFilter = "";
     if (!skiaPlan) {
       const assFileName = `karaoke_${Date.now()}_${Math.floor(Math.random() * 1e4)}.ass`;
-      assPath = path15.join(ctx.tempDir, assFileName);
+      assPath = path152.join(ctx.tempDir, assFileName);
       const assContent = generateAssContent(normalizedLyrics, {
         ...req.subtitleStyle || {},
         isVertical,
@@ -11928,27 +12538,27 @@ async function renderKaraokeVideo(req, ctx) {
       fs142.writeFileSync(assPath, assContent, "utf8");
       if (matchedFiles.length > 0) {
         const needsStaging = matchedFiles.some((fp) => {
-          const low = path15.resolve(fp).toLowerCase();
-          const inPublic = low.startsWith(path15.resolve(publicFontsDir).toLowerCase());
+          const low = path152.resolve(fp).toLowerCase();
+          const inPublic = low.startsWith(path152.resolve(publicFontsDir).toLowerCase());
           const inWinFonts = low.startsWith("c:\\windows\\fonts\\");
           return !inPublic && !inWinFonts;
         });
         if (needsStaging) {
           const dirName = `fonts_${Date.now()}_${Math.floor(Math.random() * 1e4)}`;
-          stagedFontsDir = path15.join(ctx.tempDir, dirName);
+          stagedFontsDir = path152.join(ctx.tempDir, dirName);
           fs142.mkdirSync(stagedFontsDir, { recursive: true });
           for (const fp of matchedFiles) {
             try {
               if (fs142.existsSync(fp)) {
-                fs142.copyFileSync(fp, path15.join(stagedFontsDir, path15.basename(fp)));
+                fs142.copyFileSync(fp, path152.join(stagedFontsDir, path152.basename(fp)));
               }
             } catch {
             }
           }
           if (fs142.existsSync(publicFontsDir)) {
             for (const f of fs142.readdirSync(publicFontsDir)) {
-              const srcF = path15.join(publicFontsDir, f);
-              const dstF = path15.join(stagedFontsDir, f);
+              const srcF = path152.join(publicFontsDir, f);
+              const dstF = path152.join(stagedFontsDir, f);
               if (!fs142.existsSync(dstF) && fs142.statSync(srcF).isFile()) {
                 try {
                   fs142.copyFileSync(srcF, dstF);
@@ -12103,8 +12713,8 @@ async function renderKaraokeVideo(req, ctx) {
     }
     if (forceFreeWatermark) {
       const wmFontCandidates = [
-        path15.join(runtimeRoot, "public", "fonts", "BeVietnamPro-Bold.ttf"),
-        path15.join(runtimeRoot, "public", "fonts", "Inter-Bold.ttf"),
+        path152.join(runtimeRoot, "public", "fonts", "BeVietnamPro-Bold.ttf"),
+        path152.join(runtimeRoot, "public", "fonts", "Inter-Bold.ttf"),
         "C:\\Windows\\Fonts\\seguisb.ttf",
         "C:\\Windows\\Fonts\\segoeui.ttf",
         "C:\\Windows\\Fonts\\arial.ttf"
@@ -12269,7 +12879,7 @@ import { exportProjectToCapCut, getCapCutStatus, openCapCutDesktop } from "./nle
 import { readKmxFile, writeKmxFile } from "./nle/kmxFormat.mjs";
 import { spawn as spawn7 } from "child_process";
 import { Router as Router22 } from "express";
-import fs16 from "fs";
+import fs162 from "fs";
 import path17 from "path";
 function createExportRouter(ctx) {
   const router = Router22();
@@ -12287,7 +12897,7 @@ function createExportRouter(ctx) {
   router.post("/api/subtitles/open-in-karamax", (req, res) => {
     try {
       const targetPath = String(req.body?.filePath || "").trim();
-      if (!targetPath || !fs16.existsSync(targetPath)) {
+      if (!targetPath || !fs162.existsSync(targetPath)) {
         return res.status(400).json({ success: false, error: "Không tìm thấy tệp phụ đề cần mở." });
       }
       const install = findKaramaxInstallation();
@@ -12314,7 +12924,7 @@ function createExportRouter(ctx) {
       let raw = typeof content === "string" ? content : "";
       let resolvedExt = String(ext || (filePath ? path17.extname(String(filePath)) : ".lrc") || ".lrc").toLowerCase();
       if (resolvedExt === ".kmx") {
-        if (!filePath || !fs16.existsSync(String(filePath))) {
+        if (!filePath || !fs162.existsSync(String(filePath))) {
           return res.status(400).json({ success: false, error: "Không tìm thấy tệp .kmx." });
         }
         const kmxDoc = readKmxFile(String(filePath));
@@ -12328,14 +12938,14 @@ function createExportRouter(ctx) {
         });
       }
       if (resolvedExt === ".kax") {
-        if (!filePath || !fs16.existsSync(String(filePath))) {
+        if (!filePath || !fs162.existsSync(String(filePath))) {
           return res.status(400).json({ success: false, error: "Không tìm thấy tệp .kax." });
         }
         const lines2 = await importKaxFile(String(filePath));
         return res.json({ success: true, lines: lines2, count: lines2.length, format: "kax" });
       }
-      if (!raw && filePath && fs16.existsSync(String(filePath))) {
-        raw = fs16.readFileSync(String(filePath), "utf8");
+      if (!raw && filePath && fs162.existsSync(String(filePath))) {
+        raw = fs162.readFileSync(String(filePath), "utf8");
         resolvedExt = (path17.extname(String(filePath)) || ".lrc").toLowerCase();
       }
       if (!raw) {
@@ -12354,7 +12964,7 @@ function createExportRouter(ctx) {
   router.post("/api/batch/read-lyric-file", async (req, res) => {
     try {
       const filePath = String(req.body?.filePath || "").trim();
-      if (!filePath || !fs16.existsSync(filePath)) {
+      if (!filePath || !fs162.existsSync(filePath)) {
         return res.status(400).json({ ok: false, error: "Không tìm thấy tệp lời." });
       }
       const ext = (path17.extname(filePath) || ".txt").toLowerCase();
@@ -12383,7 +12993,7 @@ function createExportRouter(ctx) {
           style: null
         });
       }
-      const raw = fs16.readFileSync(filePath, "utf8");
+      const raw = fs162.readFileSync(filePath, "utf8");
       if (ext === ".txt") {
         return res.json({ ok: true, ext, rawText: raw, hasTiming: false, lines: [], style: null });
       }
@@ -12502,8 +13112,8 @@ function createExportRouter(ctx) {
         text = generateAssContent(shiftedLines, { ...resolvedStyle, songTitle });
       }
       if (targetPath) {
-        fs16.mkdirSync(path17.dirname(targetPath), { recursive: true });
-        fs16.writeFileSync(targetPath, text, "utf8");
+        fs162.mkdirSync(path17.dirname(targetPath), { recursive: true });
+        fs162.writeFileSync(targetPath, text, "utf8");
       }
       return res.json({ success: true, filePath: targetPath || null, format: lowerFmt, content: text });
     } catch (err) {
@@ -13014,7 +13624,8 @@ async function callCloudJson(ctx, endpoint, payload, { timeoutMs = 42e4 } = {}) 
       headers: {
         "Content-Type": "application/json",
         Accept: "application/json",
-        Authorization: `Bearer ${accessToken}`
+        Authorization: `Bearer ${accessToken}`,
+        "X-Karamax-Version": ctx?.appVersion || "1.4.0"
       },
       body: JSON.stringify(payload),
       signal: controller.signal
@@ -22853,6 +23464,7 @@ function createServerApp(options) {
   app.use(createSystemRouter(ctx));
   app.use(createAccountRouter(ctx));
   app.use(createRuntimeRouter(ctx));
+  app.use(createUpdateRouter(ctx));
   app.use(createProjectsRouter(ctx));
   app.use(createMediaRouter(ctx));
   app.use(createAiLocalRouter(ctx));

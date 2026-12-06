@@ -108,7 +108,8 @@ async function callCloudJson(ctx, endpoint, payload, { timeoutMs = 420_000 } = {
       headers: {
         "Content-Type": "application/json",
         Accept: "application/json",
-        Authorization: `Bearer ${accessToken}`
+        Authorization: `Bearer ${accessToken}`,
+        "X-Karamax-Version": ctx?.appVersion || "1.4.0"
       },
       body: JSON.stringify(payload),
       signal: controller.signal

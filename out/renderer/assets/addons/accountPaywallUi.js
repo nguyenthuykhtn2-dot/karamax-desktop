@@ -255,7 +255,14 @@ export function renderAuthModal({ status, reasonMsg = "", onClose, actions }) {
     cleanupClose();
     window.dispatchEvent(new CustomEvent("karamax:openSetupWizard"));
   });
+  const openUpdBtn = el("button", "kmx-ap-btn kmx-ap-btn-sm", "Cập nhật");
+  openUpdBtn.type = "button";
+  openUpdBtn.addEventListener("click", () => {
+    cleanupClose();
+    window.dispatchEvent(new CustomEvent("karamax:openUpdateModal"));
+  });
   rtWrap.appendChild(openRtBtn);
+  rtWrap.appendChild(openUpdBtn);
   body.appendChild(rtWrap);
 
   return { backdrop, cleanup: cleanupClose };
@@ -373,6 +380,12 @@ export function renderAccountModal({ status, onClose, actions }) {
     onClose();
     window.dispatchEvent(new CustomEvent("karamax:openSetupWizard"));
   });
+  const updBtn = el("button", "kmx-ap-btn", "Cập nhật");
+  updBtn.type = "button";
+  updBtn.addEventListener("click", () => {
+    onClose();
+    window.dispatchEvent(new CustomEvent("karamax:openUpdateModal"));
+  });
   const refBtn = el("button", "kmx-ap-btn", "Làm mới gói");
   refBtn.type = "button";
   refBtn.addEventListener("click", async () => {
@@ -393,6 +406,7 @@ export function renderAccountModal({ status, onClose, actions }) {
     onClose();
   });
   footRow.appendChild(rtBtn);
+  footRow.appendChild(updBtn);
   footRow.appendChild(refBtn);
   footRow.appendChild(outBtn);
   foot.appendChild(footRow);

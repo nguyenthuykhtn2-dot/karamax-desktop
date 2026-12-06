@@ -27,6 +27,16 @@ function createServerContext(options) {
   const projectRoot = options.projectRoot;
   const unpackedRoot = resolveUnpackedRoot(projectRoot);
   const safeCwd = resolveSafeCwd(projectRoot);
+  let appVersion = "1.4.0";
+  try {
+    const pkgPath = path13.join(projectRoot, "package.json");
+    if (fs12.existsSync(pkgPath)) {
+      const parsedPkg = JSON.parse(fs12.readFileSync(pkgPath, "utf8"));
+      if (parsedPkg?.version) appVersion = String(parsedPkg.version);
+    }
+  } catch {
+    // fallback version
+  }
   const sayaSubNotFoundError = options.sayaSubNotFoundError || "Kh\xF4ng t\xECm th\u1EA5y tr\xECnh m\u1EDF t\u1EC7p (SayaSub2.exe) tr\xEAn m\xE1y.";
   const udLayout = initUserDataLayout(unpackedRoot);
   migrateLegacyUserData(unpackedRoot, udLayout);
@@ -589,6 +599,7 @@ data: ${JSON.stringify(event)}
     projectRoot,
     unpackedRoot,
     safeCwd,
+    appVersion,
     dataRoot,
     udLayout,
     tempDir,

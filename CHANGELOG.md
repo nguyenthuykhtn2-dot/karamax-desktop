@@ -4,6 +4,18 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.4.0] - 2026-12-06 (GĐ 7: Cập Nhật Tự Động 3 Tầng Ed25519 + SHA-256, Cưỡng Chế `minClientVersion` & Pipeline Phát Hành)
+
+### Thêm mới
+- **CloudServer Signed Release Manifest & Cưỡng chế phiên bản tối thiểu (`Karamax_CloudServer/control_api/src/routes/updates.mjs`, `app.mjs`, `health.mjs`)**: bổ sung `GET /v1/updates/latest` trả `release_manifest` đã ký **Ed25519**, bổ sung `latestClientVersion` trên `/v1/meta`, và khóa HTTP **`426 CLIENT_UPGRADE_REQUIRED`** trên `/v1/align/*` + `/v1/license/*` khi header `X-Karamax-Version` thấp hơn `MIN_CLIENT_VERSION`.
+- **Bộ cập nhật tự động xác thực kép Ed25519 + SHA-256 (`server/local/updateManifest.mjs`, `server/local/autoUpdater.mjs`, `server/local/routes/updateRoutes.mjs`)**: xác thực chữ ký Ed25519 trực tiếp qua `licenseGuard.jsc`, hỗ trợ tải bộ cài Windows NSIS bằng `HTTP Range` (Tạm dừng / Tiếp tục), bắt buộc xác thực SHA-256 sau khi tải và **tính lại SHA-256 ngay trước khi chạy** (chống tráo tệp TOCTOU trên đĩa), đồng thời gắn phiên bản động từ `package.json` vào `/api/system/health` và header `X-Karamax-Version`.
+- **Giao diện Thông báo & Nâng cấp Tự động (`renderer_addons/autoUpdateAddon.js` + `autoUpdateAddon.css`)**: chuẩn dark-flat `--ks-*`, tách DOM hoàn toàn khi đóng giữ nguyên phím `Space`, kiểm tra bản mới âm thầm khi khởi động, tự bật hộp thoại nâng cấp bắt buộc khi `currentVersion < minClientVersion`, gắn nút **Bản mới v...** gọn trên thanh tiêu đề khi có bản cập nhật và nút **Cập nhật** thủ công trong hộp thoại Tài khoản / Đăng nhập.
+- **Pipeline phát hành 1 chạm & Đóng gói Runtime R2 (`scripts/release_pipeline.mjs` `npm run release`, `scripts/pack_runtime_zips.mjs` `npm run pack:runtime`)**: tự động chạy trọn chuỗi `build:dev` → `build:release` → `verify:release` (7/7) → `build:installer` → hook ký số **Certum EV `signtool.exe`** (`--sign-ev`) → ký **`release_manifest.json` bằng Ed25519**, kèm công cụ nén gói `ffmpeg` + `python_runtime` CPU sạch cho Cloudflare R2.
+- **Quy chuẩn & Sổ tay vận hành (`AI_EDITING_RULES.md`, `docs/RELEASE_AND_DEPLOY_RUNBOOK.md`)**: hoàn thiện bảng kỷ luật cập nhật 3 tầng, quy trình ký số Certum EV, upload Cloudflare R2, deploy RunPod Serverless và rollback khẩn cấp.
+- **Bộ kiểm thử tự động GĐ 7 (`scripts/test_phase7_autoupdate_and_release.mjs`)**: đạt **5/5 PASS** (CloudServer `/v1/updates/latest` + HTTP `426`, chặn giả mạo 1 byte Ed25519/sai khóa, chặn sai SHA-256 bộ cài, tải `HTTP 206` Pause/Resume + chặn tráo tệp TOCTOU, kiểm định `release_pipeline.mjs` + `pack_runtime_zips.mjs`).
+
+---
+
 ## [1.3.0] - 2026-12-06 (GĐ 6: Bộ Cài Windows NSIS Siêu Nhẹ 83.2 MB & First-Run Setup Wizard Tải Runtime)
 
 ### Thêm mới
