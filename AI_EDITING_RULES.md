@@ -1,12 +1,12 @@
 # Quy Tắc Chỉnh Sửa & Phát Triển Với AI — Karamax (`AI_EDITING_RULES.md`)
 
-> **BẮT BUỘC**: Mọi phiên làm việc (của lập trình viên hoặc bất kỳ AI assistant nào) phải đọc file này cùng `ARCHITECTURE.md` và `CHANGELOG.md` **TRƯỚC KHI** chỉnh sửa bất kỳ dòng code nào trong dự án **Karamax**.
+> **BẮT BUỘC**: Mọi phiên làm việc (của lập trình viên hoặc bất kỳ AI assistant nào) phải đọc file này cùng `ARCHITECTURE.md`, `UI_UX_GUIDELINES.md` và `CHANGELOG.md` **TRƯỚC KHI** chỉnh sửa bất kỳ dòng code nào trong dự án **Karamax**.
 
 ---
 
 ## 1. Quy Tắc Bắt Buộc TRƯỚC Khi Sửa
 
-1. **Đọc tài liệu nền**: Đọc `ARCHITECTURE.md`, `AI_EDITING_RULES.md`, và mục mới nhất trong `CHANGELOG.md`.
+1. **Đọc tài liệu nền**: Đọc `ARCHITECTURE.md`, `AI_EDITING_RULES.md`, `UI_UX_GUIDELINES.md`, và mục mới nhất trong `CHANGELOG.md`.
 2. **Tạo nhánh Git riêng**:
    - Không sửa trực tiếp trên nhánh `main` (trừ tác vụ bảo trì có xác nhận).
    - Đặt tên nhánh rõ ràng: `fix/<mo-ta-ngan>` hoặc `feat/<mo-ta-ngan>`.
@@ -41,6 +41,9 @@
    - **KHÔNG** tạo file sao lưu thủ công (`*.bak`, `*.bak_*`, `backups/`) trong repo — đã có Git quản lý lịch sử và rollback.
    - Mọi thay đổi config hoặc dữ liệu người dùng phải ghi nguyên tử (`.tmp` + `renameSync`) và lọc whitelist đầu vào.
    - Không mở rộng `cors()` ra `*`, không tắt kiểm tra `X-App-Token`, không cho phép HTTP sửa `pythonBinOverride`.
+5. **Quy Chuẩn Giao Diện & UX (`UI_UX_GUIDELINES.md`)**:
+   - Mọi thành phần UI/CSS mới trong `renderer_addons/` **BẮT BUỘC** dùng hệ token màu `var(--ks-*)` của Karamax (tương thích 3 theme `default` / `darkest` / `medium`), font `Inter / Be Vietnam Pro` (UI) & `JetBrains Mono` (`tabular-nums` cho số/phím tắt), bo góc `2px–3px`, cỡ chữ `10px–12px`.
+   - **CẤM** phong cách màu AI lòe loẹt (gradient nhiều màu, neon glow `box-shadow`, nền ám tím, thẻ nổi spam góc màn hình); luôn báo trạng thái qua `statusBanner` sẵn có và dùng `e.code` cho phím tắt để tương thích UniKey.
 
 ---
 

@@ -185,16 +185,6 @@ function createRazorOverlay() {
   overlay.appendChild(pill);
   document.body.appendChild(overlay);
 
-  const badge = document.createElement("button");
-  badge.type = "button";
-  badge.id = "kmx-razor-mode-badge";
-  badge.title = "Nhấn để tắt chế độ Dao cắt (hoặc bấm phím B / V / Esc)";
-  badge.innerHTML =
-    '<span class="kmx-badge-dot"></span>' +
-    "<span>Dao cắt chữ đang bật</span>" +
-    "<kbd>B</kbd><kbd>V</kbd><kbd>Esc</kbd>";
-  document.body.appendChild(badge);
-
   const hideGuides = () => {
     guideLine.style.display = "none";
     guideLine.className = "";
@@ -288,7 +278,7 @@ function createRazorOverlay() {
     }, 150);
   };
 
-  return { badge, hideGuides, renderTarget, renderIdleLine, flashCut };
+  return { hideGuides, renderTarget, renderIdleLine, flashCut };
 }
 
 function appendRazorToHelpModal() {
@@ -342,12 +332,6 @@ function initRazorTool() {
       }
     }
   };
-
-  ui.badge.addEventListener("click", (ev) => {
-    ev.preventDefault();
-    ev.stopPropagation();
-    setActive(false);
-  });
 
   const updateHoverAt = (clientX, clientY, targetNode) => {
     if (!isActive) return;

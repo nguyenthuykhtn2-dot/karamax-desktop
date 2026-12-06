@@ -184,16 +184,15 @@ function injectControlsCss() {
     "  box-sizing: border-box;",
     "  padding: 0 4px;",
     "  border-radius: 3px;",
-    "  border: 1px solid var(--ks-accent-bright, #4b9cf5);",
-    "  background-color: var(--ks-bg-well, #141416);",
-    "  color: #ffffff;",
-    "  font-family: Consolas, ui-monospace, monospace;",
+    "  border: 1px solid var(--ks-accent-bright, #4B9CF5);",
+    "  background-color: var(--ks-bg-well, #161616);",
+    "  color: var(--ks-text-primary, #E6E6E6);",
+    '  font-family: "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, SFMono-Regular, monospace;',
     "  font-variant-numeric: tabular-nums;",
     "  font-size: 10.5px;",
     "  font-weight: 600;",
     "  text-align: right;",
     "  outline: none;",
-    "  box-shadow: 0 0 0 2px rgba(75, 156, 245, 0.25);",
     "}"
   ].join("\n");
   (document.head || document.documentElement).appendChild(style);
