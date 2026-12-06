@@ -5012,7 +5012,7 @@ function createServerContext(options) {
   }
   function normalizeCommercialCtcEngine(raw) {
     const v = String(raw || "auto").trim().toLowerCase();
-    if (v === "wav2vec2_vi" || v === "wav2vec2_en" || v === "auto") return v;
+    if (v === "wav2vec2_vi" || v === "wav2vec2_en" || v === "qwen3_global" || v === "auto") return v;
     return "auto";
   }
   function normalizeCommercialWhisperModel(raw) {
@@ -14833,7 +14833,7 @@ function createAiWorkerRunners(ctx) {
         "--output-json",
         outJson,
         "--ctc-engine",
-        ctcEngine === "wav2vec2_en" ? "wav2vec2_en" : "wav2vec2_vi"
+        ctcEngine === "wav2vec2_en" || ctcEngine === "qwen3_global" ? "wav2vec2_en" : "wav2vec2_vi"
       ];
       const args = [pyScript, ...cliArgs];
       await ctx.runPythonStageWithFallback({
@@ -14996,10 +14996,11 @@ function createAiWorkerRunners(ctx) {
     if (mode === "stanzas" && (!options?.stanzas || options.stanzas.length === 0)) return null;
     const cfg = ctx.loadConfig();
     const rawCtcEngine = options?.ctcEngine || cfg.ctcEngine || "auto";
-    const ctcEngine = rawCtcEngine === "wav2vec2_en" ? "wav2vec2_en" : rawCtcEngine === "auto" ? "auto" : "wav2vec2_vi";
+    const ctcEngine = rawCtcEngine === "qwen3_global" ? "qwen3_global" : rawCtcEngine === "wav2vec2_en" ? "wav2vec2_en" : rawCtcEngine === "auto" ? "auto" : "wav2vec2_vi";
+    const syncLabel = ctcEngine === "qwen3_global" ? "Karamax Sync Global (11 ngôn ngữ)" : ctcEngine === "wav2vec2_en" ? "Karamax Sync Global" : ctcEngine === "auto" ? "Karamax Sync Auto" : "Karamax Sync VN Pro";
     ctx.updateJobProgress(jobId, {
       lyricsProgress: 72,
-      lyricsMsg: `Đang căn chữ ${ctcEngine === "wav2vec2_en" ? "Karamax Sync Global" : "Karamax Sync Pro"} (±14ms)...`
+      lyricsMsg: `Đang căn chữ ${syncLabel}...`
     });
     const alignPriority = Number.isFinite(Number(options?.priority)) ? Number(options.priority) : 12;
     await ctx.aiSemaphore.acquire(jobId || null, alignPriority);

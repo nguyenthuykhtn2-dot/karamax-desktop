@@ -337,6 +337,10 @@ class Qwen3ASRThinkerConfig(PretrainedConfig):
         **kwargs,
     ):
         super().__init__(**kwargs)
+        if kwargs.get("model_type"):
+            self.model_type = str(kwargs["model_type"])
+        if kwargs.get("classify_num") is not None:
+            self.classify_num = int(kwargs["classify_num"])
         self.user_token_id = user_token_id
         self.audio_start_token_id = audio_start_token_id
         self.initializer_range = initializer_range

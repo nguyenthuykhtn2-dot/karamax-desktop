@@ -31,8 +31,9 @@
     "large-v3": "Karamax Voice Global (Đa ngôn ngữ)"
   };
   const CTC_OPTION_LABELS = {
-    "auto": "Karamax Sync Pro — Tự động (±14ms)",
-    "wav2vec2_vi": "Karamax Sync VN Pro (±14ms)"
+    "auto": "Karamax Sync Auto (VN + Quốc tế)",
+    "wav2vec2_vi": "Karamax Sync VN Pro (Chuyên Tiếng Việt)",
+    "qwen3_global": "Karamax Sync Global (11 ngôn ngữ quốc tế)"
   };
 
   function injectCommercialFilterCss() {
@@ -109,6 +110,12 @@
     const isStemSelect = Boolean(sel.querySelector('option[value="roformer"]'));
     const isAsrSelect = Boolean(sel.querySelector('option[value="large-v3-turbo"]'));
     const isCtcSelect = Boolean(sel.querySelector('option[value="wav2vec2_vi"]'));
+    if (isCtcSelect && !sel.querySelector('option[value="qwen3_global"]')) {
+      const globalOpt = document.createElement("option");
+      globalOpt.value = "qwen3_global";
+      globalOpt.textContent = CTC_OPTION_LABELS.qwen3_global;
+      sel.appendChild(globalOpt);
+    }
     const options = sel.querySelectorAll("option");
 
     for (const opt of options) {

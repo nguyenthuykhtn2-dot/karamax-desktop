@@ -1492,6 +1492,47 @@ def run_ctc_forced_alignment(
             for lt in (stz.get("lines") or []):
                 lang_probe_lines.append({"text": str(lt)})
 
+    # Route to Karamax Sync Global (Qwen3-ForcedAligner-0.6B, Apache 2.0) when explicitly
+    # requested OR automatically when lyrics are in one of the 11 supported foreign languages.
+    req_engine = str(ctc_engine or "auto").strip().lower()
+    disable_qwen3 = os.environ.get("KARASTUDIO_DISABLE_QWEN3_GLOBAL", "0").strip().lower() in ("1", "true", "yes")
+    should_try_qwen3 = False
+    if req_engine == "qwen3_global":
+        should_try_qwen3 = True
+    elif req_engine == "auto" and not disable_qwen3 and lang_probe_lines:
+        try:
+            from qwen3_forced_aligner import detect_qwen3_global_language
+
+            should_try_qwen3 = detect_qwen3_global_language(lang_probe_lines) is not None
+        except Exception:
+            should_try_qwen3 = False
+
+    if should_try_qwen3:
+        try:
+            from qwen3_forced_aligner import run_qwen3_global_alignment
+
+            qwen_lines, _qtag = run_qwen3_global_alignment(
+                audio=audio,
+                sr=sr,
+                lines_input=lines_input,
+                mode=mode,
+                device=device,
+                ktv_lead_ms=float(ktv_lead_ms),
+                region_start=region_start,
+                region_end=region_end,
+                stanzas_input=stanzas_input,
+                post_clamp_fn=apply_ktv_lead_and_monotone_clamp,
+            )
+            if qwen_lines:
+                output_json.parent.mkdir(parents=True, exist_ok=True)
+                output_json.write_text(json.dumps(qwen_lines, ensure_ascii=False, indent=2), encoding="utf-8")
+                emit_progress(98, f"Karamax Sync Global hoàn tất ({len(qwen_lines)} câu).")
+                return qwen_lines
+        except Exception as qerr:
+            if req_engine == "qwen3_global":
+                raise
+            emit_progress(74, f"Karamax Sync Global fallback -> Wav2Vec2 ({qerr})")
+
     engine_tag, model, vocab, blank_id, tokenizer_fn = load_ctc_backend(ctc_engine, lang_probe_lines, device)
     lp_floor = -8.4 if engine_tag in ("wav2vec2_vi", "lyric_align_vi") else -7.2
 
@@ -2441,7 +2482,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--lines-json", default=None, help="Path to input JSON lines")
     parser.add_argument("--output-json", required=True, help="Path to output aligned JSON lines")
     parser.add_argument("--mode", choices=["anchored", "plain", "region", "stanzas"], default="anchored")
-    parser.add_argument("--ctc-engine", choices=["auto", "wav2vec2_vi", "wav2vec2_en"], default="auto")
+    parser.add_argument("--ctc-engine", choices=["auto", "wav2vec2_vi", "wav2vec2_en", "qwen3_global"], default="auto")
     parser.add_argument("--ktv-lead-ms", type=float, default=15.0, help="KTV consonant-onset lead in ms (default 15ms)")
     parser.add_argument("--region-start", type=float, default=None, help="Start time (sec) for --mode region")
     parser.add_argument("--region-end", type=float, default=None, help="End time (sec) for --mode region")
@@ -2533,12 +2574,13 @@ def run_ctc_align(
             joint_weights_json=joint_weights_json,
             teacher_priors_json=teacher_priors_json,
         )
+    used_qwen3 = bool(final_lines and isinstance(final_lines[0], dict) and final_lines[0].get("ctcEngine") == "qwen3_global")
     cache_info = get_ctc_cache_info()
     return {
         "status": "success",
         "output": str(out_path),
         "lineCount": len(final_lines),
-        "engine": (cache_info or {}).get("engine", ctc_engine),
+        "engine": "qwen3_global" if used_qwen3 else (cache_info or {}).get("engine", ctc_engine),
     }
 
 

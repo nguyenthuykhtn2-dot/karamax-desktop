@@ -438,9 +438,47 @@ function initToneDirectEditor() {
   }
 }
 
+function syncCtcGlobalOptionInDom() {
+  const st = useStudioStore.getState();
+  const desired = String(st?.ctcEngine || "auto");
+  const selects = document.querySelectorAll('select:has(option[value="wav2vec2_vi"])');
+  for (const sel of selects) {
+    if (!sel.querySelector('option[value="qwen3_global"]')) {
+      const opt = document.createElement("option");
+      opt.value = "qwen3_global";
+      opt.textContent = "Karamax Sync Global (11 ngôn ngữ quốc tế)";
+      sel.appendChild(opt);
+    }
+    if (desired === "qwen3_global" && sel.value !== "qwen3_global") {
+      sel.value = "qwen3_global";
+    }
+  }
+}
+
+function initGlobalSyncSelectMirror() {
+  syncCtcGlobalOptionInDom();
+  useStudioStore.subscribe((st, prev) => {
+    if (st?.ctcEngine !== prev?.ctcEngine) syncCtcGlobalOptionInDom();
+  });
+  const root = document.getElementById("root") || document.body;
+  if (root) {
+    let pending = false;
+    const obs = new MutationObserver(() => {
+      if (pending) return;
+      pending = true;
+      window.requestAnimationFrame(() => {
+        pending = false;
+        syncCtcGlobalOptionInDom();
+      });
+    });
+    obs.observe(root, { subtree: true, childList: true });
+  }
+}
+
 function bootstrap() {
   initPerProjectBackgroundMode();
   initToneDirectEditor();
+  initGlobalSyncSelectMirror();
 }
 
 if (document.readyState === "loading") {

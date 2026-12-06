@@ -1124,8 +1124,8 @@ class Qwen3ASRThinkerForConditionalGeneration(Qwen3ASRPreTrainedModelForConditio
         self.audio_tower = Qwen3ASRAudioEncoder._from_config(config.audio_config)
         self.vocab_size = config.text_config.vocab_size
         self.model = Qwen3ASRThinkerTextModel._from_config(config.text_config)
-        if "forced_aligner" in config.model_type:
-            self.lm_head = nn.Linear(config.text_config.hidden_size, config.classify_num, bias=False)
+        if "forced_aligner" in str(getattr(config, "model_type", "")) or getattr(config, "classify_num", None):
+            self.lm_head = nn.Linear(config.text_config.hidden_size, int(config.classify_num), bias=False)
         else:
             self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
         _pad_id = getattr(self.config, "pad_token_id", None)

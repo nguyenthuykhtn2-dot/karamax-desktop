@@ -710,13 +710,23 @@ def get_ctc_cache_info() -> Optional[Dict[str, str]]:
         }
 
 
-def unload_ctc_backend() -> bool:
-    """Release any cached CTC model from RAM/VRAM and run torch.cuda.empty_cache()."""
+def unload_ctc_backend(include_qwen3: bool = True) -> bool:
+    """Release any cached CTC (and optionally Qwen3-ForcedAligner) model from RAM/VRAM."""
     global _CTC_CACHE, _EMISSION_CACHE
+    unloaded_any = False
+    if include_qwen3:
+        try:
+            import sys as _sys
+
+            qmod = _sys.modules.get("qwen3_forced_aligner")
+            if qmod is not None and hasattr(qmod, "unload_qwen3_forced_aligner"):
+                unloaded_any = bool(qmod.unload_qwen3_forced_aligner()) or unloaded_any
+        except Exception:
+            pass
     with _CTC_LOCK:
         _EMISSION_CACHE = None
         if _CTC_CACHE is None:
-            return False
+            return unloaded_any
         cache = _CTC_CACHE
         _CTC_CACHE = None
         try:

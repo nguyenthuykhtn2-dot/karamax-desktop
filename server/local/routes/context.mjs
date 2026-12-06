@@ -41,7 +41,7 @@ function createServerContext(options) {
   }
   function normalizeCommercialCtcEngine(raw) {
     const v = String(raw || "auto").trim().toLowerCase();
-    if (v === "wav2vec2_vi" || v === "wav2vec2_en" || v === "auto") return v;
+    if (v === "wav2vec2_vi" || v === "wav2vec2_en" || v === "qwen3_global" || v === "auto") return v;
     return "auto";
   }
   function normalizeCommercialWhisperModel(raw) {
