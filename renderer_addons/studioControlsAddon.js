@@ -439,39 +439,9 @@ function initToneDirectEditor() {
   }
 }
 
-function initUnifiedSaveProjectSync() {
-  // Clicking the unified "Lưu dự án (.ksproj)..." File menu item flushes workspace
-  // autosave immediately alongside the native .ksproj Save dialog.
-  document.addEventListener("click", (ev) => {
-    const btn = ev.target && ev.target.closest ? ev.target.closest(".ks-menu button") : null;
-    if (!btn) return;
-    const menu = btn.closest(".ks-menu");
-    if (!menu || !menu.querySelector('[data-menu-export-capcut="true"]')) return;
-    const label = (btn.textContent || "").trim();
-    if (!/Lưu dự án \(\.ksproj\)|Xuất file dự án \(\.ksproj\)/i.test(label)) return;
-    try {
-      const st = useStudioStore.getState();
-      if (!st || typeof st.getWorkspaceSnapshot !== "function" || !st.workspaceHydrated) return;
-      const snapshot = st.getWorkspaceSnapshot();
-      void fetch("http://127.0.0.1:3008/api/projects/workspace", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(snapshot)
-      }).then((res) => {
-        if (res.ok && typeof st.setAutoSaveState === "function") {
-          st.setAutoSaveState("saved", Date.now());
-        }
-      }).catch(() => {});
-    } catch {
-      // Non-fatal: .ksproj Save dialog still runs via native handler
-    }
-  }, true);
-}
-
 function bootstrap() {
   initPerProjectBackgroundMode();
   initToneDirectEditor();
-  initUnifiedSaveProjectSync();
 }
 
 if (document.readyState === "loading") {
