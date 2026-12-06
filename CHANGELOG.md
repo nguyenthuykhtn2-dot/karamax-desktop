@@ -14,6 +14,9 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 - Bổ sung `server/local/secretStore.mjs` mã hóa BYOK API key (`geminiApiKey`, `elevenLabsApiKey`) bằng AES-256-GCM kết hợp master key DPAPI (`electron.safeStorage`).
 - Bổ sung nhánh forced-align tiếng Anh sạch bản quyền `facebook/wav2vec2-base-960h` (Apache 2.0) trong `python_worker/ctc_common.py`.
 - Đóng gói cục bộ 6 họ font UI trong `out/renderer/assets/ui-fonts/` để khởi chạy hoàn toàn offline.
+- Bổ sung `renderer_addons/studioControlsAddon.js`:
+  - Chế độ nền xem trước (`Nền Video` / `Nền Ca-rô`) áp dụng riêng cho từng video/dự án thay vì áp dụng hàng loạt trên toàn bộ các tab, có lưu nhớ theo từng tab.
+  - Chỉ số `Tone` (`0st`) hỗ trợ kích chuột trực tiếp để nhập giá trị ngay lập tức (`-12st` → `+12st`, hỗ trợ số lẻ như `+1.5` / `-0.5`, phím mũi tên lên/xuống, `Enter`/`Esc`, double-click chữ `Tone` để về `0st`) trong khi vẫn giữ nguyên thao tác kéo và lăn chuột.
 
 ### Bảo mật & Ổn định
 - Tự động gắn header `X-App-Token` qua Electron `session.defaultSession.webRequest` và tự chuyển cổng nếu cổng `3008` bị chiếm dụng (không sửa bundle UI đóng băng).
