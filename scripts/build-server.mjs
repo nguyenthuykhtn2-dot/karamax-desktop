@@ -163,6 +163,19 @@ async function runBuild() {
     if (fs.existsSync(preloadSrc)) {
       writeUtf8NoBom(path.join(APP_ROOT, "out", "preload", "index.cjs"), fs.readFileSync(preloadSrc, "utf8"));
     }
+    const addonsSrcDir = path.join(APP_ROOT, "renderer_addons");
+    if (fs.existsSync(addonsSrcDir)) {
+      const addonsOutDir = path.join(APP_ROOT, "out", "renderer", "assets", "addons");
+      fs.mkdirSync(addonsOutDir, { recursive: true });
+      for (const entry of fs.readdirSync(addonsSrcDir, { withFileTypes: true })) {
+        if (entry.isFile() && /\.(?:js|mjs|css)$/i.test(entry.name)) {
+          writeUtf8NoBom(
+            path.join(addonsOutDir, entry.name),
+            fs.readFileSync(path.join(addonsSrcDir, entry.name), "utf8")
+          );
+        }
+      }
+    }
   }
 
   const sizeKb = (fs.statSync(indexOut).size / 1024).toFixed(1);

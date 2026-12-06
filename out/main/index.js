@@ -635,8 +635,8 @@ electron.ipcMain.handle("dialog:saveSubtitle", async (_e, defaultName) => {
 electron.ipcMain.handle("dialog:openProject", async () => {
   if (!mainWindow) return null;
   const res = await electron.dialog.showOpenDialog(mainWindow, {
-    title: "Mở dự án KaraStudio AI (.ksproj)",
-    filters: [{ name: "KaraStudio Project (*.ksproj, *.json)", extensions: ["ksproj", "json"] }],
+    title: "Mở dự án Karamax (.ksproj)",
+    filters: [{ name: "Karamax Project (*.ksproj, *.json)", extensions: ["ksproj", "json"] }],
     properties: ["openFile"]
   });
   return res.canceled ? null : res.filePaths[0] || null;
@@ -645,9 +645,9 @@ electron.ipcMain.handle("dialog:saveProject", async (_e, defaultName) => {
   if (!mainWindow) return null;
   const safeName = (defaultName || "Du_An_Karaoke").replace(/[<>:"/\\|?*]/g, "_");
   const res = await electron.dialog.showSaveDialog(mainWindow, {
-    title: "Lưu dự án KaraStudio AI (.ksproj)",
+    title: "Lưu dự án Karamax (.ksproj)",
     defaultPath: safeName.endsWith(".ksproj") ? safeName : `${safeName}.ksproj`,
-    filters: [{ name: "KaraStudio Project (*.ksproj)", extensions: ["ksproj"] }]
+    filters: [{ name: "Karamax Project (*.ksproj)", extensions: ["ksproj"] }]
   });
   return res.canceled ? null : res.filePath || null;
 });
@@ -658,8 +658,8 @@ electron.ipcMain.handle("dialog:openTemplate", async (_e, defaultDir) => {
     title: "Tải mẫu cấu hình dự án (.kstpl, .json, .ksproj)",
     defaultPath: startDir,
     filters: [
-      { name: "KaraStudio Template (*.kstpl, *.json)", extensions: ["kstpl", "json"] },
-      { name: "KaraStudio Project (*.ksproj)", extensions: ["ksproj"] }
+      { name: "Karamax Template (*.kstpl, *.json)", extensions: ["kstpl", "json"] },
+      { name: "Karamax Project (*.ksproj)", extensions: ["ksproj"] }
     ],
     properties: ["openFile"]
   });
@@ -682,7 +682,7 @@ electron.ipcMain.handle("dialog:saveTemplate", async (_e, defaultName, defaultDi
     title: "Lưu mẫu cấu hình dự án (.kstpl)",
     defaultPath,
     filters: [
-      { name: "KaraStudio Template (*.kstpl)", extensions: ["kstpl"] },
+      { name: "Karamax Template (*.kstpl)", extensions: ["kstpl"] },
       { name: "JSON Template (*.json)", extensions: ["json"] }
     ]
   });
@@ -705,7 +705,7 @@ electron.ipcMain.handle("dialog:openAudio", async () => {
 electron.ipcMain.handle("dialog:saveAudio", async (_e, defaultName, format = "mp3") => {
   if (!mainWindow) return null;
   const ext = format === "wav" ? "wav" : "mp3";
-  const safeName = (defaultName || `KaraStudio_Audio.${ext}`).replace(/[<>:"/\\|?*]/g, "_");
+  const safeName = (defaultName || `Karamax_Audio.${ext}`).replace(/[<>:"/\\|?*]/g, "_");
   const finalName = safeName.toLowerCase().endsWith(`.${ext}`) ? safeName : `${safeName}.${ext}`;
   const res = await electron.dialog.showSaveDialog(mainWindow, {
     title: `Xuất file âm thanh (${ext.toUpperCase()})`,
