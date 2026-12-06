@@ -4,6 +4,13 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.2.1] - 2026-12-06 (Menu Xổ Xuống Danh Sách Tab Dự Án Khi Tràn Màn Hình)
+
+### Thêm mới
+- Bổ sung `renderer_addons/projectTabsDropdownAddon.js` + `projectTabsDropdownAddon.css` (tuân thủ chuẩn màu phẳng `--ks-*` trên cả 3 theme, tách DOM hoàn toàn khi đóng giữ nguyên phím `Space`): tự động hiện nút xổ xuống kèm số lượng dự án (`12 ▾`) ở mép phải thanh tab ngay cạnh nút `+` khi danh sách dự án nhạc tràn màn hình, hỗ trợ tìm nhanh không phân biệt dấu tiếng Việt (khi mở `>= 6` dự án), điều hướng phím mũi tên/`Enter`/`Esc`, cuộn mượt tab được chọn vào vùng nhìn thấy và đóng từng dự án ngay trong danh sách.
+
+---
+
 ## [1.2.0] - 2026-12-06 (GĐ 5: Đóng Gói Chống Dịch Ngược — `utilityProcess`, V8 Bytecode `.jsc`, `app.asar` & Electron Fuses)
 
 ### Thêm mới
