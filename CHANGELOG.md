@@ -27,6 +27,12 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 - Bổ sung `renderer_addons/introCardProAddon.js` + `introCardProAddon.css` & nâng cấp `out/renderer/assets/introCardEngine.js` (đồng bộ 1:1 tới Preview, WebCodecs, Skia GPU, CapCut & ASS):
   - Chế độ **Vị trí tùy chỉnh** thay cặp `Mốc bắt đầu + Thời lượng hiện` bằng **2 mốc lấy kim phát trực tiếp** (`Mốc bắt đầu` + `Mốc kết thúc`, kéo chỉnh/nhập số giây trực tiếp + 2 nút `Lấy kim phát`, hỗ trợ khoảng tùy chỉnh toàn bài hát tới `3600s`).
   - Bổ sung mục **Logo bìa (tròn)** ngay dưới `Nhãn / Logo` kèm ảnh xem trước dạng tròn, nút chọn ảnh thay chữ `KA` và nút xóa nhanh; mọi ảnh logo nhập vào (vuông, chữ nhật, PNG/JPG/WebP) được tự động **cắt tròn (`clip` + `cover`) và đóng viền ánh kim khớp màu mẫu bìa** trên cả xem trước lẫn video xuất.
+- Vá triệt để hệ thống **Hiệu ứng chữ hát & Hòa trộn** đồng bộ 1:1 từ **Live Preview** (`renderer_addons/effectsBlendFixAddon.js`) tới **Canvas / WebCodecs / Skia GPU / FFmpeg Export** (`out/renderer/assets/karaokeCanvasEngine.js`, `out/server/skiaVideoRenderer.mjs`):
+  - **Hòa trộn (`effects.blendMode` & `subtitle.blendMode`)**: gỡ bẫy CSS Stacking Context & triệt tiêu nền trắng trên Live Preview bằng cách áp `mix-blend-mode` trực tiếp trên lớp container lời (đồng cấp `<video>`), đồng thời bổ sung bộ lọc FFmpeg `blend=all_mode=<mode>` + `alphamerge` chuẩn alpha hỗ trợ đủ **12 chế độ hòa trộn** khi xuất MP4/MOV.
+  - **Phạm vi dòng (`effects.showingScope`)**: kích hoạt thực sự 3 chế độ `Tất cả các hàng`, `Hàng đang hát` (ẩn hàng chờ), và `Theo vai hát` trên cả Preview lẫn Export.
+  - **Lớp áp dụng = Chỉ viền chữ (`overlayScope: "stroke-only"`)**: giữ nguyên ruột chữ gốc thay vì ẩn/cắt mất thân chữ khi quét màu viền.
+  - **Mềm biên chuyển màu & Tăng sáng (`gradientOverlayEnabled` / `gradientOverlayLightenPct`)**: sửa nút tắt mềm biên trên `Quét mượt KTV`, bổ sung `brightness(...)` vào Canvas/Skia Export và phản hồi ngay khi kéo thanh `Tăng sáng` lúc dừng phát.
+  - **Chuyển cảnh ra / vào (`In` / `Out`)**: sửa lỗi `outDur = 0` khiến hiệu ứng `Lúc ẩn đi (Out)` không chạy khi câu nối sát nhau, bỏ cắt ngắn `inDur = 0.12s`, hỗ trợ `transitionOutAmount` / `transitionOutCurve`, và tự phát thử 1 nhịp (`In -> Hold -> Out`) ngay trên màn hình xem trước khi chỉnh thông số lúc đang dừng.
 
 ### Bảo mật & Ổn định
 - Tự động gắn header `X-App-Token` qua Electron `session.defaultSession.webRequest` và tự chuyển cổng nếu cổng `3008` bị chiếm dụng (không sửa bundle UI đóng băng).

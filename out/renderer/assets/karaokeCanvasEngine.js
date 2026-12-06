@@ -2119,24 +2119,27 @@ function drawKaraokeRow(ctx, slotData, rowSlot, rowY, params) {
     const singEnd = slotData.singEnd ?? line.endTime;
     const preRollSpan = Math.max(0, singStart - slotData.slotStart);
     const postRollSpan = Math.max(0, slotData.slotEnd - singEnd);
-    const inDur = preRollSpan >= 0.04 ? Math.min(rawInDur, preRollSpan) : Math.min(rawInDur, 0.12);
-    const outDur = postRollSpan >= 0.04 ? Math.min(rawOutDur, postRollSpan) : 0;
+    const slotSpan = Math.max(0.1, slotData.slotEnd - slotData.slotStart);
+    const inDur = preRollSpan >= rawInDur ? rawInDur : Math.min(rawInDur, slotSpan * 0.48);
+    const outDur = postRollSpan >= rawOutDur ? rawOutDur : Math.min(rawOutDur, slotSpan * 0.48);
     const applyIn = lEff.transitionScope === "every-row" || Boolean(slotData.isSectionStart);
     const applyOut = lEff.transitionScope === "every-row" || Boolean(slotData.isSectionEnd);
-    const amt = (lEff.transitionInAmount || 24) * scaleRatio;
+    const inAmt = (lEff.transitionInAmount || 24) * scaleRatio;
+    const outAmt = ((lEff.transitionOutSameAsIn ? lEff.transitionInAmount : lEff.transitionOutAmount ?? lEff.transitionInAmount) || 24) * scaleRatio;
+    const outCurve = lEff.transitionOutSameAsIn ? lEff.transitionInCurve : lEff.transitionOutCurve || lEff.transitionInCurve;
 
     if (applyIn && lEff.transitionInType !== "none" && inDur > 0 && t - slotData.slotStart < inDur) {
       const p = evaluateMotionCurve((t - slotData.slotStart) / inDur, lEff.transitionInCurve);
       transOpacity *= clamp(p, 0, 1);
-      if (lEff.transitionInType === "falling") transDy += (1 - p) * -amt;
-      else if (lEff.transitionInType === "roll") transDx += (1 - p) * -amt * 1.4;
+      if (lEff.transitionInType === "falling") transDy += (1 - p) * -inAmt;
+      else if (lEff.transitionInType === "roll") transDx += (1 - p) * -inAmt * 1.4;
       else if (lEff.transitionInType === "zoom") transScale *= 0.72 + 0.28 * p;
       else if (lEff.transitionInType === "twist") transRotDeg += (1 - p) * -14;
     } else if (applyOut && outType !== "none" && outDur > 0 && slotData.slotEnd - t < outDur) {
-      const p = evaluateMotionCurve((slotData.slotEnd - t) / outDur, lEff.transitionInCurve);
+      const p = evaluateMotionCurve((slotData.slotEnd - t) / outDur, outCurve);
       transOpacity *= clamp(p, 0, 1);
-      if (outType === "falling") transDy += (1 - p) * amt;
-      else if (outType === "roll") transDx += (1 - p) * amt * 1.4;
+      if (outType === "falling") transDy += (1 - p) * outAmt;
+      else if (outType === "roll") transDx += (1 - p) * outAmt * 1.4;
       else if (outType === "zoom") transScale *= 0.75 + 0.25 * p;
       else if (outType === "twist") transRotDeg += (1 - p) * 14;
     }
@@ -2208,9 +2211,15 @@ function drawKaraokeRow(ctx, slotData, rowSlot, rowY, params) {
   ctx.globalAlpha *= transOpacity;
   // Only apply non-normal blend modes when compositing over a visible background (never on transparent overlay canvases
   // where modes like "lighten" would corrupt the sung layer composited over the white unsung base!).
-  if (!opts.noBg && !opts.alphaMode && lSub.blendMode && lSub.blendMode !== "normal") {
+  const activeRowBlend =
+    lEff.blendMode && lEff.blendMode !== "normal"
+      ? lEff.blendMode
+      : lSub.blendMode && lSub.blendMode !== "normal"
+        ? lSub.blendMode
+        : null;
+  if (!opts.noBg && !opts.alphaMode && activeRowBlend) {
     try {
-      ctx.globalCompositeOperation = lSub.blendMode;
+      ctx.globalCompositeOperation = activeRowBlend;
     } catch {
       // ignore unsupported composite op
     }
@@ -2265,7 +2274,12 @@ function drawKaraokeRow(ctx, slotData, rowSlot, rowY, params) {
   const runStyle = String(lineRes.runMode || lineRes.wipeStyle || "wipe").toLowerCase();
   const isDiscrete = !lEff.runningColor || runStyle === "discrete";
   const isWordFade = runStyle === "wordfade";
-  const isSoft = !isDiscrete && (runStyle === "soft" || Boolean(lEff.gradientOverlayEnabled));
+  const isSoft = !isDiscrete && Boolean(lEff.gradientOverlayEnabled);
+  const lightenPct = lEff.gradientOverlayEnabled ? clamp(Number(lEff.gradientOverlayLightenPct) || 0, 0, 100) : 0;
+  const effCompositeOp =
+    !opts.noBg && !opts.alphaMode && lEff.blendMode && lEff.blendMode !== "normal" && lEff.blendMode !== activeRowBlend
+      ? lEff.blendMode
+      : null;
   const isLuminous =
     runStyle === "glow" ||
     runStyle === "neon-trail" ||
@@ -2297,7 +2311,33 @@ function drawKaraokeRow(ctx, slotData, rowSlot, rowY, params) {
     ? Math.min(clamp(lEff.gradientOverlayRegion || 22, 6, 45), 16)
     : clamp(lEff.gradientOverlayRegion || 22, 6, 45);
   const featherMaxPx = Math.max(6 * scaleRatio, Math.min(26 * scaleRatio, effRegionPct * 0.015 * fontPx));
+  const isStrokeOnlyScope = lEff.overlayScope === "stroke-only";
   const maskBaseOut = lEff.overlayScope !== "fill-only";
+
+  // Helper: wrap sung drawing with stroke-only base-fill preservation & gradientOverlayLightenPct brightness boost
+  const applySungModifiers = (rawSungFn, fallbackFillSpec, textOrSegs, boxW) => (c2) => {
+    c2.save();
+    if (lightenPct > 0 && "filter" in c2) {
+      try {
+        c2.filter = `brightness(${(1 + lightenPct / 100).toFixed(2)})`;
+      } catch { /* ignore unsupported filter */ }
+    }
+    rawSungFn(c2);
+    if (isStrokeOnlyScope && fallbackFillSpec?.enabled !== false) {
+      if ("filter" in c2) c2.filter = "none";
+      c2.shadowColor = "transparent";
+      c2.shadowBlur = 0;
+      c2.shadowOffsetX = 0;
+      c2.shadowOffsetY = 0;
+      c2.fillStyle = createFillStyle(c2, fallbackFillSpec, fontPx, boxW);
+      if (Array.isArray(textOrSegs)) {
+        for (let k = 0; k < textOrSegs.length; k++) c2.fillText(textOrSegs[k].text, textOrSegs[k].x, 0);
+      } else {
+        c2.fillText(textOrSegs, 0, 0);
+      }
+    }
+    c2.restore();
+  };
 
   // Helper: render a layer to scratch canvas with an arbitrary `destination-in` linear mask,
   // guaranteeing zero banding, zero muddy grey halo, and zero base stroke bleed-through!
@@ -2339,6 +2379,18 @@ function drawKaraokeRow(ctx, slotData, rowSlot, rowY, params) {
 
   // Helper: complementary base + silky-feathered sung crossfade (matches App DOM 1:1, supports LTR & RTL!)
   const drawBaseAndSungPair = (targetCtx, drawBaseFn, drawSungFn, localSweepX, boxW, isFullyCovered, rtl = false) => {
+    const withSungBlend = (fn) => {
+      if (!effCompositeOp) {
+        fn();
+        return;
+      }
+      targetCtx.save();
+      try {
+        targetCtx.globalCompositeOperation = effCompositeOp;
+      } catch { /* ignore */ }
+      fn();
+      targetCtx.restore();
+    };
     const drawHardClip = (fn, x0, x1, sliceAlpha = 1) => {
       if (!(x1 > x0) || sliceAlpha <= 0.004) return;
       targetCtx.save();
@@ -2362,7 +2414,7 @@ function drawKaraokeRow(ctx, slotData, rowSlot, rowY, params) {
     // Fully swept -> skip unsung base (unless fill-only) so base stroke never doubles behind sung stroke!
     if (isFullyCovered) {
       if (!maskBaseOut) drawBaseFn(targetCtx);
-      drawSungFn(targetCtx);
+      withSungBlend(() => drawSungFn(targetCtx));
       return;
     }
 
@@ -2376,14 +2428,14 @@ function drawKaraokeRow(ctx, slotData, rowSlot, rowY, params) {
         } else {
           drawBaseFn(targetCtx);
         }
-        drawHardClip(drawSungFn, sweepEdge, fullRight, 1);
+        withSungBlend(() => drawHardClip(drawSungFn, sweepEdge, fullRight, 1));
       } else {
         if (maskBaseOut) {
           drawHardClip(drawBaseFn, localSweepX, fullRight, 1);
         } else {
           drawBaseFn(targetCtx);
         }
-        drawHardClip(drawSungFn, fullLeft, localSweepX, 1);
+        withSungBlend(() => drawHardClip(drawSungFn, fullLeft, localSweepX, 1));
       }
       return;
     }
@@ -2396,7 +2448,7 @@ function drawKaraokeRow(ctx, slotData, rowSlot, rowY, params) {
 
     if (gradLeft >= boxW + strokePad * 0.85) {
       if (!maskBaseOut) drawBaseFn(targetCtx);
-      drawSungFn(targetCtx);
+      withSungBlend(() => drawSungFn(targetCtx));
       return;
     }
 
@@ -2427,10 +2479,21 @@ function drawKaraokeRow(ctx, slotData, rowSlot, rowY, params) {
     }
 
     // 2. Sung overlay layer: smooth 5-stop S-curve feather from swept edge (1) -> unswept (0)
-    const ovOk = drawMaskedLayer(targetCtx, drawSungFn, boxW, (sctx, ox) => {
-      if (rtl) {
-        const g0 = Math.min(boxW + ox, sweepEdge + half);
-        const g1 = Math.min(g0 - 1, sweepEdge - half);
+    withSungBlend(() => {
+      const ovOk = drawMaskedLayer(targetCtx, drawSungFn, boxW, (sctx, ox) => {
+        if (rtl) {
+          const g0 = Math.min(boxW + ox, sweepEdge + half);
+          const g1 = Math.min(g0 - 1, sweepEdge - half);
+          const g = sctx.createLinearGradient(g0, 0, g1, 0);
+          g.addColorStop(0, "rgba(0,0,0,1)");
+          g.addColorStop(0.25, "rgba(0,0,0,0.88)");
+          g.addColorStop(0.5, "rgba(0,0,0,0.5)");
+          g.addColorStop(0.75, "rgba(0,0,0,0.12)");
+          g.addColorStop(1, "rgba(0,0,0,0)");
+          return g;
+        }
+        const g0 = Math.max(-ox, gradLeft);
+        const g1 = Math.max(g0 + 1, gradRight);
         const g = sctx.createLinearGradient(g0, 0, g1, 0);
         g.addColorStop(0, "rgba(0,0,0,1)");
         g.addColorStop(0.25, "rgba(0,0,0,0.88)");
@@ -2438,32 +2501,23 @@ function drawKaraokeRow(ctx, slotData, rowSlot, rowY, params) {
         g.addColorStop(0.75, "rgba(0,0,0,0.12)");
         g.addColorStop(1, "rgba(0,0,0,0)");
         return g;
-      }
-      const g0 = Math.max(-ox, gradLeft);
-      const g1 = Math.max(g0 + 1, gradRight);
-      const g = sctx.createLinearGradient(g0, 0, g1, 0);
-      g.addColorStop(0, "rgba(0,0,0,1)");
-      g.addColorStop(0.25, "rgba(0,0,0,0.88)");
-      g.addColorStop(0.5, "rgba(0,0,0,0.5)");
-      g.addColorStop(0.75, "rgba(0,0,0,0.12)");
-      g.addColorStop(1, "rgba(0,0,0,0)");
-      return g;
-    });
-    if (!ovOk) {
-      if (rtl) {
-        drawHardClip(drawSungFn, sweepEdge, fullRight, 1);
-      } else {
-        const coreEnd = Math.max(fullLeft, gradLeft);
-        if (coreEnd > fullLeft) drawHardClip(drawSungFn, fullLeft, coreEnd, 1);
-        const span = Math.max(1, gradRight - gradLeft);
-        const N = 16;
-        for (let k = 0; k < N; k++) {
-          const sx0 = gradLeft + (span * k) / N;
-          const sx1 = (k === N - 1 ? gradRight : gradLeft + (span * (k + 1)) / N) + 0.6;
-          drawHardClip(drawSungFn, sx0, sx1, 1 - smoothstep((k + 0.5) / N));
+      });
+      if (!ovOk) {
+        if (rtl) {
+          drawHardClip(drawSungFn, sweepEdge, fullRight, 1);
+        } else {
+          const coreEnd = Math.max(fullLeft, gradLeft);
+          if (coreEnd > fullLeft) drawHardClip(drawSungFn, fullLeft, coreEnd, 1);
+          const span = Math.max(1, gradRight - gradLeft);
+          const N = 16;
+          for (let k = 0; k < N; k++) {
+            const sx0 = gradLeft + (span * k) / N;
+            const sx1 = (k === N - 1 ? gradRight : gradLeft + (span * (k + 1)) / N) + 0.6;
+            drawHardClip(drawSungFn, sx0, sx1, 1 - smoothstep((k + 0.5) / N));
+          }
         }
       }
-    }
+    });
   };
 
   // Legato-bridged & velocity-equalized word spans (matching Kara Studio's uniform pacing)
@@ -2680,13 +2734,18 @@ function drawKaraokeRow(ctx, slotData, rowSlot, rowY, params) {
         if (!isPreRoll && lEff.enabled && p > 0) {
           const wordFeather = Math.min(featherMaxPx * 0.85, Math.max(6 * scaleRatio, wm.w * 0.35));
           const wordSweepX = isSoft && p < 0.999 ? -wordFeather * 0.35 + p * (wm.w + wordFeather * 0.7) : wm.w * p;
-          const drawWordSung = (c2) => {
-            drawMultiStrokeText(
-              c2, wm.text, 0, 0, lEff.fill, lEff.stroke1, lEff.stroke2, lEff.stroke3,
-              lSub.shadow, fontPx, strokeUnitPx, strokeScaleFactor, scaleRatio,
-              { is3DCinema, overlayScope: lEff.overlayScope, skipShadow: !maskBaseOut, boxWidth: wm.w }
-            );
-          };
+          const drawWordSung = applySungModifiers(
+            (c2) => {
+              drawMultiStrokeText(
+                c2, wm.text, 0, 0, lEff.fill, lEff.stroke1, lEff.stroke2, lEff.stroke3,
+                lSub.shadow, fontPx, strokeUnitPx, strokeScaleFactor, scaleRatio,
+                { is3DCinema, overlayScope: lEff.overlayScope, skipShadow: !maskBaseOut, boxWidth: wm.w }
+              );
+            },
+            lSub.fill,
+            wm.text,
+            wm.w
+          );
           drawBaseAndSungPair(ctx, drawWordBase, drawWordSung, wordSweepX, wm.w, p >= 0.999, isRtl);
         } else {
           drawWordBase(ctx);
@@ -2781,13 +2840,18 @@ function drawKaraokeRow(ctx, slotData, rowSlot, rowY, params) {
       if (!isPreRoll && lEff.enabled && p > 0) {
         const wordFeather = Math.min(featherMaxPx * 0.85, Math.max(6 * scaleRatio, wm.w * 0.35));
         const wordSweepX = isSoft && p < 0.999 ? -wordFeather * 0.35 + p * (wm.w + wordFeather * 0.7) : wm.w * p;
-        const drawWordSung = (c2) => {
-          drawMultiStrokeText(
-            c2, wm.text, 0, 0, lEff.fill, lEff.stroke1, lEff.stroke2, lEff.stroke3,
-            lSub.shadow, fontPx, strokeUnitPx, strokeScaleFactor, scaleRatio,
-            { is3DCinema, overlayScope: lEff.overlayScope, skipShadow: !maskBaseOut, boxWidth: wm.w }
-          );
-        };
+        const drawWordSung = applySungModifiers(
+          (c2) => {
+            drawMultiStrokeText(
+              c2, wm.text, 0, 0, lEff.fill, lEff.stroke1, lEff.stroke2, lEff.stroke3,
+              lSub.shadow, fontPx, strokeUnitPx, strokeScaleFactor, scaleRatio,
+              { is3DCinema, overlayScope: lEff.overlayScope, skipShadow: !maskBaseOut, boxWidth: wm.w }
+            );
+          },
+          lSub.fill,
+          wm.text,
+          wm.w
+        );
         drawBaseAndSungPair(ctx, drawWordBase, drawWordSung, wordSweepX, wm.w, p >= 0.999, isRtl);
         if (runStyle === "apple-sing" && env > 0.05) {
           ctx.save();
@@ -2830,24 +2894,29 @@ function drawKaraokeRow(ctx, slotData, rowSlot, rowY, params) {
     );
   };
 
-  const rawDrawLineSung = (target) => {
-    drawMultiStrokeText(
-      target,
-      fullLineText,
-      0,
-      0,
-      lEff.fill,
-      lEff.stroke1,
-      lEff.stroke2,
-      lEff.stroke3,
-      lSub.shadow,
-      fontPx,
-      strokeUnitPx,
-      strokeScaleFactor,
-      scaleRatio,
-      { is3DCinema, overlayScope: lEff.overlayScope, skipShadow: !maskBaseOut, boxWidth: textTotalW, wordSegments: wordMetrics }
-    );
-  };
+  const rawDrawLineSung = applySungModifiers(
+    (target) => {
+      drawMultiStrokeText(
+        target,
+        fullLineText,
+        0,
+        0,
+        lEff.fill,
+        lEff.stroke1,
+        lEff.stroke2,
+        lEff.stroke3,
+        lSub.shadow,
+        fontPx,
+        strokeUnitPx,
+        strokeScaleFactor,
+        scaleRatio,
+        { is3DCinema, overlayScope: lEff.overlayScope, skipShadow: !maskBaseOut, boxWidth: textTotalW, wordSegments: wordMetrics }
+      );
+    },
+    lSub.fill,
+    wordMetrics,
+    textTotalW
+  );
 
   // Pre-rendered per-line static bitmap cache: bakes multi-stroke + blur + drop-shadow ONCE per line
   // instead of re-rasterizing 21+ stroked paths & Gaussian blurs on all ~180 frames of a line!
@@ -3774,11 +3843,36 @@ export function drawKaraokeFrame(ctx, state = {}, t = 0, width = 1920, height = 
     }
   }
 
-  // Draw Row 1 & Row 2
-  if (topSlot) {
+  // Draw Row 1 & Row 2 (honoring effects.showingScope: all-rows | current-rows | actor-rows)
+  const showingScope = baseResolved.effects?.showingScope || "all-rows";
+  let showTop = Boolean(topSlot);
+  let showBot = Boolean(!isOneRow && bottomSlot);
+  if (showingScope === "current-rows" && showTop && showBot) {
+    const topAct = !topSlot.isPreRoll && effT >= (topSlot.singStart ?? topSlot.line?.startTime ?? 0) - 0.02;
+    const botAct = !bottomSlot.isPreRoll && effT >= (bottomSlot.singStart ?? bottomSlot.line?.startTime ?? 0) - 0.02;
+    if (topAct && !botAct) showBot = false;
+    else if (botAct && !topAct) showTop = false;
+    else if (!topAct && !botAct) {
+      const topS = Number(topSlot.singStart ?? topSlot.line?.startTime ?? Infinity);
+      const botS = Number(bottomSlot.singStart ?? bottomSlot.line?.startTime ?? Infinity);
+      if (topS <= botS) showBot = false;
+      else showTop = false;
+    }
+  } else if (showingScope === "actor-rows" && showTop && showBot) {
+    const topAct = !topSlot.isPreRoll && effT >= (topSlot.singStart ?? topSlot.line?.startTime ?? 0) - 0.02;
+    const botAct = !bottomSlot.isPreRoll && effT >= (bottomSlot.singStart ?? bottomSlot.line?.startTime ?? 0) - 0.02;
+    const refSlot = topAct ? topSlot : botAct ? bottomSlot : (Number(topSlot.singStart ?? 0) <= Number(bottomSlot.singStart ?? 0) ? topSlot : bottomSlot);
+    const refActor = String(refSlot.line?.actorName || refSlot.line?.role || "").trim().toLowerCase();
+    const topActor = String(topSlot.line?.actorName || topSlot.line?.role || "").trim().toLowerCase();
+    const botActor = String(bottomSlot.line?.actorName || bottomSlot.line?.role || "").trim().toLowerCase();
+    if (topActor !== refActor) showTop = false;
+    if (botActor !== refActor) showBot = false;
+  }
+
+  if (showTop) {
     drawKaraokeRow(ctx, topSlot, "row1", row1Y, row1Params);
   }
-  if (!isOneRow && bottomSlot) {
+  if (showBot) {
     drawKaraokeRow(ctx, bottomSlot, "row2", row2Y, row2Params);
   }
 

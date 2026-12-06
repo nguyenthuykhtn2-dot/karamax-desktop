@@ -874,7 +874,25 @@ export async function prepareSkiaVideoPlan({
     const nextInputIdx = 2;
     const pipeIdx = 1;
 
-    if (useCuda) {
+    const FFMPEG_BLEND_MODES = {
+      darken: "darken",
+      lighten: "lighten",
+      screen: "screen",
+      multiply: "multiply",
+      overlay: "overlay",
+      "soft-light": "softlight",
+      "hard-light": "hardlight",
+      "color-dodge": "dodge",
+      "color-burn": "burn",
+      difference: "difference",
+      exclusion: "exclusion"
+    };
+    const effBm = String(resolvedStyle?.effects?.blendMode || "normal").toLowerCase();
+    const subBm = String(resolvedStyle?.subtitle?.blendMode || "normal").toLowerCase();
+    const activeBm = effBm !== "normal" ? effBm : subBm;
+    const ffBlend = !isAlpha && FFMPEG_BLEND_MODES[activeBm] ? FFMPEG_BLEND_MODES[activeBm] : null;
+
+    if (useCuda && !ffBlend) {
       const fit = computeEvenFitBox(visualWidth, visualHeight, W, H);
       const cudaColorParams = "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709";
       const bgStages = ["setsar=1", "format=yuv420p", cudaColorParams, "hwupload_cuda"];
@@ -899,6 +917,17 @@ export async function prepareSkiaVideoPlan({
     const bgStages = [];
     if (cleanScale) bgStages.push(cleanScale);
     bgStages.push(`fps=${outFps}`, "setsar=1");
+
+    if (ffBlend) {
+      return {
+        useCuda: false,
+        outputFormat: "rgba_straight",
+        videoInputArgs,
+        videoFilterBase: `[0:v]${bgStages.join(",")},format=gbrp,split=2[bg_main][bg_crop];[bg_crop]crop=${W}:${bandH}:0:${bandY}[bg_band];[${pipeIdx}:v]format=rgba,split=2[ov_rgb_src][ov_a];[ov_rgb_src]format=gbrp[ov_rgb];[ov_a]alphaextract[mask];[bg_band][ov_rgb]blend=all_mode=${ffBlend}:eof_action=pass[blended];[blended][mask]alphamerge[ov_final];[bg_main][ov_final]overlay=0:${bandY}:format=auto:eof_action=pass,format=yuv420p,setsar=1[vbase]`,
+        nextInputIdx
+      };
+    }
+
     return {
       useCuda: false,
       outputFormat: usePremultipliedCpu ? "rgba_premul" : "rgba_straight",
