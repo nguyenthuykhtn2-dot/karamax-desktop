@@ -29,7 +29,6 @@ from ctc_common import (  # noqa: E402
     bootstrap_runtime_paths,
     calibrate_ctc_word_confidence,
     classify_vi_coda,
-    compute_mms_emissions_chunked,
     compute_vocal_rms_10ms,
     compute_wav2vec2_emissions_chunked,
     detect_leading_dead_silence_onset,
@@ -42,7 +41,6 @@ from ctc_common import (  # noqa: E402
     load_ctc_backend,
     progress_callback_scope,
     recompute_line_confidence,
-    romanize_token_for_mms,
     set_progress_callback,
     set_progress_emitter,
     snap_and_regularize_line_syllables,
@@ -1589,10 +1587,7 @@ def run_ctc_forced_alignment(
                     wet_pad_hi = min(len(wet_audio) / float(sr), r_et + 1.5)
                     wet_infer = wet_audio[int(wet_pad_lo * sr) : int(wet_pad_hi * sr)]
                     if len(wet_infer) >= int(sr * 0.25):
-                        if engine_tag in ("wav2vec2_vi", "lyric_align_vi"):
-                            wet_em, wet_fsec = compute_wav2vec2_emissions_chunked(wet_infer, model, device)
-                        else:
-                            wet_em, wet_fsec = compute_mms_emissions_chunked(wet_infer, model, device)
+                        wet_em, wet_fsec = compute_wav2vec2_emissions_chunked(wet_infer, model, device)
                         wet_rms, wet_hop = compute_vocal_rms_10ms(wet_audio, sr)
                         wet_lines = align_closed_window_lines(
                             line_texts=texts,
@@ -2441,12 +2436,12 @@ def run_ctc_forced_alignment(
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="KaraStudio AI — CTC Forced Aligner (Wav2Vec2-VN / MMS_FA)")
+    parser = argparse.ArgumentParser(description="Karamax — Commercial CTC Forced Aligner (Wav2Vec2-VN [NT 30K] / Wav2Vec2-EN)")
     parser.add_argument("--vocals", required=True, help="Path to isolated vocals.wav or vocals_dry.wav")
     parser.add_argument("--lines-json", default=None, help="Path to input JSON lines")
     parser.add_argument("--output-json", required=True, help="Path to output aligned JSON lines")
     parser.add_argument("--mode", choices=["anchored", "plain", "region", "stanzas"], default="anchored")
-    parser.add_argument("--ctc-engine", choices=["auto", "wav2vec2_vi", "lyric_align_vi", "mms_fa"], default="auto")
+    parser.add_argument("--ctc-engine", choices=["auto", "wav2vec2_vi", "wav2vec2_en"], default="auto")
     parser.add_argument("--ktv-lead-ms", type=float, default=15.0, help="KTV consonant-onset lead in ms (default 15ms)")
     parser.add_argument("--region-start", type=float, default=None, help="Start time (sec) for --mode region")
     parser.add_argument("--region-end", type=float, default=None, help="End time (sec) for --mode region")

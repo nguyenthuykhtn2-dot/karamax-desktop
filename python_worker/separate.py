@@ -653,37 +653,9 @@ def build_dry_vocal_stem(
                     )
                     pre_dereverb_vocals = cur_vocals
                     tags.append(f"roformer_voc_{dev}")
-
-            # Step 2B (RoFormer): SOTA De-Reverb Anvuew (SDR 19.17 dB)
-            dr_start = (
-                pct_start + (pct_end - pct_start) // 2
-                if (source_mix is not None and not stage1_is_roformer)
-                else pct_start
-            )
-            rf_dr_ckpt = resolve_roformer_checkpoint(
-                project_root,
-                SHARED_MODELS_ROOT,
-                "dereverb_anvuew_1917",
-                allow_download=allow_download,
-                progress_cb=emit_progress,
-                progress_pct=dr_start,
-            )
-            if rf_dr_ckpt is not None:
-                cur_vocals, dev = run_mel_band_roformer_inference(
-                    cur_vocals,
-                    rf_dr_ckpt,
-                    "dereverb_anvuew_1917",
-                    pct_start=dr_start,
-                    pct_end=pct_end - 2,
-                    stage_label="Mel-Band RoFormer De-Reverb (19.2dB)",
-                    progress_cb=emit_progress,
-                    model_cache=roformer_cache,
-                    max_cached_models=roformer_max_cache,
-                )
-                used_neural_dereverb = True
-                tags.append(f"roformer_dereverb_{dev}")
+            # Step 2B below applies MIT UVR-MDX Reverb_HQ_By_FoxJoy + Mid-Side DSP de-reverb.
         except Exception as rf_err:
-            emit_progress(pct_start + 1, f"RoFormer De-Reverb fallback -> UVR-MDX ({rf_err})")
+            emit_progress(pct_start + 1, f"RoFormer Vocal fallback -> UVR-MDX ({rf_err})")
 
     # Fallback / MDX Step 2A: Direct Lead Vocal Extraction (Voc_FT) when RoFormer vocal didn't run
     if not used_neural_dereverb and source_mix is not None and not stage1_is_roformer and not any("roformer_voc" in t for t in tags):

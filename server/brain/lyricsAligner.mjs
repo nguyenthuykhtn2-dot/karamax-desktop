@@ -148,7 +148,11 @@ function extractLyricsVnSongFromHtml(html, url) {
     sourceUrl: url
   };
 }
+function isLyricsVnScraperBlocked() {
+  return process.env.KARASTUDIO_COMMERCIAL_MODE === "1" && process.env.KARASTUDIO_ALLOW_HTML_SCRAPERS !== "1";
+}
 async function searchLyricsVnUrlsInternal(query, timeoutMs = 5500, tempDir, cacheOptions) {
+  if (isLyricsVnScraperBlocked()) return { urls: [], transientError: false };
   const q = (query || "").trim();
   if (!q) return { urls: [], transientError: false };
   const nowMs = cacheOptions?.now ? cacheOptions.now() : Date.now();
@@ -314,6 +318,7 @@ function pickDiverseWhisperPhrases(whisperLines, maxCount = 4) {
   return picked;
 }
 async function fetchLyricsVn(songHint, tempDir, whisperLines = [], options = {}) {
+  if (isLyricsVnScraperBlocked()) return null;
   if (!songHint && whisperLines.length === 0) return null;
   const { title, rawParts } = extractSongMetadata(songHint);
   const queries = [];

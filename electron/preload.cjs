@@ -22,6 +22,9 @@ const electronAPI = {
   saveAudioDialog: (defaultName, format = "mp3") => electron.ipcRenderer.invoke("dialog:saveAudio", defaultName, format),
   openExplorer: (targetPath) => electron.ipcRenderer.invoke("shell:openExplorer", targetPath),
   openExternal: (url) => electron.ipcRenderer.invoke("shell:openExternal", url),
+  openLogsFolder: () => electron.ipcRenderer.invoke("shell:openLogsFolder"),
+  encryptSecret: (plaintext) => electron.ipcRenderer.invoke("secrets:encrypt", plaintext),
+  decryptSecret: (encryptedB64) => electron.ipcRenderer.invoke("secrets:decrypt", encryptedB64),
   getPathForFile: (file) => {
     try {
       if (electron.webUtils && typeof electron.webUtils.getPathForFile === "function") {

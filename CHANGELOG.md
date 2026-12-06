@@ -24,8 +24,10 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 - Bổ sung file log backend xoay vòng 5 MB tại `%APPDATA%\KaraStudioAI_Data\logs\backend.log`, giới hạn 3 lần restart/60s, chờ `/api/system/health` trước khi mở cửa sổ, sửa `cleanQuit()` chờ `/api/system/shutdown`, khóa `F12` ở bản production.
 - Bổ sung `uncaughtException`, `unhandledRejection`, Express error middleware, giới hạn `jobProgressMap` ≤ 100 mục, dọn dẹp `uploads/` + `proxy_cache/`, và cờ `KARASTUDIO_COMMERCIAL_MODE=1` tắt cào HTML lyric bên thứ ba.
 
-### Dọn dẹp
+### Dọn dẹp & Loại bỏ Framework Phi Thương Mại
 - Di chuyển `MODELS_NT_30K_BACKUP` (2,75 GB), `resources/app/backups` (10,3 MB) và 21 file `.bak*` ra khỏi cây chạy thật sang thư mục backup riêng.
+- Xóa triệt để toàn bộ framework/model không được phép thương mại khỏi Karamax: `sherpa_aligner.py` (`CC-BY-NC-ND-4.0`), `Meta MMS_FA` (`CC-BY-NC-4.0`), `nguyenvulebinh/lyric-alignment` + `vi_spoken_norm.py` + `lyric_align_read_map.json` (`CC-BY-NC-4.0`), và `dereverb_mel_band_roformer_anvuew` (`GPL-3.0`, thay bằng nhánh MIT `UVR-MDX Reverb_HQ_By_FoxJoy` + DSP).
+- Sửa lỗi quy đổi đường dẫn tương đối trong `get_custom_trained_models_cfg()` để `[NT 30K]` luôn tự nạp đúng 100% bất kể thư mục làm việc hiện tại.
 
 ---
 

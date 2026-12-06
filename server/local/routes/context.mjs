@@ -4,6 +4,13 @@ import { buildPythonWorkerEnv, detectHardwareProfile, resolvePythonBinary } from
 import { ProjectWorkspaceStore } from "../projects.mjs";
 import { DaemonCancelledError, PythonDaemonManager } from "../pythonDaemon.mjs";
 import { AsyncSemaphore } from "../semaphore.mjs";
+import {
+  decryptSecretValue,
+  encryptSecretValue,
+  hasMasterSecretKey,
+  isEncryptedSecret,
+  writeFileAtomicUtf8
+} from "../secretStore.mjs";
 import { cleanTemp } from "../tempGc.mjs";
 import { TemplateStore } from "../templates.mjs";
 import { ParallelPrefetchManager, resolveElevenLabsModel } from "#runtime/parallelPipeline.mjs";
@@ -112,6 +119,39 @@ function createServerContext(options) {
     }
     return out;
   }
+  const ALLOWED_CONFIG_KEYS = /* @__PURE__ */ new Set([
+    "exportDir",
+    "whisperModel",
+    "ctcEngine",
+    "vocalEngine",
+    "ktvLeadMs",
+    "enableDryVocal",
+    "stemFormat",
+    "enableCtcPhraseSpotter",
+    "useGeminiAudio",
+    "geminiMode",
+    "geminiApiKey",
+    "geminiModel",
+    "useElevenLabsScribe",
+    "elevenLabsApiKey",
+    "elevenLabsModel",
+    "parallelPipelineEnabled",
+    "cloudFastSkipCtc",
+    "smartFuseCustomLyrics",
+    "enableSelfCorrection",
+    "enableSelfLearning",
+    "enableCloudDistillation",
+    "savedGlobalActors",
+    "cloudApiUrl"
+  ]);
+  function writeConfigAtomicEncrypted(cfgObj) {
+    const toDisk = {
+      ...cfgObj,
+      geminiApiKey: cfgObj.geminiApiKey ? encryptSecretValue(cfgObj.geminiApiKey) : "",
+      elevenLabsApiKey: cfgObj.elevenLabsApiKey ? encryptSecretValue(cfgObj.elevenLabsApiKey) : ""
+    };
+    writeFileAtomicUtf8(configPath, JSON.stringify(toDisk, null, 2));
+  }
   function loadConfig() {
     const defaults = {
       exportDir: defaultExportDir,
@@ -138,12 +178,27 @@ function createServerContext(options) {
     };
     try {
       if (fs12.existsSync(configPath)) {
-        const merged = { ...defaults, ...JSON.parse(fs12.readFileSync(configPath, "utf8")) };
+        const rawDisk = JSON.parse(fs12.readFileSync(configPath, "utf8"));
+        const rawGemini = String(rawDisk?.geminiApiKey || "");
+        const rawEleven = String(rawDisk?.elevenLabsApiKey || "");
+        const merged = { ...defaults, ...rawDisk };
+        merged.geminiApiKey = decryptSecretValue(rawGemini);
+        merged.elevenLabsApiKey = decryptSecretValue(rawEleven);
         merged.geminiModel = resolveActiveGeminiModel(merged.geminiModel);
         merged.elevenLabsModel = resolveElevenLabsModel(merged.elevenLabsModel);
         merged.stemFormat = normalizeStemFormat(merged.stemFormat);
         if (merged.useGeminiAudio && merged.useElevenLabsScribe) {
           merged.useElevenLabsScribe = false;
+        }
+        // Auto-migrate legacy plaintext BYOK API keys to AES-256-GCM when DPAPI master key is available
+        if (hasMasterSecretKey()) {
+          const needsMigrate = (rawGemini.trim() && !isEncryptedSecret(rawGemini)) || (rawEleven.trim() && !isEncryptedSecret(rawEleven));
+          if (needsMigrate) {
+            try {
+              writeConfigAtomicEncrypted(merged);
+            } catch {
+            }
+          }
         }
         cachedGeminiApiKey = String(merged.geminiApiKey || "");
         cachedElevenLabsApiKey = String(merged.elevenLabsApiKey || "");
@@ -158,9 +213,13 @@ function createServerContext(options) {
   function saveConfig(patch) {
     const current = loadConfig();
     const safePatchObj = patch && typeof patch === "object" && !Array.isArray(patch) ? patch : {};
-    const { clearGeminiApiKey, clearElevenLabsApiKey, ...cleanPatch } = safePatchObj;
-    delete cleanPatch.hasGeminiApiKey;
-    delete cleanPatch.hasElevenLabsApiKey;
+    const { clearGeminiApiKey, clearElevenLabsApiKey } = safePatchObj;
+    const cleanPatch = {};
+    for (const [key, val] of Object.entries(safePatchObj)) {
+      if (ALLOWED_CONFIG_KEYS.has(key)) {
+        cleanPatch[key] = val;
+      }
+    }
     let nextGeminiKey = current.geminiApiKey || "";
     if (clearGeminiApiKey === true) {
       nextGeminiKey = "";
@@ -195,7 +254,7 @@ function createServerContext(options) {
     merged.stemFormat = normalizeStemFormat(merged.stemFormat);
     cachedGeminiApiKey = String(merged.geminiApiKey || "");
     cachedElevenLabsApiKey = String(merged.elevenLabsApiKey || "");
-    fs12.writeFileSync(configPath, JSON.stringify(merged, null, 2), "utf8");
+    writeConfigAtomicEncrypted(merged);
     return merged;
   }
   const prefetchManager = new ParallelPrefetchManager();
@@ -298,7 +357,16 @@ data: ${JSON.stringify(event)}
         updatedAt: now
       };
       nextState = { ...prev, ...safePatch, updatedAt: now };
+      // Refresh insertion order and cap jobProgressMap at 100 entries to prevent unbounded RAM growth
+      if (jobProgressMap.has(jobId)) {
+        jobProgressMap.delete(jobId);
+      }
       jobProgressMap.set(jobId, nextState);
+      while (jobProgressMap.size > 100) {
+        const oldestKey = jobProgressMap.keys().next().value;
+        if (oldestKey === void 0) break;
+        jobProgressMap.delete(oldestKey);
+      }
     } else {
       nextState = {
         jobId: "",

@@ -12,7 +12,7 @@ import fs7 from "fs";
 import path8 from "path";
 
 export function registerAiRegionRoutes(router, ctx, runners) {
-  const { runSherpaAligner, formatOfflineAsrLabel, runWhisperAligner, runTargetedHoleWhisper, ensureDryVocalsForAi, runCtcPhraseSpotter, runCtcForcedAligner, resolveBeatAudioPath } = runners;
+  const { formatOfflineAsrLabel, runWhisperAligner, runTargetedHoleWhisper, ensureDryVocalsForAi, runCtcPhraseSpotter, runCtcForcedAligner, resolveBeatAudioPath } = runners;
   router.post("/api/ai/prefetch-start", (req, res) => {
     try {
       const body = req.body || {};
@@ -484,20 +484,11 @@ export function registerAiRegionRoutes(router, ctx, runners) {
           maxScopedWords: 96,
           maxFallbackWords: 140
         });
-        const wantSherpa = selectedModel === "sherpa-vi-30m" || String(req.body?.asrEngine || "") === "sherpa-vi-30m";
+        const wModel = selectedModel === "sherpa-vi-30m" ? "large-v3-turbo" : selectedModel;
         let offlineLines = null;
         let offlineOffset = clipStart;
-        let offlineEngine = formatOfflineAsrLabel(selectedModel);
-        if (wantSherpa) {
-          const sRes = await runSherpaAligner(effectiveAsrClipPath, jobId).catch(() => null);
-          if (sRes && sRes.length > 0) {
-            offlineLines = sRes;
-            offlineOffset = clipStart;
-            offlineEngine = "Sherpa-ONNX Zipformer-VI";
-          }
-        }
+        let offlineEngine = formatOfflineAsrLabel(wModel);
         if (!offlineLines) {
-          const wModel = wantSherpa ? "medium" : selectedModel;
           offlineEngine = formatOfflineAsrLabel(wModel);
           const holeSpecs = [];
           const chunkSpan = 18;
@@ -1075,7 +1066,7 @@ export function registerAiRegionRoutes(router, ctx, runners) {
       return res.json({
         success: true,
         elapsedSeconds: ((Date.now() - tStart) / 1e3).toFixed(1),
-        modelUsed: `Stanza Anchor CTC (${effectiveEngine === "mms_fa" ? "MMS_FA" : effectiveEngine === "lyric_align_vi" ? "Lyric-Align Large-VI" : "Wav2Vec2-VN / MMS_FA"} \xB120ms)`,
+        modelUsed: `Stanza Anchor CTC (${effectiveEngine === "wav2vec2_en" ? "Wav2Vec2-EN" : "Wav2Vec2-VN [NT]"} \xB120ms)`,
         lines: normalized
       });
     } catch (err) {
@@ -1135,7 +1126,7 @@ export function registerAiRegionRoutes(router, ctx, runners) {
       return res.json({
         success: true,
         elapsedSeconds: ((Date.now() - tStart) / 1e3).toFixed(1),
-        modelUsed: `CTC Forced Alignment (${effectiveEngine === "mms_fa" ? "MMS_FA" : effectiveEngine === "lyric_align_vi" ? "Lyric-Align Large-VI" : "Wav2Vec2-VN / MMS_FA"} \xB120ms, ${alignMode})`,
+        modelUsed: `CTC Forced Alignment (${effectiveEngine === "wav2vec2_en" ? "Wav2Vec2-EN" : "Wav2Vec2-VN [NT]"} \xB120ms, ${alignMode})`,
         lines: normalized
       });
     } catch (err) {

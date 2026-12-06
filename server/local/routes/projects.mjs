@@ -145,7 +145,9 @@ function createProjectsRouter(ctx) {
   };
   const writeIntroPresetsSafe = (list) => {
     fs.mkdirSync(path20.dirname(introPresetsFile), { recursive: true });
-    fs.writeFileSync(introPresetsFile, JSON.stringify({ version: 1, updatedAt: Date.now(), presets: list }, null, 2), "utf8");
+    const tmpFile = `${introPresetsFile}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmpFile, JSON.stringify({ version: 1, updatedAt: Date.now(), presets: list }, null, 2), "utf8");
+    fs.renameSync(tmpFile, introPresetsFile);
   };
   router.get("/api/intro-presets", (_req, res) => {
     try {
@@ -261,7 +263,8 @@ function createProjectsRouter(ctx) {
       const templates = ctx.templateStore.listTemplates(config.templatesDir);
       return res.json({ ok: true, config, templates });
     } catch (err) {
-      return res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+      const status = Number.isInteger(err?.statusCode) ? err.statusCode : 400;
+      return res.status(status).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
     }
   });
   router.post("/api/templates/default", (req, res) => {

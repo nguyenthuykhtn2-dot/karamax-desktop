@@ -255,7 +255,11 @@ async function fetchLoiNhacSongPageCached(item, tempDir, timeoutMs = 4500, cache
   }
   return cand;
 }
+function isHtmlScrapersBlocked() {
+  return process.env.KARASTUDIO_COMMERCIAL_MODE === "1" && process.env.KARASTUDIO_ALLOW_HTML_SCRAPERS !== "1";
+}
 async function searchLoiNhacSongCandidates(query, tempDir, options = {}) {
+  if (isHtmlScrapersBlocked()) return [];
   const q = (query || "").trim();
   if (!q) return [];
   const items = await loadLoiNhacSongIndex(tempDir);
@@ -273,6 +277,7 @@ async function searchLoiNhacSongCandidates(query, tempDir, options = {}) {
   return pages.filter((c) => Boolean(c));
 }
 async function fetchLoiNhacSong(songHint, tempDir, whisperLines = [], options = {}) {
+  if (isHtmlScrapersBlocked()) return null;
   if (!songHint && whisperLines.length === 0) return null;
   const items = await loadLoiNhacSongIndex(tempDir);
   if (items.length === 0) return null;

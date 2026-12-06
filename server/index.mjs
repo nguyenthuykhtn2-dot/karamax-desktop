@@ -1,4 +1,5 @@
 import cors from "cors";
+import crypto from "crypto";
 import express from "express";
 import fs from "fs";
 import path from "path";
@@ -15,8 +16,35 @@ import { createAiAlignRouter } from "#align-router";
 
 const SAYASUB_NOT_FOUND_ERROR = "Kh\xF4ng t\xECm th\u1EA5y tr\xECnh m\u1EDF t\u1EC7p (SayaSub2.exe) tr\xEAn m\xE1y.";
 
+export function isAllowedLocalOrigin(origin) {
+  if (!origin || origin === "null") return true;
+  if (origin.startsWith("file://")) return true;
+  return /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(origin);
+}
+
+function createAppTokenAuthMiddleware(expectedToken) {
+  const tokenStr = String(expectedToken || "").trim();
+  const skipAuth = process.env.KARASTUDIO_DEV_NO_AUTH === "1" || !tokenStr;
+  const expectedBuf = tokenStr ? Buffer.from(tokenStr, "utf8") : null;
+
+  return (req, res, next) => {
+    if (skipAuth || req.method === "OPTIONS") return next();
+    const rawHeader = req.headers["x-app-token"];
+    const provided = Array.isArray(rawHeader) ? String(rawHeader[0] || "") : String(rawHeader || "");
+    if (!provided || !expectedBuf) {
+      return res.status(401).json({ ok: false, error: "Unauthorized: missing X-App-Token" });
+    }
+    const providedBuf = Buffer.from(provided, "utf8");
+    if (providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {
+      return res.status(401).json({ ok: false, error: "Unauthorized: invalid X-App-Token" });
+    }
+    return next();
+  };
+}
+
 function createServerApp(options) {
   const projectRoot = options?.projectRoot || process.env.KARASTUDIO_PROJECT_ROOT || path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const apiToken = options?.apiToken !== void 0 ? options.apiToken : process.env.KARASTUDIO_API_TOKEN || "";
   const ctx = createServerContext({
     projectRoot,
     sayaSubNotFoundError: SAYASUB_NOT_FOUND_ERROR
@@ -24,8 +52,16 @@ function createServerApp(options) {
 
   const app = express();
   app.use(cors({
+    origin: (origin, callback) => {
+      if (isAllowedLocalOrigin(origin)) return callback(null, true);
+      return callback(null, false);
+    },
     exposedHeaders: ["Content-Range", "Accept-Ranges", "X-Sample-Rate", "X-Channels", "X-Samples-Count"]
   }));
+
+  const authMiddleware = createAppTokenAuthMiddleware(apiToken);
+  app.use(["/api", "/temp", "/output"], authMiddleware);
+
   app.use(express.json({ limit: "50mb" }));
   app.use(express.text({ limit: "50mb", type: "text/plain" }));
   app.use(express.urlencoded({ extended: true, limit: "50mb" }));
@@ -56,6 +92,21 @@ function createServerApp(options) {
   app.use(createExportRouter(ctx));
   app.use(createStreamExportRouter(ctx));
 
+  // Global Express 4-arg error middleware (prevents leaking raw stack traces or crashing process)
+  app.use((err, _req, res, _next) => {
+    const status = Number.isInteger(err?.statusCode)
+      ? err.statusCode
+      : Number.isInteger(err?.status)
+        ? err.status
+        : 500;
+    const rawMsg = err instanceof Error ? err.message : String(err || "Internal server error");
+    const safeMsg = typeof ctx.redactSecretText === "function" ? ctx.redactSecretText(rawMsg) : rawMsg;
+    console.error(`[Karamax Backend Error ${status}]`, safeMsg);
+    if (!res.headersSent) {
+      res.status(status).json({ ok: false, error: safeMsg });
+    }
+  });
+
   return {
     app,
     projectRoot: ctx.projectRoot,
@@ -69,6 +120,13 @@ function createServerApp(options) {
 
 const isDirectRun = process.argv[1] && path.resolve(process.argv[1]).toLowerCase() === path.resolve(fileURLToPath(import.meta.url)).toLowerCase();
 if (isDirectRun) {
+  process.on("uncaughtException", (err) => {
+    console.error("[Karamax Backend] Uncaught exception:", err?.stack || err);
+  });
+  process.on("unhandledRejection", (reason) => {
+    console.error("[Karamax Backend] Unhandled rejection:", reason);
+  });
+
   const PORT = parseInt(process.env.PORT || "3008", 10);
   const instance = createServerApp();
   const server = instance.app.listen(PORT, "127.0.0.1", () => {

@@ -27,7 +27,6 @@ if str(_THIS_DIR) not in sys.path:
 from ctc_common import (  # noqa: E402
     align_word_block_detailed,
     bootstrap_runtime_paths,
-    compute_mms_emissions_chunked,
     compute_vocal_rms_10ms,
     compute_wav2vec2_emissions_chunked,
     emit_progress,
@@ -2208,7 +2207,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mode", choices=["spot-holes", "section-map", "free-decode"], required=True)
     parser.add_argument("--input-json", default=None, help="Input JSON path with holes/candidates or stanzas")
     parser.add_argument("--output-json", required=True, help="Output JSON path")
-    parser.add_argument("--ctc-engine", choices=["auto", "wav2vec2_vi", "lyric_align_vi", "mms_fa"], default="wav2vec2_vi")
+    parser.add_argument("--ctc-engine", choices=["auto", "wav2vec2_vi", "wav2vec2_en"], default="wav2vec2_vi")
     return parser
 
 

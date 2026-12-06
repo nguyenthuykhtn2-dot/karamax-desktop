@@ -17,7 +17,7 @@ import fs7 from "fs";
 import path8 from "path";
 
 export function registerAiLyricsRoute(router, ctx, runners) {
-  const { runSherpaAligner, formatOfflineAsrLabel, runWhisperAligner, runTargetedHoleWhisper, ensureDryVocalsForAi, runCtcPhraseSpotter, runAcousticRepeatMatcher, runCtcForcedAligner, resolveBeatAudioPath } = runners;
+  const { formatOfflineAsrLabel, runWhisperAligner, runTargetedHoleWhisper, ensureDryVocalsForAi, runCtcPhraseSpotter, runAcousticRepeatMatcher, runCtcForcedAligner, resolveBeatAudioPath } = runners;
   router.post(["/api/ai/lyrics-align", "/api/ai/gemini-lyrics"], async (req, res) => {
     req.setTimeout(9e5);
     res.setTimeout(9e5);
@@ -269,16 +269,9 @@ export function registerAiLyricsRoute(router, ctx, runners) {
           } catch {
           }
         }
-        const wantSherpa = selectedModel === "sherpa-vi-30m" || String(req.body?.asrEngine || "") === "sherpa-vi-30m";
+        const effectiveWhisperModel = selectedModel === "sherpa-vi-30m" ? "large-v3-turbo" : selectedModel;
         const asrPriority = effectiveIsBatch ? -5 : 10;
-        const asrPromise = wantSherpa ? runSherpaAligner(aiAudioPath, jobId, asrPriority).then((resLines) => {
-          if (resLines && resLines.length > 0) {
-            asrEngineLabel = "Sherpa-ONNX Zipformer-VI (CPU)";
-            return resLines;
-          }
-          asrEngineLabel = "Faster-Whisper (medium)";
-          return runWhisperAligner(aiAudioPath, hintJsonPath, songHint, "medium", jobId, initialHotwords || void 0, asrPriority, effectiveCtcEngine);
-        }) : runWhisperAligner(aiAudioPath, hintJsonPath, songHint, selectedModel, jobId, initialHotwords || void 0, asrPriority, effectiveCtcEngine);
+        const asrPromise = runWhisperAligner(aiAudioPath, hintJsonPath, songHint, effectiveWhisperModel, jobId, initialHotwords || void 0, asrPriority, effectiveCtcEngine);
         const [poolRes, asrRes] = await Promise.all([
           candidateFetchPromise,
           asrPromise
@@ -1170,7 +1163,7 @@ export function registerAiLyricsRoute(router, ctx, runners) {
           if (cloudGapRecoveredCount > 0) fusionNotes.push(`+${cloudGapRecoveredCount} c\xE2u t\u1EEB Cloud ASR`);
           const fusionLabel = asrEngineLabel.includes("ElevenLabs") ? "H\u1EE3p nh\u1EA5t Scribe" : asrEngineLabel.includes("Gemini") ? "H\u1EE3p nh\u1EA5t Gemini" : "H\u1EE3p nh\u1EA5t gi\u1ECDng h\xE1t";
           const fusionSuffix = fusionNotes.length > 0 ? ` \xB7 ${fusionLabel} (${fusionNotes.join(", ")})` : "";
-          methodUsed += ` + CTC (${effectiveCtcEngine === "mms_fa" ? "MMS_FA" : effectiveCtcEngine === "lyric_align_vi" ? "Lyric-Align Large-VI" : "Wav2Vec2-VN / MMS_FA"} \xB120ms${fusionSuffix})`;
+          methodUsed += ` + CTC (${effectiveCtcEngine === "wav2vec2_en" ? "Wav2Vec2-EN" : "Wav2Vec2-VN [NT]"} \xB120ms${fusionSuffix})`;
         }
       } else if (skipCtcFastCloud) {
         const fastFusionNotes = [];

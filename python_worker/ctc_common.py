@@ -31,8 +31,6 @@ def _site_package_priority(path_str: str) -> int:
         return -1
     if "python_runtime/site_packages" in norm or norm.endswith("python_runtime/site_packages"):
         return 0
-    if "sherpa_site_packages" in norm:
-        return 1
     if norm.endswith("/omnivoice") or norm == "omnivoice":
         return 2
     if "omnivoice_site_packages" in norm:
@@ -61,10 +59,9 @@ def bootstrap_runtime_paths() -> Path:
     Always enforces the safe priority order:
       0. (Optional, non-CUDA hosts only) ort_directml_site_packages (onnxruntime-directml)
       1. python_runtime/site_packages (onnxruntime_gpu 1.23.2, faster_whisper, ctranslate2)
-      2. (Optional) sherpa_site_packages (sherpa-onnx Zipformer-vi CPU fallback)
-      3. omnivoice (torch 2.8.0+cu128, torchaudio)
-      4. omnivoice/omnivoice_site_packages (transformers 5.3.0, tokenizers 0.22.2)
-      5. VieNeu/site_packages (scipy, librosa fallback — NEVER shadows onnxruntime or tokenizers)
+      2. omnivoice (torch 2.8.0+cu128, torchaudio)
+      3. omnivoice/omnivoice_site_packages (transformers 5.3.0, tokenizers 0.22.2)
+      4. VieNeu/site_packages (scipy, librosa fallback — NEVER shadows onnxruntime or tokenizers)
     """
     local_app_data = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
     shared_root = Path(
@@ -83,9 +80,6 @@ def bootstrap_runtime_paths() -> Path:
     if dml_sp.is_dir() and not _has_nvidia_gpu_fast():
         default_candidates.append(str(dml_sp))
     default_candidates.append(str(shared_root / "python_runtime" / "site_packages"))
-    sherpa_sp = shared_root / "sherpa_site_packages"
-    if sherpa_sp.is_dir():
-        default_candidates.append(str(sherpa_sp))
     default_candidates.extend([
         str(shared_root / "omnivoice"),
         str(shared_root / "omnivoice" / "omnivoice_site_packages"),
@@ -192,18 +186,25 @@ WAV2VEC2_EN_REPO = os.environ.get(
     "KARASTUDIO_WAV2VEC2_EN_REPO",
     "facebook/wav2vec2-base-960h",
 )
-LYRIC_ALIGN_VI_REPO = "nguyenvulebinh/lyric-alignment"
-VI_CTC_ENGINES = ("wav2vec2_vi", "lyric_align_vi")
+VI_CTC_ENGINES = ("wav2vec2_vi",)
 CUSTOM_MODELS_CFG_PATH = Path(__file__).resolve().parent / "custom_trained_models.json"
 
 
 def get_custom_trained_models_cfg() -> Dict[str, Any]:
-    """Reads custom_trained_models.json dynamically so user can hot-toggle custom trained models."""
+    """Reads custom_trained_models.json dynamically and resolves relative paths against python_worker/."""
     if not CUSTOM_MODELS_CFG_PATH.exists():
         return {"enabled": False}
     try:
         data = json.loads(CUSTOM_MODELS_CFG_PATH.read_text(encoding="utf-8-sig"))
-        return data if isinstance(data, dict) else {"enabled": False}
+        if not isinstance(data, dict):
+            return {"enabled": False}
+        base_dir = CUSTOM_MODELS_CFG_PATH.parent
+        for key in ("faster_whisper_dir", "wav2vec2_ctc_dir"):
+            raw = str(data.get(key) or "").strip()
+            if raw and not os.path.isabs(raw):
+                resolved = (base_dir / raw).resolve()
+                data[key] = str(resolved)
+        return data
     except Exception:
         return {"enabled": False}
 
@@ -543,23 +544,6 @@ def is_predominantly_vietnamese(lines: List[Dict[str, Any]]) -> bool:
     return total > 0 and (vi_hits / float(total)) >= 0.12
 
 
-def romanize_token_for_mms(token: str, vocab: Dict[str, int]) -> List[int]:
-    """Convert a Vietnamese / Latin / CJK word token into MMS_FA CTC label IDs."""
-    norm = unicodedata.normalize("NFD", token.lower())
-    norm = "".join(ch for ch in norm if unicodedata.category(ch) != "Mn")
-    norm = norm.replace("đ", "d")
-    ids: List[int] = []
-    star_id = vocab.get("*", 28)
-    for ch in norm:
-        if ch in vocab and ch != "-":
-            ids.append(vocab[ch])
-        elif ch.isalnum():
-            ids.append(star_id)
-    if not ids:
-        ids.append(star_id)
-    return ids
-
-
 def encode_token_for_wav2vec2_vi(token: str, vocab: Dict[str, int]) -> List[int]:
     """
     Convert a Vietnamese word token into native tonal/diacritic Wav2Vec2-VN CTC label IDs
@@ -602,101 +586,6 @@ def encode_token_for_wav2vec2_en(token: str, vocab: Dict[str, int]) -> List[int]
     return ids
 
 
-def encode_token_for_lyric_align_vi(token: str, vocab: Dict[str, int]) -> List[int]:
-    """
-    Convert a written lyric token (including numbers, times like 0h/13h, and English loanwords)
-    into Vietnamese spoken syllables via vi_spoken_norm, then encode into nguyenvulebinh/lyric-alignment
-    tonal character CTC IDs (with '|' between spoken sub-syllables of one written word).
-    """
-    try:
-        from vi_spoken_norm import normalize_word_to_spoken_vi
-
-        spoken = normalize_word_to_spoken_vi(token)
-    except Exception:
-        spoken = unicodedata.normalize("NFC", (token or "").lower().strip())
-
-    if not spoken:
-        return encode_token_for_wav2vec2_vi(token, vocab)
-
-    parts = [p for p in spoken.split() if p]
-    if len(parts) <= 1:
-        return encode_token_for_wav2vec2_vi(spoken, vocab)
-
-    sep_id = vocab.get("|", vocab.get(" ", None))
-    unk_id = vocab.get("<unk>", vocab.get("[UNK]", 94))
-    ids: List[int] = []
-    for idx, part in enumerate(parts):
-        sub_ids = encode_token_for_wav2vec2_vi(part, vocab)
-        if not sub_ids or (len(sub_ids) == 1 and sub_ids[0] == unk_id):
-            continue
-        if idx > 0 and sep_id is not None and ids:
-            ids.append(int(sep_id))
-        ids.extend(sub_ids)
-    if not ids:
-        return encode_token_for_wav2vec2_vi(token, vocab)
-    return ids
-
-
-def _build_lyric_alignment_model_class():
-    """Exact Wav2Vec2ForCTC architecture from nguyenvulebinh/lyric-alignment (model_handling.py)."""
-    from collections import OrderedDict
-    from torch import nn
-    from transformers import Wav2Vec2Model, Wav2Vec2PreTrainedModel
-    from transformers.modeling_outputs import CausalLMOutput
-
-    class LyricAlignmentWav2Vec2ForCTC(Wav2Vec2PreTrainedModel):
-        def __init__(self, config):
-            super().__init__(config)
-            self.wav2vec2 = Wav2Vec2Model(config)
-            self.dropout = nn.Dropout(config.final_dropout)
-            self.feature_transform = nn.Sequential(
-                OrderedDict(
-                    [
-                        ("linear1", nn.Linear(config.hidden_size, config.hidden_size)),
-                        ("bn1", nn.BatchNorm1d(config.hidden_size)),
-                        ("activation1", nn.LeakyReLU()),
-                        ("drop1", nn.Dropout(config.final_dropout)),
-                        ("linear2", nn.Linear(config.hidden_size, config.hidden_size)),
-                        ("bn2", nn.BatchNorm1d(config.hidden_size)),
-                        ("activation2", nn.LeakyReLU()),
-                        ("drop2", nn.Dropout(config.final_dropout)),
-                        ("linear3", nn.Linear(config.hidden_size, config.hidden_size)),
-                        ("bn3", nn.BatchNorm1d(config.hidden_size)),
-                        ("activation3", nn.LeakyReLU()),
-                        ("drop3", nn.Dropout(config.final_dropout)),
-                    ]
-                )
-            )
-            self.lm_head = nn.Linear(config.hidden_size, config.vocab_size)
-            self.post_init()
-
-        def forward(
-            self,
-            input_values,
-            attention_mask=None,
-            output_attentions=None,
-            output_hidden_states=None,
-            return_dict=None,
-        ):
-            return_dict = return_dict if return_dict is not None else self.config.use_return_dict
-            outputs = self.wav2vec2(
-                input_values,
-                attention_mask=attention_mask,
-                output_attentions=output_attentions,
-                output_hidden_states=output_hidden_states,
-                return_dict=return_dict,
-            )
-            hidden_states = self.dropout(outputs[0])
-            b_sz, t_sz, f_sz = hidden_states.size()
-            hidden_states = self.feature_transform(hidden_states.reshape(b_sz * t_sz, f_sz)).reshape(b_sz, t_sz, f_sz)
-            logits = self.lm_head(hidden_states)
-            if not return_dict:
-                return (logits,) + outputs[2:]
-            return CausalLMOutput(logits=logits, hidden_states=outputs.hidden_states, attentions=outputs.attentions)
-
-    return LyricAlignmentWav2Vec2ForCTC
-
-
 def compute_vocal_rms_10ms(audio_16k: np.ndarray, sr: int = 16000) -> Tuple[np.ndarray, float]:
     """Compute 10ms vocal-band (220Hz-3800Hz) RMS envelope for onset snapping & reverb-tail trimming."""
     from scipy.signal import butter, sosfiltfilt
@@ -719,40 +608,6 @@ def compute_vocal_rms_10ms(audio_16k: np.ndarray, sr: int = 16000) -> Tuple[np.n
     kernel = np.ones(3, dtype=np.float32) / 3.0
     rms = np.convolve(rms, kernel, mode="same").astype(np.float32)
     return rms, hop_sec
-
-
-def compute_mms_emissions_chunked(
-    waveform_16k: np.ndarray,
-    model: Any,
-    device: Any,
-    chunk_sec: float = 30.0,
-) -> Tuple[Any, float]:
-    """Compute CTC log-posterior emissions across an entire song using bounded GPU memory."""
-    import torch
-
-    sr = 16000
-    chunk_samples = int(chunk_sec * sr)
-    total_samples = len(waveform_16k)
-    emissions_list = []
-
-    with torch.inference_mode():
-        pos = 0
-        while pos < total_samples:
-            seg = waveform_16k[pos : min(total_samples, pos + chunk_samples)]
-            if len(seg) < 400:
-                break
-            wav_t = torch.from_numpy(seg).unsqueeze(0).to(device)
-            em, _ = model(wav_t)
-            log_probs = torch.log_softmax(em[0].float(), dim=-1).cpu()
-            emissions_list.append(log_probs)
-            pos += chunk_samples
-
-    if not emissions_list:
-        raise RuntimeError("Audio too short for CTC forced alignment")
-
-    full_emission = torch.cat(emissions_list, dim=0)
-    frame_sec = (total_samples / float(sr)) / float(full_emission.shape[0])
-    return full_emission, frame_sec
 
 
 def compute_wav2vec2_emissions_chunked(
@@ -832,10 +687,7 @@ def get_or_compute_ctc_emissions(
         if cache_key is not None and _EMISSION_CACHE is not None and _EMISSION_CACHE.get("key") == cache_key:
             return _EMISSION_CACHE["emission"], float(_EMISSION_CACHE["frame_sec"])
 
-    if engine_tag in ("wav2vec2_vi", "lyric_align_vi"):
-        full_emission, frame_sec = compute_wav2vec2_emissions_chunked(waveform_16k, model, device)
-    else:
-        full_emission, frame_sec = compute_mms_emissions_chunked(waveform_16k, model, device)
+    full_emission, frame_sec = compute_wav2vec2_emissions_chunked(waveform_16k, model, device)
 
     if cache_key is not None:
         with _CTC_LOCK:
@@ -898,7 +750,9 @@ def load_ctc_backend(
     use_cache: bool = True,
 ) -> Tuple[str, Any, Dict[str, int], int, Any]:
     """
-    Load either native tonal Vietnamese Wav2Vec2-VN or Meta MMS_FA.
+    Load commercial-clean CTC backend:
+      - `wav2vec2_vi`: custom-trained [NT 30K] Wav2Vec2-VN CTC (when enabled) or Apache-2.0 Vietnamese CTC
+      - `wav2vec2_en`: Apache-2.0 `facebook/wav2vec2-base-960h` for English tracks
     Caches a single active model instance in VRAM so ctc_forced_align and ctc_phrase_spotter
     share the exact same model object without redundant reloads.
     Returns (engine_tag, model, vocab, blank_id, tokenizer_fn).
@@ -909,36 +763,14 @@ def load_ctc_backend(
     use_custom_ctc = bool(custom_cfg.get("enabled")) and bool(custom_ctc_dir) and os.path.isdir(custom_ctc_dir)
 
     choice = (engine_choice or "auto").strip().lower()
-    allow_noncommercial = os.environ.get("KARASTUDIO_ALLOW_NONCOMMERCIAL", "").strip().lower() in ("1", "true", "yes")
-    want_lyric_align = choice == "lyric_align_vi" and not use_custom_ctc
-    if choice == "lyric_align_vi" and not allow_noncommercial and not use_custom_ctc:
-        raise RuntimeError(
-            "nguyenvulebinh/lyric-alignment uses a CC BY-NC 4.0 (non-commercial) license and is disabled by default "
-            "for commercial Karamax builds. Use 'wav2vec2_vi' / custom [NT 30K] CTC, or set "
-            "KARASTUDIO_ALLOW_NONCOMMERCIAL=1 for internal research only."
-        )
-    want_mms_explicit = choice == "mms_fa"
-    if want_mms_explicit and not allow_noncommercial:
-        raise RuntimeError(
-            "Meta MMS_FA uses a CC BY-NC 4.0 (non-commercial) license and is disabled by default "
-            "for commercial Karamax builds. Use 'wav2vec2_vi' / 'wav2vec2_en' / custom [NT 30K] CTC, or set "
-            "KARASTUDIO_ALLOW_NONCOMMERCIAL=1 for internal research only."
-        )
     want_en = choice == "wav2vec2_en" or (
         choice == "auto"
         and os.environ.get("KARASTUDIO_AUTO_EN_CTC", "0").strip().lower() in ("1", "true", "yes")
         and bool(lines_input)
         and not is_predominantly_vietnamese(lines_input)
     )
-    # Default 'auto' strictly prefers commercial-safe wav2vec2_vi (or custom [NT 30K] CTC),
-    # never silently falling back to CC BY-NC MMS_FA.
-    want_vi = (not want_en) and (want_lyric_align or choice in ("wav2vec2_vi", "auto") or use_custom_ctc)
-    target_engine = (
-        "wav2vec2_en"
-        if want_en
-        else ("lyric_align_vi" if want_lyric_align else ("wav2vec2_vi" if want_vi else "mms_fa"))
-    )
-    active_vi_repo = custom_ctc_dir if (want_vi and not want_lyric_align and use_custom_ctc) else WAV2VEC2_VI_REPO
+    target_engine = "wav2vec2_en" if want_en else "wav2vec2_vi"
+    active_vi_repo = custom_ctc_dir if use_custom_ctc else WAV2VEC2_VI_REPO
     active_repo = WAV2VEC2_EN_REPO if want_en else active_vi_repo
     device_str = str(device)
 
@@ -948,8 +780,7 @@ def load_ctc_backend(
             and _CTC_CACHE is not None
             and _CTC_CACHE.get("engine") == target_engine
             and _CTC_CACHE.get("device") == device_str
-            and _CTC_CACHE.get("repo", WAV2VEC2_VI_REPO)
-            == (active_repo if target_engine in ("wav2vec2_vi", "wav2vec2_en") else _CTC_CACHE.get("repo", WAV2VEC2_VI_REPO))
+            and _CTC_CACHE.get("repo") == active_repo
         ):
             emit_progress(76, f"Reusing cached {target_engine} model on {device.type.upper()}...")
             return (
@@ -960,12 +791,13 @@ def load_ctc_backend(
                 _CTC_CACHE["tokenizer_fn"],
             )
 
-        if want_en:
-            if _CTC_CACHE is not None:
-                unload_ctc_backend()
-            from huggingface_hub import hf_hub_download
-            from transformers import Wav2Vec2ForCTC
+        if _CTC_CACHE is not None:
+            unload_ctc_backend()
 
+        from huggingface_hub import hf_hub_download
+        from transformers import Wav2Vec2ForCTC
+
+        if want_en:
             emit_progress(76, f"Loading English Commercial CTC ({WAV2VEC2_EN_REPO} on {device.type.upper()})...")
             vocab_path = (
                 str(Path(WAV2VEC2_EN_REPO) / "vocab.json")
@@ -989,111 +821,31 @@ def load_ctc_backend(
                 }
             return "wav2vec2_en", model, vocab, blank_id, encode_token_for_wav2vec2_en
 
-        if want_lyric_align:
-            if _CTC_CACHE is not None:
-                unload_ctc_backend()
-            try:
-                from huggingface_hub import hf_hub_download
-
-                emit_progress(76, f"Loading Lyric-Align Large-VI ({LYRIC_ALIGN_VI_REPO} on {device.type.upper()})...")
-                vocab_path = hf_hub_download(repo_id=LYRIC_ALIGN_VI_REPO, filename="vocab.json")
-                vocab = json.loads(Path(vocab_path).read_text(encoding="utf-8-sig"))
-                model_cls = _build_lyric_alignment_model_class()
-                model = model_cls.from_pretrained(LYRIC_ALIGN_VI_REPO).to(device)
-                model.eval()
-                raw_pad = getattr(model.config, "pad_token_id", None)
-                blank_id = int(vocab.get("<pad>", 95) if raw_pad is None else raw_pad)
-                if use_cache:
-                    _CTC_CACHE = {
-                        "engine": "lyric_align_vi",
-                        "device": device_str,
-                        "model": model,
-                        "vocab": vocab,
-                        "blank_id": blank_id,
-                        "tokenizer_fn": encode_token_for_lyric_align_vi,
-                    }
-                return "lyric_align_vi", model, vocab, blank_id, encode_token_for_lyric_align_vi
-            except Exception as exc:
-                emit_progress(77, f"Lyric-Align Large-VI chưa tải được ({exc}), tự chuyển về Wav2Vec2-VN...")
-
-        if want_vi:
-            # Evict incompatible cached model before loading new one
-            if _CTC_CACHE is not None:
-                unload_ctc_backend()
-            try:
-                from huggingface_hub import hf_hub_download
-                from transformers import Wav2Vec2ForCTC
-
-                if os.path.isdir(active_vi_repo):
-                    lbl = str(custom_cfg.get("label") or "Custom-Trained")
-                    emit_progress(76, f"⚡ Đang căn chữ ±20ms bằng Wav2Vec2-VN Tự Train [{lbl}] ({device.type.upper()})...")
-                    vocab_path = str(Path(active_vi_repo) / "vocab.json")
-                else:
-                    emit_progress(76, f"Loading Vietnamese Tonal CTC ({active_vi_repo} on {device.type.upper()})...")
-                    vocab_path = hf_hub_download(repo_id=active_vi_repo, filename="vocab.json")
-                vocab = json.loads(Path(vocab_path).read_text(encoding="utf-8-sig"))
-                model = Wav2Vec2ForCTC.from_pretrained(active_vi_repo).to(device)
-                model.eval()
-                raw_pad = getattr(model.config, "pad_token_id", None)
-                blank_id = int(
-                    vocab.get("<pad>", vocab.get("[PAD]", 0)) if raw_pad is None else raw_pad
-                )
-                if use_cache:
-                    _CTC_CACHE = {
-                        "engine": "wav2vec2_vi",
-                        "repo": active_vi_repo,
-                        "device": device_str,
-                        "model": model,
-                        "vocab": vocab,
-                        "blank_id": blank_id,
-                        "tokenizer_fn": encode_token_for_wav2vec2_vi,
-                    }
-                return "wav2vec2_vi", model, vocab, blank_id, encode_token_for_wav2vec2_vi
-            except Exception as exc:
-                if not allow_noncommercial:
-                    raise RuntimeError(
-                        f"Wav2Vec2-VN CTC model failed to load ({exc}). Commercial mode blocks "
-                        f"automatic fallback to CC BY-NC MMS_FA; verify local model files or set "
-                        f"KARASTUDIO_ALLOW_NONCOMMERCIAL=1 for research fallback."
-                    ) from exc
-                emit_progress(77, f"Wav2Vec2-VN chưa tải được ({exc}), fallback nghiên cứu sang MMS_FA...")
-
-        # Fallback or explicit MMS_FA
-        if (
-            use_cache
-            and _CTC_CACHE is not None
-            and _CTC_CACHE.get("engine") == "mms_fa"
-            and _CTC_CACHE.get("device") == device_str
-        ):
-            emit_progress(76, f"Reusing cached mms_fa model on {device.type.upper()}...")
-            return (
-                _CTC_CACHE["engine"],
-                _CTC_CACHE["model"],
-                _CTC_CACHE["vocab"],
-                _CTC_CACHE["blank_id"],
-                _CTC_CACHE["tokenizer_fn"],
-            )
-
-        if _CTC_CACHE is not None:
-            unload_ctc_backend()
-
-        import torchaudio
-
-        emit_progress(76, f"Loading Meta MMS_FA CTC model on {device.type.upper()}...")
-        bundle = torchaudio.pipelines.MMS_FA
-        vocab = bundle.get_dict()
-        model = bundle.get_model().to(device)
+        if os.path.isdir(active_vi_repo):
+            lbl = str(custom_cfg.get("label") or "Custom-Trained")
+            emit_progress(76, f"⚡ Đang căn chữ ±20ms bằng Wav2Vec2-VN Tự Train [{lbl}] ({device.type.upper()})...")
+            vocab_path = str(Path(active_vi_repo) / "vocab.json")
+        else:
+            emit_progress(76, f"Loading Vietnamese Tonal CTC ({active_vi_repo} on {device.type.upper()})...")
+            vocab_path = hf_hub_download(repo_id=active_vi_repo, filename="vocab.json")
+        vocab = json.loads(Path(vocab_path).read_text(encoding="utf-8-sig"))
+        model = Wav2Vec2ForCTC.from_pretrained(active_vi_repo).to(device)
         model.eval()
+        raw_pad = getattr(model.config, "pad_token_id", None)
+        blank_id = int(
+            vocab.get("<pad>", vocab.get("[PAD]", 0)) if raw_pad is None else raw_pad
+        )
         if use_cache:
             _CTC_CACHE = {
-                "engine": "mms_fa",
+                "engine": "wav2vec2_vi",
+                "repo": active_vi_repo,
                 "device": device_str,
                 "model": model,
                 "vocab": vocab,
-                "blank_id": 0,
-                "tokenizer_fn": romanize_token_for_mms,
+                "blank_id": blank_id,
+                "tokenizer_fn": encode_token_for_wav2vec2_vi,
             }
-        return "mms_fa", model, vocab, 0, romanize_token_for_mms
+        return "wav2vec2_vi", model, vocab, blank_id, encode_token_for_wav2vec2_vi
 
 
 def detect_leading_dead_silence_onset(

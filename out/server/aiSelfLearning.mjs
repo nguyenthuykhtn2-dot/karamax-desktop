@@ -1347,14 +1347,14 @@ async function runPass2SelfCorrection({
     report.flaggedCount = flagged.length;
     report.windowsChecked = windows.length;
     if (windows.length > 0) {
-      const altEngine = primaryCtcEngine === "mms_fa" || primaryCtcEngine === "lyric_align_vi" ? "wav2vec2_vi" : "mms_fa";
+      const altEngine = primaryCtcEngine === "wav2vec2_en" ? "wav2vec2_en" : "wav2vec2_vi";
       report.ensembleEngineUsed = altEngine;
       for (let wi = 0; wi < windows.length; wi++) {
         const win = windows[wi];
         if (typeof onProgress === "function") {
           onProgress(
             89 + Math.round((wi + 1) / Math.max(1, windows.length) * 8),
-            `Tự kiểm chứng & sửa lỗi lượt 2 (${wi + 1}/${windows.length} vùng · ${altEngine === "mms_fa" ? "MMS_FA" : "Wav2Vec2-VN"})...`
+            `Tự kiểm chứng & sửa lỗi lượt 2 (${wi + 1}/${windows.length} vùng · ${altEngine === "wav2vec2_en" ? "Wav2Vec2-EN" : "Wav2Vec2-VN [NT]"})...`
           );
         }
         const sliceInput = working.slice(win.startIdx, win.endIdx + 1);

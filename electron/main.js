@@ -1,12 +1,20 @@
 "use strict";
 const electron = require("electron");
 const child_process = require("child_process");
+const crypto = require("crypto");
 const fs = require("fs");
 const http = require("http");
 const net = require("net");
 const path = require("path");
-const APP_NAME = "KaraStudio AI";
+const APP_NAME = "Karamax";
 const SERVER_PORT = parseInt(process.env.PORT || "3008", 10);
+const API_TOKEN = crypto.randomBytes(32).toString("hex");
+const BACKEND_LOG_MAX_BYTES = 5 * 1024 * 1024;
+const MAX_RESTARTS_PER_MIN = 3;
+let activePort = SERVER_PORT;
+let securityHooksAttached = false;
+let backendRestartTimes = [];
+let cachedMasterKeyHex = "";
 const VIDEO_EXTENSIONS = ["mp4", "mkv", "avi", "mov", "webm", "ts", "m4v", "flv", "wmv", "mpg", "mpeg"];
 const VIDEO_EXT_SET = new Set(VIDEO_EXTENSIONS.map((e) => `.${e}`));
 const AUDIO_EXTENSIONS = [
@@ -21,7 +29,11 @@ if (process.platform === "win32") {
   electron.app.setAppUserModelId("app.karastudio.ai");
 }
 const dedicatedUserData = path.join(electron.app.getPath("appData"), "KaraStudioAI_Data");
+const logsDir = path.join(dedicatedUserData, "logs");
+const backendLogPath = path.join(logsDir, "backend.log");
+const keystorePath = path.join(dedicatedUserData, ".keystore.dpapi");
 fs.mkdirSync(dedicatedUserData, { recursive: true });
+fs.mkdirSync(logsDir, { recursive: true });
 electron.app.setPath("userData", dedicatedUserData);
 const gotLock = electron.app.requestSingleInstanceLock();
 if (!gotLock) {
@@ -90,69 +102,248 @@ async function collectGpuFingerprint() {
     return "";
   }
 }
+function appendBackendLog(source, chunk) {
+  try {
+    const text = Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk || "");
+    if (!text) return;
+    if (!electron.app.isPackaged) {
+      if (source === "stderr") process.stderr.write(text);
+      else process.stdout.write(text);
+    }
+    fs.mkdirSync(logsDir, { recursive: true });
+    try {
+      if (fs.existsSync(backendLogPath) && fs.statSync(backendLogPath).size >= BACKEND_LOG_MAX_BYTES) {
+        const rotated = `${backendLogPath}.1`;
+        try {
+          if (fs.existsSync(rotated)) fs.unlinkSync(rotated);
+        } catch {
+        }
+        fs.renameSync(backendLogPath, rotated);
+      }
+    } catch {
+    }
+    const stamp = new Date().toISOString();
+    const lines = text.replace(/\r\n/g, "\n").split("\n");
+    const formatted = lines
+      .map((line, idx) => (idx === lines.length - 1 && line === "" ? "" : `[${stamp}] [${source}] ${line}\n`))
+      .join("");
+    if (formatted) {
+      fs.appendFileSync(backendLogPath, formatted, "utf8");
+    }
+  } catch {
+  }
+}
+function ensureSecretMasterKey() {
+  if (cachedMasterKeyHex) return cachedMasterKeyHex;
+  try {
+    if (!electron.safeStorage || !electron.safeStorage.isEncryptionAvailable()) {
+      appendBackendLog("main", "safeStorage DPAPI unavailable on this system; BYOK keys will not use DPAPI wrapper.");
+      return "";
+    }
+    if (fs.existsSync(keystorePath)) {
+      const encBuf = fs.readFileSync(keystorePath);
+      const decrypted = electron.safeStorage.decryptString(encBuf).trim();
+      if (/^[0-9a-fA-F]{64}$/.test(decrypted)) {
+        cachedMasterKeyHex = decrypted;
+        return cachedMasterKeyHex;
+      }
+    }
+    const freshHex = crypto.randomBytes(32).toString("hex");
+    const encBuf = electron.safeStorage.encryptString(freshHex);
+    const tmpPath = `${keystorePath}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmpPath, encBuf);
+    fs.renameSync(tmpPath, keystorePath);
+    cachedMasterKeyHex = freshHex;
+    return cachedMasterKeyHex;
+  } catch (err) {
+    appendBackendLog("main", `Failed to initialize DPAPI master key: ${err instanceof Error ? err.message : String(err)}`);
+    return "";
+  }
+}
+function isPortAvailableToBind(port) {
+  return new Promise((resolve) => {
+    const tester = net.createServer();
+    tester.unref();
+    tester.once("error", () => resolve(false));
+    tester.once("listening", () => {
+      tester.close(() => resolve(true));
+    });
+    tester.listen(port, "127.0.0.1");
+  });
+}
+async function findFreePort(startPort, maxAttempts = 30) {
+  for (let i = 0; i < maxAttempts; i++) {
+    const candidate = startPort + i;
+    if (await isPortAvailableToBind(candidate)) {
+      return candidate;
+    }
+  }
+  return startPort;
+}
+function attachLocalApiSecurityHooks() {
+  if (securityHooksAttached) return;
+  securityHooksAttached = true;
+  if (activePort !== SERVER_PORT) {
+    const oldFilter = {
+      urls: [`http://127.0.0.1:${SERVER_PORT}/*`, `http://localhost:${SERVER_PORT}/*`]
+    };
+    electron.session.defaultSession.webRequest.onBeforeRequest(oldFilter, (details, callback) => {
+      callback({
+        redirectURL: details.url.replace(new RegExp(`:${SERVER_PORT}(?=/|\\?|$)`), `:${activePort}`)
+      });
+    });
+  }
+  const activeFilter = {
+    urls: [`http://127.0.0.1:${activePort}/*`, `http://localhost:${activePort}/*`]
+  };
+  electron.session.defaultSession.webRequest.onBeforeSendHeaders(activeFilter, (details, callback) => {
+    details.requestHeaders["X-App-Token"] = API_TOKEN;
+    callback({ requestHeaders: details.requestHeaders });
+  });
+}
+function probeBackendHealth(port) {
+  return new Promise((resolve) => {
+    const req = http.request(
+      {
+        hostname: "127.0.0.1",
+        port,
+        path: "/api/system/health",
+        method: "GET",
+        headers: { "X-App-Token": API_TOKEN },
+        timeout: 800
+      },
+      (res) => {
+        res.resume();
+        resolve(res.statusCode === 200);
+      }
+    );
+    req.on("timeout", () => {
+      req.destroy();
+      resolve(false);
+    });
+    req.on("error", () => resolve(false));
+    req.end();
+  });
+}
+async function waitForBackendHealth(port, timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline && !isTerminating) {
+    if (await probeBackendHealth(port)) return true;
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  return false;
+}
+function requestGracefulShutdown(port, timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    try {
+      const req = http.request(
+        {
+          hostname: "127.0.0.1",
+          port,
+          path: "/api/system/shutdown",
+          method: "POST",
+          headers: {
+            "X-App-Token": API_TOKEN,
+            "Content-Length": "0"
+          },
+          timeout: timeoutMs
+        },
+        (res) => {
+          res.resume();
+          res.on("end", () => {
+            clearTimeout(timer);
+            finish();
+          });
+        }
+      );
+      req.on("timeout", () => {
+        req.destroy();
+        clearTimeout(timer);
+        finish();
+      });
+      req.on("error", () => {
+        clearTimeout(timer);
+        finish();
+      });
+      req.end();
+    } catch {
+      clearTimeout(timer);
+      finish();
+    }
+  });
+}
 async function startBackendServer() {
   if (isTerminating) return;
-  if (await checkPortOpen(SERVER_PORT)) return;
+  if (!securityHooksAttached) {
+    activePort = await findFreePort(SERVER_PORT);
+    attachLocalApiSecurityHooks();
+  }
   const projectRoot = getProjectRoot();
   const bundledServer = path.join(projectRoot, "out", "server", "index.mjs");
-  const devServer = path.join(projectRoot, "server", "index.ts");
+  const devServer = path.join(projectRoot, "server", "index.mjs");
   const gpuFingerprint = await collectGpuFingerprint();
+  const masterKeyHex = ensureSecretMasterKey();
   const env = {
     ...process.env,
-    PORT: String(SERVER_PORT),
+    PORT: String(activePort),
+    KARASTUDIO_API_TOKEN: API_TOKEN,
+    ...masterKeyHex ? { KARASTUDIO_SECRET_KEY: masterKeyHex } : {},
     KARASTUDIO_PROJECT_ROOT: projectRoot,
     KARASTUDIO_USER_DATA: dedicatedUserData,
     ...gpuFingerprint ? { KARASTUDIO_GPU_FINGERPRINT: gpuFingerprint } : {},
     ...electron.app.isPackaged ? { ELECTRON_RUN_AS_NODE: "1" } : {}
   };
-  if (fs.existsSync(bundledServer)) {
-    const nodeBin = electron.app.isPackaged ? process.execPath : "node";
-    serverProc = child_process.spawn(nodeBin, [bundledServer], {
-      cwd: projectRoot,
-      env,
-      stdio: electron.app.isPackaged ? "ignore" : "inherit",
-      windowsHide: true
-    });
-  } else {
-    const tsxBin = path.join(
-      projectRoot,
-      "node_modules",
-      ".bin",
-      process.platform === "win32" ? "tsx.cmd" : "tsx"
-    );
-    serverProc = child_process.spawn(tsxBin, [devServer], {
-      cwd: projectRoot,
-      env,
-      stdio: "inherit",
-      shell: process.platform === "win32",
-      windowsHide: true
-    });
+  appendBackendLog("main", `Starting Karamax backend on 127.0.0.1:${activePort} (packaged=${electron.app.isPackaged})`);
+  const targetScript = fs.existsSync(bundledServer) ? bundledServer : devServer;
+  const nodeBin = electron.app.isPackaged ? process.execPath : "node";
+  serverProc = child_process.spawn(nodeBin, [targetScript], {
+    cwd: projectRoot,
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true
+  });
+  if (serverProc.stdout) {
+    serverProc.stdout.on("data", (chunk) => appendBackendLog("stdout", chunk));
   }
-  serverProc.on("close", (code) => {
+  if (serverProc.stderr) {
+    serverProc.stderr.on("data", (chunk) => appendBackendLog("stderr", chunk));
+  }
+  serverProc.on("close", (code, signal) => {
     if (!isTerminating) {
-      console.warn(`[KaraStudio Main] Backend exited (${code}), restarting in 1.5s...`);
+      appendBackendLog("main", `Backend exited unexpectedly (code=${code}, signal=${signal || "none"})`);
+      const now = Date.now();
+      backendRestartTimes = backendRestartTimes.filter((ts) => now - ts < 60000);
+      backendRestartTimes.push(now);
+      if (backendRestartTimes.length > MAX_RESTARTS_PER_MIN) {
+        appendBackendLog("main", `Restart limit (${MAX_RESTARTS_PER_MIN}/60s) exceeded. Stopping auto-restart.`);
+        electron.dialog.showErrorBox(
+          `${APP_NAME} — Lỗi khởi chạy Backend`,
+          `Dịch vụ nền của ${APP_NAME} đã dừng bất thường quá ${MAX_RESTARTS_PER_MIN} lần trong 1 phút.\n\nVui lòng kiểm tra file nhật ký tại:\n${backendLogPath}`
+        );
+        return;
+      }
       setTimeout(() => {
         if (!isTerminating) void startBackendServer();
       }, 1500);
     }
   });
+  const healthy = await waitForBackendHealth(activePort, 10000);
+  if (!healthy && !isTerminating) {
+    appendBackendLog("main", `Warning: backend health check timed out on port ${activePort} after 10s`);
+  }
 }
 async function cleanQuit() {
   if (isTerminating) return;
   isTerminating = true;
-  try {
-    const req = http.request({
-      hostname: "127.0.0.1",
-      port: SERVER_PORT,
-      path: "/api/system/shutdown",
-      method: "POST",
-      timeout: 300
-    });
-    req.on("error", () => {
-    });
-    req.end();
-  } catch {
-  }
+  appendBackendLog("main", "cleanQuit initiated: sending graceful shutdown...");
+  await requestGracefulShutdown(activePort, 1500);
   if (serverProc?.pid) {
     killTree(serverProc.pid);
     serverProc = null;
@@ -278,7 +469,11 @@ function createWindow() {
   mainWindow.webContents.on("before-input-event", (event, input) => {
     if (input.type === "keyDown") {
       if (input.key === "F12" || input.control && input.shift && input.key.toLowerCase() === "i") {
-        mainWindow?.webContents.toggleDevTools();
+        if (!electron.app.isPackaged || process.env.KARASTUDIO_DEBUG === "1") {
+          mainWindow?.webContents.toggleDevTools();
+        } else {
+          event.preventDefault();
+        }
       } else if (!electron.app.isPackaged && (input.key === "F5" || input.control && !input.alt && input.key.toLowerCase() === "r")) {
         if (input.shift) mainWindow?.webContents.reloadIgnoringCache();
         else mainWindow?.webContents.reload();
@@ -550,6 +745,25 @@ electron.ipcMain.handle("shell:openExternal", async (_e, url) => {
   if (/^https?:\/\//i.test(url)) {
     await electron.shell.openExternal(url);
   }
+});
+electron.ipcMain.handle("shell:openLogsFolder", async () => {
+  fs.mkdirSync(logsDir, { recursive: true });
+  await electron.shell.openPath(logsDir);
+  return logsDir;
+});
+electron.ipcMain.handle("secrets:encrypt", (_e, plaintext) => {
+  if (typeof plaintext !== "string" || !plaintext) return "";
+  if (!electron.safeStorage || !electron.safeStorage.isEncryptionAvailable()) {
+    throw new Error("DPAPI safeStorage is unavailable on this OS");
+  }
+  return electron.safeStorage.encryptString(plaintext).toString("base64");
+});
+electron.ipcMain.handle("secrets:decrypt", (_e, encryptedB64) => {
+  if (typeof encryptedB64 !== "string" || !encryptedB64) return "";
+  if (!electron.safeStorage || !electron.safeStorage.isEncryptionAvailable()) {
+    throw new Error("DPAPI safeStorage is unavailable on this OS");
+  }
+  return electron.safeStorage.decryptString(Buffer.from(encryptedB64, "base64"));
 });
 electron.app.on("second-instance", () => {
   if (mainWindow) {

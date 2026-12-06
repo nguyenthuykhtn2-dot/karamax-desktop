@@ -130,9 +130,9 @@ Mọi thay đổi ở cả bản Dev máy nhà lẫn GPU Cloud Server **BẮT BU
 4. **Khóa an toàn Rubato / Bolero trong Joint Scoring Viterbi Pass 2**:
    - Bắt buộc tắt Pass 2 khi độ tương quan nhịp `rho <= 0.35` (`pass2Used = False`, `delta_beat = 0.0ms`).
    - Giữ công tắc khẩn cấp `KARASTUDIO_JOINT_SCORER=0` để quay tức thời về Pass 1 nếu cần.
-5. **Commercial License Guard**:
-   - Khóa mặc định `torchaudio.pipelines.MMS_FA` (`CC-BY-NC-4.0`), `nguyenvulebinh/lyric-alignment` (`CC-BY-NC-4.0`), `nguyenvulebinh/wav2vec2-base-vietnamese-250h` (`CC-BY-NC-4.0`), và `sherpa_align` (`CC-BY-NC-ND-4.0`) trừ khi bật cờ nội bộ `KARASTUDIO_ALLOW_NONCOMMERCIAL=1`.
-   - Nhánh tiếng Việt dùng **`NT_wav2vec2_vn_30k_ctc`** (nền Apache 2.0) hoặc fallback `avtanh/wav2vec2-large-xls-r-300m-vietnamese-cv11.0-colab` (Apache 2.0); nhánh tiếng Anh/ngoại ngữ sạch bản quyền dùng `facebook/wav2vec2-base-960h` (Apache 2.0) / `Qwen/Qwen3-ForcedAligner-0.6B` (Apache 2.0).
+5. **Sạch 100% Giấy Phép Thương Mại (Đã xóa toàn bộ framework phi thương mại & GPL-3.0)**:
+   - Đã **xóa vĩnh viễn** mã nguồn và nhánh gọi `torchaudio.pipelines.MMS_FA` (`CC-BY-NC-4.0`), `nguyenvulebinh/lyric-alignment` + `vi_spoken_norm.py` (`CC-BY-NC-4.0`), `sherpa_aligner.py` (`CC-BY-NC-ND-4.0`), và `dereverb_mel_band_roformer_anvuew` (`GPL-3.0`).
+   - Nhánh tiếng Việt dùng **`NT_wav2vec2_vn_30k_ctc`** (nền Apache 2.0) hoặc fallback `avtanh/wav2vec2-large-xls-r-300m-vietnamese-cv11.0-colab` (Apache 2.0); nhánh tiếng Anh dùng `facebook/wav2vec2-base-960h` (Apache 2.0); tách nhạc & khử vang dùng **MIT** `Mel-Band RoFormer Vocal (ep_3005)` + **MIT** `UVR-MDX` (`Voc_FT`, `Reverb_HQ_By_FoxJoy`).
 6. **Chuẩn mã hóa file Windows**:
    - Mọi file `.js`, `.mjs`, `.ts`, `.tsx`, `.json` lưu chuẩn **UTF-8 không BOM (`UTF8Encoding($false)`)**.
 

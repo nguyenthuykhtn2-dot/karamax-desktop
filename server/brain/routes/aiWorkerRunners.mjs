@@ -6,59 +6,6 @@ import fs7 from "fs";
 import path8 from "path";
 
 export function createAiWorkerRunners(ctx) {
-  async function runSherpaAligner(vocalsPath, jobId, priority = 10) {
-    ctx.updateJobProgress(jobId, { lyricsProgress: 12, lyricsMsg: "Running Sherpa-ONNX Zipformer-VI (CPU)..." });
-    await ctx.aiSemaphore.acquire(jobId || null, priority);
-    const suffix = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    const outJson = path8.join(ctx.tempDir, `sherpa_aligned_${suffix}.json`);
-    try {
-      const cfg = ctx.loadConfig();
-      const pyBin = resolvePythonBinary(ctx.projectRoot, cfg.pythonBinOverride);
-      const pyScript = path8.join(ctx.projectRoot, "python_worker", "sherpa_aligner.py");
-      if (!fs7.existsSync(pyScript)) return null;
-      const cliArgs = ["--vocals", vocalsPath, "--output-json", outJson];
-      await ctx.runPythonStageWithFallback({
-        method: "sherpa_align",
-        cliArgs,
-        jobId,
-        timeoutMs: 3e5,
-        onProgress: (pct, msg) => ctx.updateJobProgress(jobId, {
-          lyricsProgress: pct,
-          lyricsMsg: msg || "Sherpa-ONNX Zipformer-VI..."
-        }),
-        mapDaemonResult: () => {
-          if (!fs7.existsSync(outJson)) {
-            throw new Error("Daemon sherpa_align did not write output JSON");
-          }
-        },
-        fallbackSpawn: () => new Promise((resolve) => {
-          const proc = ctx.registerSubprocess(
-            spawn4(pyBin, [pyScript, ...cliArgs], {
-              cwd: ctx.projectRoot,
-              env: buildPythonWorkerEnv(ctx.projectRoot),
-              windowsHide: true
-            }),
-            jobId
-          );
-          proc.on("error", () => resolve());
-          proc.on("close", () => resolve());
-        })
-      });
-      if (fs7.existsSync(outJson)) {
-        const raw = JSON.parse(fs7.readFileSync(outJson, "utf8"));
-        if (Array.isArray(raw) && raw.length > 0) return raw;
-      }
-      return null;
-    } catch {
-      return null;
-    } finally {
-      ctx.aiSemaphore.release();
-      try {
-        if (fs7.existsSync(outJson)) fs7.unlinkSync(outJson);
-      } catch {
-      }
-    }
-  }
   function formatOfflineAsrLabel(modelName) {
     const key = String(modelName || "medium").trim().toLowerCase();
     if (key === "qwen3-asr-1.7b-lyrics-vi") return "Qwen3-ASR 1.7B Lyrics-VI";
@@ -388,7 +335,7 @@ export function createAiWorkerRunners(ctx) {
         "--output-json",
         outJson,
         "--ctc-engine",
-        ctcEngine === "mms_fa" ? "mms_fa" : ctcEngine === "lyric_align_vi" ? "lyric_align_vi" : "wav2vec2_vi"
+        ctcEngine === "wav2vec2_en" ? "wav2vec2_en" : "wav2vec2_vi"
       ];
       const args = [pyScript, ...cliArgs];
       await ctx.runPythonStageWithFallback({
@@ -550,10 +497,11 @@ export function createAiWorkerRunners(ctx) {
     if (mode !== "stanzas" && lines.length === 0) return null;
     if (mode === "stanzas" && (!options?.stanzas || options.stanzas.length === 0)) return null;
     const cfg = ctx.loadConfig();
-    const ctcEngine = options?.ctcEngine || cfg.ctcEngine || "auto";
+    const rawCtcEngine = options?.ctcEngine || cfg.ctcEngine || "auto";
+    const ctcEngine = rawCtcEngine === "wav2vec2_en" ? "wav2vec2_en" : rawCtcEngine === "auto" ? "auto" : "wav2vec2_vi";
     ctx.updateJobProgress(jobId, {
       lyricsProgress: 72,
-      lyricsMsg: `Running GPU CTC Forced Alignment (${ctcEngine === "mms_fa" ? "MMS_FA" : ctcEngine === "lyric_align_vi" ? "Lyric-Align Large-VI" : "Wav2Vec2-VN / MMS_FA"} \xB120ms)...`
+      lyricsMsg: `Running GPU CTC Forced Alignment (${ctcEngine === "wav2vec2_en" ? "Wav2Vec2-EN" : "Wav2Vec2-VN [NT]"} \xB120ms)...`
     });
     const alignPriority = Number.isFinite(Number(options?.priority)) ? Number(options.priority) : 12;
     await ctx.aiSemaphore.acquire(jobId || null, alignPriority);
@@ -705,7 +653,6 @@ export function createAiWorkerRunners(ctx) {
     return void 0;
   }
   return {
-    runSherpaAligner,
     formatOfflineAsrLabel,
     runWhisperAligner,
     runTargetedHoleWhisper,

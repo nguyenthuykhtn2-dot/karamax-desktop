@@ -666,8 +666,10 @@ function streamLocalMedia(req, res) {
   const isAudioFile = ext === ".wav" || ext === ".mp3" || ext === ".flac" || ext === ".ogg" || ext === ".m4a" || ext === ".aac" || ext === ".opus";
   const isImageFile = ext === ".png" || ext === ".jpg" || ext === ".jpeg" || ext === ".webp" || ext === ".gif" || ext === ".svg";
   const etag = `"${fileSize}-${Math.trunc(stat.mtimeMs)}"`;
+  const reqOrigin = typeof req.headers.origin === "string" ? req.headers.origin : "";
+  const isLocalOrigin = reqOrigin === "null" || reqOrigin.startsWith("file://") || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(reqOrigin);
   const cacheHeaders = {
-    "Access-Control-Allow-Origin": "*",
+    ...isLocalOrigin ? { "Access-Control-Allow-Origin": reqOrigin, "Vary": "Origin" } : {},
     "Accept-Ranges": "bytes",
     "Cache-Control": isImageFile ? "private, max-age=3600" : "no-store",
     "ETag": etag

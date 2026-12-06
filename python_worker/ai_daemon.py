@@ -625,34 +625,6 @@ def _handle_extract_learning_features(params: Dict[str, Any], vram: VramLifecycl
         vram.end_stage(cpu_only=True)
 
 
-def _handle_sherpa_align(
-    params: Dict[str, Any],
-    vram: VramLifecycleManager,
-    progress_cb: Callable[[int, str], None],
-) -> Dict[str, Any]:
-    allow_nc = os.environ.get("KARASTUDIO_ALLOW_NONCOMMERCIAL", "").strip().lower() in ("1", "true", "yes")
-    if not allow_nc:
-        raise ValueError(
-            "sherpa_align (sherpa-onnx-zipformer-vi-30M-int8) uses CC BY-NC-ND 4.0 and is disabled "
-            "in commercial builds. Set KARASTUDIO_ALLOW_NONCOMMERCIAL=1 for internal research only."
-        )
-    import sherpa_aligner
-
-    vocals_path = _param_get(params, "vocals", "vocals_path", "vocalsPath")
-    output_json = _param_get(params, "output_json", "outputJson")
-    if not vocals_path:
-        raise ValueError("sherpa_align requires 'vocals'")
-    vram.begin_cpu_stage()
-    try:
-        return sherpa_aligner.run_sherpa_transcribe(
-            vocals_path=str(vocals_path),
-            output_json=str(output_json) if output_json else None,
-            progress_cb=progress_cb,
-        )
-    finally:
-        vram.end_stage(cpu_only=True)
-
-
 def _handle_ctc_spot(params: Dict[str, Any], vram: VramLifecycleManager, progress_cb: Callable[[int, str], None]) -> Dict[str, Any]:
     if "args" in params:
         ns = _parse_cli_args(ctc_phrase_spotter.build_arg_parser(), params["args"])
@@ -802,9 +774,6 @@ def run_daemon_loop(idle_timeout_sec: float) -> int:
                 _send_rpc_result(req_id, res)
             elif method == "extract_learning_features":
                 res = _handle_extract_learning_features(params, vram)
-                _send_rpc_result(req_id, res)
-            elif method == "sherpa_align":
-                res = _handle_sherpa_align(params, vram, progress_cb)
                 _send_rpc_result(req_id, res)
             else:
                 _send_rpc_error(req_id, -32601, f"Method not found: {method}")

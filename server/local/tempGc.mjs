@@ -25,7 +25,7 @@ var ORPHAN_ROOT_FILE_PREFIXES = [
   "lrc_hint_",
   "gemini_"
 ];
-var ORPHAN_ROOT_DIR_PREFIXES = ["fonts_"];
+var ORPHAN_ROOT_DIR_PREFIXES = ["fonts_", "proxy_cache"];
 function isProtectedSystemCacheEntry(name) {
   const lower = name.toLowerCase();
   if (PROTECTED_SYSTEM_CACHE_NAMES.has(lower)) return true;
@@ -442,6 +442,34 @@ function getTempStats(options) {
     }
   }
   sessions.sort((a, b) => b.ageDays - a.ageDays);
+  // Also include orphan files inside uploads/ and proxy_cache/
+  const extraDirs = [
+    options.uploadsDir,
+    options.proxyCacheDir || (tempDir ? path11.join(tempDir, "proxy_cache") : "")
+  ].filter((d, idx, arr) => d && arr.indexOf(d) === idx && fs10.existsSync(d));
+  for (const dir of extraDirs) {
+    if (path11.resolve(dir) === path11.resolve(tempDir || "")) continue;
+    // Skip proxy_cache if already counted inside tempDir rootEntries loop
+    if (tempDir && path11.dirname(path11.resolve(dir)) === path11.resolve(tempDir)) continue;
+    try {
+      for (const entry of fs10.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isSymbolicLink()) continue;
+        const fp = path11.join(dir, entry.name);
+        const { bytes, fileCount } = measureEntrySafe(fp);
+        totalBytes += bytes;
+        totalFiles += fileCount;
+        let mtimeMs = nowMs;
+        try {
+          mtimeMs = fs10.lstatSync(fp).mtimeMs;
+        } catch {
+        }
+        const ageDays = computeAgeDays(mtimeMs, nowMs);
+        reclaimableBytes += bytes;
+        if (ageDays > maxAgeDays) cleanableBytes += bytes;
+      }
+    } catch {
+    }
+  }
   return {
     ok: true,
     tempDir,
@@ -565,6 +593,42 @@ function cleanTemp(options) {
           }
         }
       }
+    }
+  }
+  // Also clean stale orphan files inside uploadsDir (when provided)
+  const extraCleanDirs = [options.uploadsDir].filter((d) => d && fs10.existsSync(d) && path11.resolve(d) !== path11.resolve(tempDir || ""));
+  for (const dir of extraCleanDirs) {
+    try {
+      for (const entry of fs10.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isSymbolicLink()) continue;
+        const fp = path11.join(dir, entry.name);
+        let mtimeMs = nowMs;
+        let fileSize = 0;
+        try {
+          const st = fs10.lstatSync(fp);
+          mtimeMs = st.mtimeMs;
+          fileSize = st.size;
+        } catch {
+          continue;
+        }
+        const ageDays = computeAgeDays(mtimeMs, nowMs);
+        if (!includeRecentOrphans && !(ageDays > maxAgeDays)) continue;
+        if (entry.isDirectory()) {
+          const res = deleteDirContentsSafely(fp);
+          deletedFiles += res.deletedFiles;
+          freedBytes += res.freedBytes;
+          skippedLockedCount += res.skippedLockedCount;
+        } else if (entry.isFile()) {
+          try {
+            fs10.unlinkSync(fp);
+            deletedFiles += 1;
+            freedBytes += fileSize;
+          } catch (err) {
+            if (err?.code !== "ENOENT") skippedLockedCount += 1;
+          }
+        }
+      }
+    } catch {
     }
   }
   return {

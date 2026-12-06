@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """
-KaraStudio AI — Native PyTorch CUDA Mel-Band RoFormer Vocal & De-Reverb Engine.
+Karamax — Native PyTorch CUDA Mel-Band RoFormer Vocal Separation Engine (MIT License).
 Zero extra dependencies beyond torch, einops, librosa, and numpy.
 Supports:
-  - Vocal separation SOTA: model_mel_band_roformer_ep_3005_sdr_11.4360.ckpt (SDR 11.43 dB)
-  - De-Reverb SOTA:        dereverb_mel_band_roformer_anvuew_sdr_19.1729.ckpt (SDR 19.17 dB)
+  - Vocal separation SOTA (MIT): model_mel_band_roformer_ep_3005_sdr_11.4360.ckpt (SDR 11.43 dB)
 Runs natively on NVIDIA CUDA (cuDNN / Flash / Efficient SDPA + BF16/FP16 autocast).
 """
 
@@ -50,35 +49,6 @@ ROFORMER_MODELS: Dict[str, Dict[str, Any]] = {
         "model_cfg": {
             "dim": 384,
             "depth": 12,
-            "stereo": True,
-            "num_stems": 1,
-            "time_transformer_depth": 1,
-            "freq_transformer_depth": 1,
-            "num_bands": 60,
-            "dim_head": 64,
-            "heads": 8,
-            "attn_dropout": 0.0,
-            "ff_dropout": 0.0,
-            "flash_attn": True,
-            "dim_freqs_in": 1025,
-            "sample_rate": 44100,
-            "stft_n_fft": 2048,
-            "stft_hop_length": 441,
-            "stft_win_length": 2048,
-            "stft_normalized": False,
-            "mask_estimator_depth": 2,
-        },
-    },
-    "dereverb_anvuew_1917": {
-        "filename": "dereverb_mel_band_roformer_anvuew_sdr_19.1729.ckpt",
-        "url": "https://huggingface.co/anvuew/dereverb_mel_band_roformer/resolve/main/dereverb_mel_band_roformer_anvuew_sdr_19.1729.ckpt",
-        "size_hint_mb": 871,
-        "chunk_size": 352800,
-        "overlap": 2,
-        "target_stem": "noreverb",
-        "model_cfg": {
-            "dim": 384,
-            "depth": 6,
             "stereo": True,
             "num_stems": 1,
             "time_transformer_depth": 1,

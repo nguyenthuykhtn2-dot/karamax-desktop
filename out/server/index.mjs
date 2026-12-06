@@ -1,5 +1,6 @@
 // server/index.mjs
 import cors from "cors";
+import crypto5 from "crypto";
 import express from "express";
 import fs19 from "fs";
 import path21 from "path";
@@ -3901,6 +3902,65 @@ var AsyncSemaphore = class {
   }
 };
 
+// server/local/secretStore.mjs
+import crypto from "crypto";
+import fs3 from "fs";
+import path3 from "path";
+var ENC_PREFIX = "enc:v1:";
+function getMasterKeyBuffer() {
+  const raw = String(process.env.KARASTUDIO_SECRET_KEY || "").trim();
+  if (!raw) return null;
+  if (/^[0-9a-fA-F]{64}$/.test(raw)) {
+    return Buffer.from(raw, "hex");
+  }
+  return crypto.createHash("sha256").update(raw, "utf8").digest();
+}
+function hasMasterSecretKey() {
+  return getMasterKeyBuffer() !== null;
+}
+function isEncryptedSecret(value) {
+  return typeof value === "string" && value.startsWith(ENC_PREFIX);
+}
+function encryptSecretValue(plaintext) {
+  const str = typeof plaintext === "string" ? plaintext.trim() : "";
+  if (!str) return "";
+  if (isEncryptedSecret(str)) return str;
+  const key = getMasterKeyBuffer();
+  if (!key) return str;
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const encrypted = Buffer.concat([cipher.update(str, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${ENC_PREFIX}${iv.toString("base64")}:${tag.toString("base64")}:${encrypted.toString("base64")}`;
+}
+function decryptSecretValue(stored) {
+  const str = typeof stored === "string" ? stored.trim() : "";
+  if (!str) return "";
+  if (!isEncryptedSecret(str)) return str;
+  const key = getMasterKeyBuffer();
+  if (!key) return "";
+  try {
+    const parts = str.slice(ENC_PREFIX.length).split(":");
+    if (parts.length !== 3) return "";
+    const iv = Buffer.from(parts[0], "base64");
+    const tag = Buffer.from(parts[1], "base64");
+    const ciphertext = Buffer.from(parts[2], "base64");
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+    decipher.setAuthTag(tag);
+    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    return decrypted.toString("utf8");
+  } catch {
+    return "";
+  }
+}
+function writeFileAtomicUtf8(targetPath, content) {
+  fs3.mkdirSync(path3.dirname(targetPath), { recursive: true });
+  const clean = typeof content === "string" && content.charCodeAt(0) === 65279 ? content.slice(1) : content;
+  const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`;
+  fs3.writeFileSync(tmpPath, clean, "utf8");
+  fs3.renameSync(tmpPath, targetPath);
+}
+
 // server/local/tempGc.mjs
 import fs10 from "fs";
 import path11 from "path";
@@ -3928,7 +3988,7 @@ var ORPHAN_ROOT_FILE_PREFIXES = [
   "lrc_hint_",
   "gemini_"
 ];
-var ORPHAN_ROOT_DIR_PREFIXES = ["fonts_"];
+var ORPHAN_ROOT_DIR_PREFIXES = ["fonts_", "proxy_cache"];
 function isProtectedSystemCacheEntry(name) {
   const lower = name.toLowerCase();
   if (PROTECTED_SYSTEM_CACHE_NAMES.has(lower)) return true;
@@ -4345,6 +4405,32 @@ function getTempStats(options) {
     }
   }
   sessions.sort((a, b) => b.ageDays - a.ageDays);
+  const extraDirs = [
+    options.uploadsDir,
+    options.proxyCacheDir || (tempDir ? path11.join(tempDir, "proxy_cache") : "")
+  ].filter((d, idx, arr) => d && arr.indexOf(d) === idx && fs10.existsSync(d));
+  for (const dir of extraDirs) {
+    if (path11.resolve(dir) === path11.resolve(tempDir || "")) continue;
+    if (tempDir && path11.dirname(path11.resolve(dir)) === path11.resolve(tempDir)) continue;
+    try {
+      for (const entry of fs10.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isSymbolicLink()) continue;
+        const fp = path11.join(dir, entry.name);
+        const { bytes, fileCount } = measureEntrySafe(fp);
+        totalBytes += bytes;
+        totalFiles += fileCount;
+        let mtimeMs = nowMs;
+        try {
+          mtimeMs = fs10.lstatSync(fp).mtimeMs;
+        } catch {
+        }
+        const ageDays = computeAgeDays(mtimeMs, nowMs);
+        reclaimableBytes += bytes;
+        if (ageDays > maxAgeDays) cleanableBytes += bytes;
+      }
+    } catch {
+    }
+  }
   return {
     ok: true,
     tempDir,
@@ -4468,6 +4554,41 @@ function cleanTemp(options) {
           }
         }
       }
+    }
+  }
+  const extraCleanDirs = [options.uploadsDir].filter((d) => d && fs10.existsSync(d) && path11.resolve(d) !== path11.resolve(tempDir || ""));
+  for (const dir of extraCleanDirs) {
+    try {
+      for (const entry of fs10.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isSymbolicLink()) continue;
+        const fp = path11.join(dir, entry.name);
+        let mtimeMs = nowMs;
+        let fileSize = 0;
+        try {
+          const st = fs10.lstatSync(fp);
+          mtimeMs = st.mtimeMs;
+          fileSize = st.size;
+        } catch {
+          continue;
+        }
+        const ageDays = computeAgeDays(mtimeMs, nowMs);
+        if (!includeRecentOrphans && !(ageDays > maxAgeDays)) continue;
+        if (entry.isDirectory()) {
+          const res = deleteDirContentsSafely(fp);
+          deletedFiles += res.deletedFiles;
+          freedBytes += res.freedBytes;
+          skippedLockedCount += res.skippedLockedCount;
+        } else if (entry.isFile()) {
+          try {
+            fs10.unlinkSync(fp);
+            deletedFiles += 1;
+            freedBytes += fileSize;
+          } catch (err) {
+            if (err?.code !== "ENOENT") skippedLockedCount += 1;
+          }
+        }
+      }
+    } catch {
     }
   }
   return {
@@ -4724,13 +4845,41 @@ var TemplateStore = class {
   deleteTemplateFile(filePath) {
     const trimmed = String(filePath || "").trim();
     if (!trimmed) throw new Error("Thiếu đường dẫn file mẫu cần xóa.");
-    const normalizedPath = path12.normalize(trimmed);
+    const normalizedPath = path12.resolve(trimmed);
     const ext = path12.extname(normalizedPath).toLowerCase();
     if (!TEMPLATE_EXTS.has(ext)) {
       throw new Error("Chỉ cho phép xóa tệp mẫu (.kstpl / .json).");
     }
-    if (fileExistsSafe2(normalizedPath)) {
-      fs11.unlinkSync(normalizedPath);
+    const allowedRoots = [this.getTemplatesDir(), this.defaultTemplatesDir].filter(Boolean).map((dir) => {
+      const resolved = path12.resolve(dir);
+      try {
+        return fs11.existsSync(resolved) ? fs11.realpathSync(resolved) : resolved;
+      } catch {
+        return resolved;
+      }
+    });
+    let effectiveTarget = normalizedPath;
+    try {
+      if (fs11.existsSync(normalizedPath)) {
+        effectiveTarget = fs11.realpathSync(normalizedPath);
+      }
+    } catch {
+      effectiveTarget = normalizedPath;
+    }
+    const normCmp = (p) => process.platform === "win32" ? p.toLowerCase() : p;
+    const targetCmp = normCmp(effectiveTarget);
+    const isContained = allowedRoots.some((root) => {
+      const rootCmp = normCmp(root);
+      const prefix = rootCmp.endsWith(path12.sep) ? rootCmp : rootCmp + path12.sep;
+      return targetCmp.startsWith(prefix);
+    });
+    if (!isContained) {
+      const forbiddenErr = new Error("Từ chối xóa: tệp nằm ngoài thư mục mẫu cho phép (templatesDir).");
+      forbiddenErr.statusCode = 403;
+      throw forbiddenErr;
+    }
+    if (fileExistsSafe2(effectiveTarget)) {
+      fs11.unlinkSync(effectiveTarget);
     }
     this.removeRecent(normalizedPath);
   }
@@ -4897,6 +5046,39 @@ function createServerContext(options) {
     }
     return out;
   }
+  const ALLOWED_CONFIG_KEYS = /* @__PURE__ */ new Set([
+    "exportDir",
+    "whisperModel",
+    "ctcEngine",
+    "vocalEngine",
+    "ktvLeadMs",
+    "enableDryVocal",
+    "stemFormat",
+    "enableCtcPhraseSpotter",
+    "useGeminiAudio",
+    "geminiMode",
+    "geminiApiKey",
+    "geminiModel",
+    "useElevenLabsScribe",
+    "elevenLabsApiKey",
+    "elevenLabsModel",
+    "parallelPipelineEnabled",
+    "cloudFastSkipCtc",
+    "smartFuseCustomLyrics",
+    "enableSelfCorrection",
+    "enableSelfLearning",
+    "enableCloudDistillation",
+    "savedGlobalActors",
+    "cloudApiUrl"
+  ]);
+  function writeConfigAtomicEncrypted(cfgObj) {
+    const toDisk = {
+      ...cfgObj,
+      geminiApiKey: cfgObj.geminiApiKey ? encryptSecretValue(cfgObj.geminiApiKey) : "",
+      elevenLabsApiKey: cfgObj.elevenLabsApiKey ? encryptSecretValue(cfgObj.elevenLabsApiKey) : ""
+    };
+    writeFileAtomicUtf8(configPath, JSON.stringify(toDisk, null, 2));
+  }
   function loadConfig() {
     const defaults = {
       exportDir: defaultExportDir,
@@ -4923,12 +5105,26 @@ function createServerContext(options) {
     };
     try {
       if (fs12.existsSync(configPath)) {
-        const merged = { ...defaults, ...JSON.parse(fs12.readFileSync(configPath, "utf8")) };
+        const rawDisk = JSON.parse(fs12.readFileSync(configPath, "utf8"));
+        const rawGemini = String(rawDisk?.geminiApiKey || "");
+        const rawEleven = String(rawDisk?.elevenLabsApiKey || "");
+        const merged = { ...defaults, ...rawDisk };
+        merged.geminiApiKey = decryptSecretValue(rawGemini);
+        merged.elevenLabsApiKey = decryptSecretValue(rawEleven);
         merged.geminiModel = resolveActiveGeminiModel(merged.geminiModel);
         merged.elevenLabsModel = resolveElevenLabsModel(merged.elevenLabsModel);
         merged.stemFormat = normalizeStemFormat(merged.stemFormat);
         if (merged.useGeminiAudio && merged.useElevenLabsScribe) {
           merged.useElevenLabsScribe = false;
+        }
+        if (hasMasterSecretKey()) {
+          const needsMigrate = rawGemini.trim() && !isEncryptedSecret(rawGemini) || rawEleven.trim() && !isEncryptedSecret(rawEleven);
+          if (needsMigrate) {
+            try {
+              writeConfigAtomicEncrypted(merged);
+            } catch {
+            }
+          }
         }
         cachedGeminiApiKey = String(merged.geminiApiKey || "");
         cachedElevenLabsApiKey = String(merged.elevenLabsApiKey || "");
@@ -4943,9 +5139,13 @@ function createServerContext(options) {
   function saveConfig(patch) {
     const current = loadConfig();
     const safePatchObj = patch && typeof patch === "object" && !Array.isArray(patch) ? patch : {};
-    const { clearGeminiApiKey, clearElevenLabsApiKey, ...cleanPatch } = safePatchObj;
-    delete cleanPatch.hasGeminiApiKey;
-    delete cleanPatch.hasElevenLabsApiKey;
+    const { clearGeminiApiKey, clearElevenLabsApiKey } = safePatchObj;
+    const cleanPatch = {};
+    for (const [key, val] of Object.entries(safePatchObj)) {
+      if (ALLOWED_CONFIG_KEYS.has(key)) {
+        cleanPatch[key] = val;
+      }
+    }
     let nextGeminiKey = current.geminiApiKey || "";
     if (clearGeminiApiKey === true) {
       nextGeminiKey = "";
@@ -4980,7 +5180,7 @@ function createServerContext(options) {
     merged.stemFormat = normalizeStemFormat(merged.stemFormat);
     cachedGeminiApiKey = String(merged.geminiApiKey || "");
     cachedElevenLabsApiKey = String(merged.elevenLabsApiKey || "");
-    fs12.writeFileSync(configPath, JSON.stringify(merged, null, 2), "utf8");
+    writeConfigAtomicEncrypted(merged);
     return merged;
   }
   const prefetchManager = new ParallelPrefetchManager();
@@ -5083,7 +5283,15 @@ data: ${JSON.stringify(event)}
         updatedAt: now
       };
       nextState = { ...prev, ...safePatch, updatedAt: now };
+      if (jobProgressMap.has(jobId)) {
+        jobProgressMap.delete(jobId);
+      }
       jobProgressMap.set(jobId, nextState);
+      while (jobProgressMap.size > 100) {
+        const oldestKey = jobProgressMap.keys().next().value;
+        if (oldestKey === void 0) break;
+        jobProgressMap.delete(oldestKey);
+      }
     } else {
       nextState = {
         jobId: "",
@@ -5991,8 +6199,10 @@ function streamLocalMedia(req, res) {
   const isAudioFile = ext === ".wav" || ext === ".mp3" || ext === ".flac" || ext === ".ogg" || ext === ".m4a" || ext === ".aac" || ext === ".opus";
   const isImageFile = ext === ".png" || ext === ".jpg" || ext === ".jpeg" || ext === ".webp" || ext === ".gif" || ext === ".svg";
   const etag = `"${fileSize}-${Math.trunc(stat.mtimeMs)}"`;
+  const reqOrigin = typeof req.headers.origin === "string" ? req.headers.origin : "";
+  const isLocalOrigin = reqOrigin === "null" || reqOrigin.startsWith("file://") || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(reqOrigin);
   const cacheHeaders = {
-    "Access-Control-Allow-Origin": "*",
+    ...isLocalOrigin ? { "Access-Control-Allow-Origin": reqOrigin, "Vary": "Origin" } : {},
     "Accept-Ranges": "bytes",
     "Cache-Control": isImageFile ? "private, max-age=3600" : "no-store",
     "ETag": etag
@@ -6100,8 +6310,8 @@ function createSystemRouter(ctx) {
   router.get("/api/system/health", (_req, res) => {
     res.json({
       ok: true,
-      app: "KaraStudio AI",
-      version: "1.0.0",
+      app: "Karamax",
+      version: "1.0.1",
       uptimeSec: Math.round(process.uptime()),
       activeSubprocesses: ctx.activeProcs.size
     });
@@ -6154,6 +6364,7 @@ function createSystemRouter(ctx) {
     try {
       const stats = getTempStats({
         tempDir: ctx.tempDir,
+        uploadsDir: ctx.uploadsDir,
         projectsDir: ctx.projectsDir,
         activeSessionIds: ctx.collectActiveSessionIds(),
         activeRootFiles: ctx.collectActiveRootFiles()
@@ -6169,6 +6380,7 @@ function createSystemRouter(ctx) {
       const maxAgeDays = typeof req.body?.maxAgeDays === "number" && Number.isFinite(req.body.maxAgeDays) && req.body.maxAgeDays >= 0 ? req.body.maxAgeDays : 7;
       const result = cleanTemp({
         tempDir: ctx.tempDir,
+        uploadsDir: ctx.uploadsDir,
         projectsDir: ctx.projectsDir,
         includeRecentOrphans,
         maxAgeDays,
@@ -6292,7 +6504,7 @@ function createSystemRouter(ctx) {
 
 // server/local/routes/projects.mjs
 import { Router as Router4 } from "express";
-import fs3 from "fs";
+import fs4 from "fs";
 import path20 from "path";
 function createProjectsRouter(ctx) {
   const router = Router4();
@@ -6427,16 +6639,18 @@ function createProjectsRouter(ctx) {
   const introPresetsFile = path20.join(ctx.projectStore.projectsDir, "intro_card_presets.json");
   const readIntroPresetsSafe = () => {
     try {
-      if (!fs3.existsSync(introPresetsFile)) return [];
-      const parsed = JSON.parse(fs3.readFileSync(introPresetsFile, "utf8"));
+      if (!fs4.existsSync(introPresetsFile)) return [];
+      const parsed = JSON.parse(fs4.readFileSync(introPresetsFile, "utf8"));
       return Array.isArray(parsed) ? parsed : Array.isArray(parsed?.presets) ? parsed.presets : [];
     } catch {
       return [];
     }
   };
   const writeIntroPresetsSafe = (list) => {
-    fs3.mkdirSync(path20.dirname(introPresetsFile), { recursive: true });
-    fs3.writeFileSync(introPresetsFile, JSON.stringify({ version: 1, updatedAt: Date.now(), presets: list }, null, 2), "utf8");
+    fs4.mkdirSync(path20.dirname(introPresetsFile), { recursive: true });
+    const tmpFile = `${introPresetsFile}.tmp.${process.pid}.${Date.now()}`;
+    fs4.writeFileSync(tmpFile, JSON.stringify({ version: 1, updatedAt: Date.now(), presets: list }, null, 2), "utf8");
+    fs4.renameSync(tmpFile, introPresetsFile);
   };
   router.get("/api/intro-presets", (_req, res) => {
     try {
@@ -6552,7 +6766,8 @@ function createProjectsRouter(ctx) {
       const templates = ctx.templateStore.listTemplates(config.templatesDir);
       return res.json({ ok: true, config, templates });
     } catch (err) {
-      return res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+      const status = Number.isInteger(err?.statusCode) ? err.statusCode : 400;
+      return res.status(status).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
     }
   });
   router.post("/api/templates/default", (req, res) => {
@@ -12451,21 +12666,21 @@ function findBestRepeatedOfficialBlock(officialWords, seg, opts = {}) {
 }
 
 // server/brain/lyricsCache.mjs
-import crypto from "crypto";
+import crypto4 from "crypto";
 import fs32 from "fs";
-import path3 from "path";
+import path32 from "path";
 var DEFAULT_LYRICS_CACHE_TTL_MS = 24 * 60 * 60 * 1e3;
 var MAX_LYRICS_CACHE_ENTRIES = 2e3;
 var BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36";
 function hashLyricsCacheKey(namespace, normalizedInput) {
-  return crypto.createHash("sha256").update(`${namespace}:${normalizedInput}`).digest("hex").slice(0, 32);
+  return crypto4.createHash("sha256").update(`${namespace}:${normalizedInput}`).digest("hex").slice(0, 32);
 }
 function writeJsonAtomic(filePath, payload) {
-  const dir = path3.dirname(filePath);
+  const dir = path32.dirname(filePath);
   fs32.mkdirSync(dir, { recursive: true });
-  const tmpPath = path3.join(
+  const tmpPath = path32.join(
     dir,
-    `.${path3.basename(filePath)}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`
+    `.${path32.basename(filePath)}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`
   );
   const json = typeof payload === "string" ? payload : JSON.stringify(payload);
   try {
@@ -12493,7 +12708,7 @@ function getDiskStatMeta(filePath) {
   }
 }
 function loadSharedDiskCache(cacheFile, nowMs, parseLegacyEntry) {
-  const resolved = path3.resolve(cacheFile);
+  const resolved = path32.resolve(cacheFile);
   const diskMeta = getDiskStatMeta(resolved);
   const mem = sharedDiskJsonCaches.get(resolved);
   if (mem && mem.loadedMtimeMs === diskMeta.mtimeMs && mem.loadedSize === diskMeta.size) {
@@ -12550,7 +12765,7 @@ function saveSharedDiskCache(cacheFile, entries, nowMs) {
       entries.delete(sorted[i][0]);
     }
   }
-  const resolved = path3.resolve(cacheFile);
+  const resolved = path32.resolve(cacheFile);
   try {
     writeJsonAtomic(resolved, {
       version: 2,
@@ -12627,7 +12842,7 @@ var LrclibCache = class {
   negativeTtlMs;
   now;
   constructor(tempDir, options = {}) {
-    this.cacheFile = path3.join(tempDir, "lrclib_cache.json");
+    this.cacheFile = path32.join(tempDir, "lrclib_cache.json");
     this.ttlMs = options.ttlMs ?? DEFAULT_LYRICS_CACHE_TTL_MS;
     this.negativeTtlMs = options.negativeTtlMs ?? options.ttlMs ?? DEFAULT_LYRICS_CACHE_TTL_MS;
     this.now = options.now ?? (() => Date.now());
@@ -12905,7 +13120,11 @@ function extractLyricsVnSongFromHtml(html, url) {
     sourceUrl: url
   };
 }
+function isLyricsVnScraperBlocked() {
+  return process.env.KARASTUDIO_COMMERCIAL_MODE === "1" && process.env.KARASTUDIO_ALLOW_HTML_SCRAPERS !== "1";
+}
 async function searchLyricsVnUrlsInternal(query, timeoutMs = 5500, tempDir, cacheOptions) {
+  if (isLyricsVnScraperBlocked()) return { urls: [], transientError: false };
   const q = (query || "").trim();
   if (!q) return { urls: [], transientError: false };
   const nowMs = cacheOptions?.now ? cacheOptions.now() : Date.now();
@@ -13071,6 +13290,7 @@ function pickDiverseWhisperPhrases(whisperLines, maxCount = 4) {
   return picked;
 }
 async function fetchLyricsVn(songHint, tempDir, whisperLines = [], options = {}) {
+  if (isLyricsVnScraperBlocked()) return null;
   if (!songHint && whisperLines.length === 0) return null;
   const { title, rawParts } = extractSongMetadata(songHint);
   const queries = [];
@@ -13595,7 +13815,7 @@ function alignLrclibWithWhisper(lrclibData, whisperLines, defaultRole = "Nam", o
 }
 
 // server/brain/loiNhacSong.mjs
-import fs4 from "fs";
+import fs42 from "fs";
 import path5 from "path";
 var LNS_INDEX_URL = "https://www.loinhacsong.pro/wp-content/uploads/lnspro-lyrics/lnsplr.json";
 var LNS_SONG_BASE = "https://www.loinhacsong.pro/loi-bai-hat/";
@@ -13632,9 +13852,9 @@ async function loadLoiNhacSongIndex(tempDir) {
   const storeKey = tempDir ? path5.resolve(tempDir) : "__default__";
   const cachePath = tempDir ? path5.join(tempDir, "loinhacsong_index.json") : "";
   let diskMtimeMs = -1;
-  if (cachePath && fs4.existsSync(cachePath)) {
+  if (cachePath && fs42.existsSync(cachePath)) {
     try {
-      diskMtimeMs = fs4.statSync(cachePath).mtimeMs;
+      diskMtimeMs = fs42.statSync(cachePath).mtimeMs;
     } catch {
       diskMtimeMs = -1;
     }
@@ -13643,11 +13863,11 @@ async function loadLoiNhacSongIndex(tempDir) {
   if (mem && now - mem.loadedAt < INDEX_TTL_MS && (diskMtimeMs < 0 || mem.diskMtimeMs === diskMtimeMs)) {
     return mem.items;
   }
-  if (cachePath && fs4.existsSync(cachePath)) {
+  if (cachePath && fs42.existsSync(cachePath)) {
     try {
-      const stat = fs4.statSync(cachePath);
+      const stat = fs42.statSync(cachePath);
       if (now - stat.mtimeMs < INDEX_TTL_MS && stat.size > 2) {
-        const parsed = JSON.parse(fs4.readFileSync(cachePath, "utf8"));
+        const parsed = JSON.parse(fs42.readFileSync(cachePath, "utf8"));
         const items = prepareIndexItems(parsed);
         if (items.length > 0) {
           memoryIndexMap.set(storeKey, { items, loadedAt: now, diskMtimeMs: stat.mtimeMs });
@@ -13670,7 +13890,7 @@ async function loadLoiNhacSongIndex(tempDir) {
         if (cachePath) {
           try {
             writeJsonAtomic(cachePath, res.text);
-            savedMtime = fs4.statSync(cachePath).mtimeMs;
+            savedMtime = fs42.statSync(cachePath).mtimeMs;
           } catch {
           }
         }
@@ -13846,7 +14066,11 @@ async function fetchLoiNhacSongPageCached(item, tempDir, timeoutMs = 4500, cache
   }
   return cand;
 }
+function isHtmlScrapersBlocked() {
+  return process.env.KARASTUDIO_COMMERCIAL_MODE === "1" && process.env.KARASTUDIO_ALLOW_HTML_SCRAPERS !== "1";
+}
 async function searchLoiNhacSongCandidates(query, tempDir, options = {}) {
+  if (isHtmlScrapersBlocked()) return [];
   const q = (query || "").trim();
   if (!q) return [];
   const items = await loadLoiNhacSongIndex(tempDir);
@@ -13864,6 +14088,7 @@ async function searchLoiNhacSongCandidates(query, tempDir, options = {}) {
   return pages.filter((c) => Boolean(c));
 }
 async function fetchLoiNhacSong(songHint, tempDir, whisperLines = [], options = {}) {
+  if (isHtmlScrapersBlocked()) return null;
   if (!songHint && whisperLines.length === 0) return null;
   const items = await loadLoiNhacSongIndex(tempDir);
   if (items.length === 0) return null;
@@ -14192,59 +14417,6 @@ import crypto22 from "crypto";
 import fs73 from "fs";
 import path82 from "path";
 function createAiWorkerRunners(ctx) {
-  async function runSherpaAligner(vocalsPath, jobId, priority = 10) {
-    ctx.updateJobProgress(jobId, { lyricsProgress: 12, lyricsMsg: "Running Sherpa-ONNX Zipformer-VI (CPU)..." });
-    await ctx.aiSemaphore.acquire(jobId || null, priority);
-    const suffix = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    const outJson = path82.join(ctx.tempDir, `sherpa_aligned_${suffix}.json`);
-    try {
-      const cfg = ctx.loadConfig();
-      const pyBin = resolvePythonBinary(ctx.projectRoot, cfg.pythonBinOverride);
-      const pyScript = path82.join(ctx.projectRoot, "python_worker", "sherpa_aligner.py");
-      if (!fs73.existsSync(pyScript)) return null;
-      const cliArgs = ["--vocals", vocalsPath, "--output-json", outJson];
-      await ctx.runPythonStageWithFallback({
-        method: "sherpa_align",
-        cliArgs,
-        jobId,
-        timeoutMs: 3e5,
-        onProgress: (pct, msg) => ctx.updateJobProgress(jobId, {
-          lyricsProgress: pct,
-          lyricsMsg: msg || "Sherpa-ONNX Zipformer-VI..."
-        }),
-        mapDaemonResult: () => {
-          if (!fs73.existsSync(outJson)) {
-            throw new Error("Daemon sherpa_align did not write output JSON");
-          }
-        },
-        fallbackSpawn: () => new Promise((resolve) => {
-          const proc = ctx.registerSubprocess(
-            spawn43(pyBin, [pyScript, ...cliArgs], {
-              cwd: ctx.projectRoot,
-              env: buildPythonWorkerEnv(ctx.projectRoot),
-              windowsHide: true
-            }),
-            jobId
-          );
-          proc.on("error", () => resolve());
-          proc.on("close", () => resolve());
-        })
-      });
-      if (fs73.existsSync(outJson)) {
-        const raw = JSON.parse(fs73.readFileSync(outJson, "utf8"));
-        if (Array.isArray(raw) && raw.length > 0) return raw;
-      }
-      return null;
-    } catch {
-      return null;
-    } finally {
-      ctx.aiSemaphore.release();
-      try {
-        if (fs73.existsSync(outJson)) fs73.unlinkSync(outJson);
-      } catch {
-      }
-    }
-  }
   function formatOfflineAsrLabel(modelName) {
     const key = String(modelName || "medium").trim().toLowerCase();
     if (key === "qwen3-asr-1.7b-lyrics-vi") return "Qwen3-ASR 1.7B Lyrics-VI";
@@ -14574,7 +14746,7 @@ function createAiWorkerRunners(ctx) {
         "--output-json",
         outJson,
         "--ctc-engine",
-        ctcEngine === "mms_fa" ? "mms_fa" : ctcEngine === "lyric_align_vi" ? "lyric_align_vi" : "wav2vec2_vi"
+        ctcEngine === "wav2vec2_en" ? "wav2vec2_en" : "wav2vec2_vi"
       ];
       const args = [pyScript, ...cliArgs];
       await ctx.runPythonStageWithFallback({
@@ -14736,10 +14908,11 @@ function createAiWorkerRunners(ctx) {
     if (mode !== "stanzas" && lines.length === 0) return null;
     if (mode === "stanzas" && (!options?.stanzas || options.stanzas.length === 0)) return null;
     const cfg = ctx.loadConfig();
-    const ctcEngine = options?.ctcEngine || cfg.ctcEngine || "auto";
+    const rawCtcEngine = options?.ctcEngine || cfg.ctcEngine || "auto";
+    const ctcEngine = rawCtcEngine === "wav2vec2_en" ? "wav2vec2_en" : rawCtcEngine === "auto" ? "auto" : "wav2vec2_vi";
     ctx.updateJobProgress(jobId, {
       lyricsProgress: 72,
-      lyricsMsg: `Running GPU CTC Forced Alignment (${ctcEngine === "mms_fa" ? "MMS_FA" : ctcEngine === "lyric_align_vi" ? "Lyric-Align Large-VI" : "Wav2Vec2-VN / MMS_FA"} ±20ms)...`
+      lyricsMsg: `Running GPU CTC Forced Alignment (${ctcEngine === "wav2vec2_en" ? "Wav2Vec2-EN" : "Wav2Vec2-VN [NT]"} ±20ms)...`
     });
     const alignPriority = Number.isFinite(Number(options?.priority)) ? Number(options.priority) : 12;
     await ctx.aiSemaphore.acquire(jobId || null, alignPriority);
@@ -14891,7 +15064,6 @@ function createAiWorkerRunners(ctx) {
     return void 0;
   }
   return {
-    runSherpaAligner,
     formatOfflineAsrLabel,
     runWhisperAligner,
     runTargetedHoleWhisper,
@@ -15844,7 +16016,7 @@ import { spawn as spawn44 } from "child_process";
 import fs74 from "fs";
 import path83 from "path";
 function registerAiRegionRoutes(router, ctx, runners) {
-  const { runSherpaAligner, formatOfflineAsrLabel, runWhisperAligner, runTargetedHoleWhisper, ensureDryVocalsForAi, runCtcPhraseSpotter, runCtcForcedAligner, resolveBeatAudioPath } = runners;
+  const { formatOfflineAsrLabel, runWhisperAligner, runTargetedHoleWhisper, ensureDryVocalsForAi, runCtcPhraseSpotter, runCtcForcedAligner, resolveBeatAudioPath } = runners;
   router.post("/api/ai/prefetch-start", (req, res) => {
     try {
       const body = req.body || {};
@@ -16281,20 +16453,11 @@ function registerAiRegionRoutes(router, ctx, runners) {
           maxScopedWords: 96,
           maxFallbackWords: 140
         });
-        const wantSherpa = selectedModel === "sherpa-vi-30m" || String(req.body?.asrEngine || "") === "sherpa-vi-30m";
+        const wModel = selectedModel === "sherpa-vi-30m" ? "large-v3-turbo" : selectedModel;
         let offlineLines = null;
         let offlineOffset = clipStart;
-        let offlineEngine = formatOfflineAsrLabel(selectedModel);
-        if (wantSherpa) {
-          const sRes = await runSherpaAligner(effectiveAsrClipPath, jobId).catch(() => null);
-          if (sRes && sRes.length > 0) {
-            offlineLines = sRes;
-            offlineOffset = clipStart;
-            offlineEngine = "Sherpa-ONNX Zipformer-VI";
-          }
-        }
+        let offlineEngine = formatOfflineAsrLabel(wModel);
         if (!offlineLines) {
-          const wModel = wantSherpa ? "medium" : selectedModel;
           offlineEngine = formatOfflineAsrLabel(wModel);
           const holeSpecs = [];
           const chunkSpan = 18;
@@ -16827,7 +16990,7 @@ function registerAiRegionRoutes(router, ctx, runners) {
       return res.json({
         success: true,
         elapsedSeconds: ((Date.now() - tStart) / 1e3).toFixed(1),
-        modelUsed: `Stanza Anchor CTC (${effectiveEngine === "mms_fa" ? "MMS_FA" : effectiveEngine === "lyric_align_vi" ? "Lyric-Align Large-VI" : "Wav2Vec2-VN / MMS_FA"} ±20ms)`,
+        modelUsed: `Stanza Anchor CTC (${effectiveEngine === "wav2vec2_en" ? "Wav2Vec2-EN" : "Wav2Vec2-VN [NT]"} ±20ms)`,
         lines: normalized
       });
     } catch (err) {
@@ -16887,7 +17050,7 @@ function registerAiRegionRoutes(router, ctx, runners) {
       return res.json({
         success: true,
         elapsedSeconds: ((Date.now() - tStart) / 1e3).toFixed(1),
-        modelUsed: `CTC Forced Alignment (${effectiveEngine === "mms_fa" ? "MMS_FA" : effectiveEngine === "lyric_align_vi" ? "Lyric-Align Large-VI" : "Wav2Vec2-VN / MMS_FA"} ±20ms, ${alignMode})`,
+        modelUsed: `CTC Forced Alignment (${effectiveEngine === "wav2vec2_en" ? "Wav2Vec2-EN" : "Wav2Vec2-VN [NT]"} ±20ms, ${alignMode})`,
         lines: normalized
       });
     } catch (err) {
@@ -18840,7 +19003,7 @@ import { inferCloudAsrLanguageCode as inferCloudAsrLanguageCode2, resolveElevenL
 import fs75 from "fs";
 import path84 from "path";
 function registerAiLyricsRoute(router, ctx, runners) {
-  const { runSherpaAligner, formatOfflineAsrLabel, runWhisperAligner, runTargetedHoleWhisper, ensureDryVocalsForAi, runCtcPhraseSpotter, runAcousticRepeatMatcher, runCtcForcedAligner, resolveBeatAudioPath } = runners;
+  const { formatOfflineAsrLabel, runWhisperAligner, runTargetedHoleWhisper, ensureDryVocalsForAi, runCtcPhraseSpotter, runAcousticRepeatMatcher, runCtcForcedAligner, resolveBeatAudioPath } = runners;
   router.post(["/api/ai/lyrics-align", "/api/ai/gemini-lyrics"], async (req, res) => {
     req.setTimeout(9e5);
     res.setTimeout(9e5);
@@ -19083,16 +19246,9 @@ function registerAiLyricsRoute(router, ctx, runners) {
           } catch {
           }
         }
-        const wantSherpa = selectedModel === "sherpa-vi-30m" || String(req.body?.asrEngine || "") === "sherpa-vi-30m";
+        const effectiveWhisperModel = selectedModel === "sherpa-vi-30m" ? "large-v3-turbo" : selectedModel;
         const asrPriority = effectiveIsBatch ? -5 : 10;
-        const asrPromise = wantSherpa ? runSherpaAligner(aiAudioPath, jobId, asrPriority).then((resLines) => {
-          if (resLines && resLines.length > 0) {
-            asrEngineLabel = "Sherpa-ONNX Zipformer-VI (CPU)";
-            return resLines;
-          }
-          asrEngineLabel = "Faster-Whisper (medium)";
-          return runWhisperAligner(aiAudioPath, hintJsonPath, songHint, "medium", jobId, initialHotwords || void 0, asrPriority, effectiveCtcEngine);
-        }) : runWhisperAligner(aiAudioPath, hintJsonPath, songHint, selectedModel, jobId, initialHotwords || void 0, asrPriority, effectiveCtcEngine);
+        const asrPromise = runWhisperAligner(aiAudioPath, hintJsonPath, songHint, effectiveWhisperModel, jobId, initialHotwords || void 0, asrPriority, effectiveCtcEngine);
         const [poolRes, asrRes] = await Promise.all([
           candidateFetchPromise,
           asrPromise
@@ -19968,7 +20124,7 @@ function registerAiLyricsRoute(router, ctx, runners) {
           if (cloudGapRecoveredCount > 0) fusionNotes.push(`+${cloudGapRecoveredCount} câu từ Cloud ASR`);
           const fusionLabel = asrEngineLabel.includes("ElevenLabs") ? "Hợp nhất Scribe" : asrEngineLabel.includes("Gemini") ? "Hợp nhất Gemini" : "Hợp nhất giọng hát";
           const fusionSuffix = fusionNotes.length > 0 ? ` · ${fusionLabel} (${fusionNotes.join(", ")})` : "";
-          methodUsed += ` + CTC (${effectiveCtcEngine === "mms_fa" ? "MMS_FA" : effectiveCtcEngine === "lyric_align_vi" ? "Lyric-Align Large-VI" : "Wav2Vec2-VN / MMS_FA"} ±20ms${fusionSuffix})`;
+          methodUsed += ` + CTC (${effectiveCtcEngine === "wav2vec2_en" ? "Wav2Vec2-EN" : "Wav2Vec2-VN [NT]"} ±20ms${fusionSuffix})`;
         }
       } else if (skipCtcFastCloud) {
         const fastFusionNotes = [];
@@ -20169,16 +20325,46 @@ function createAiAlignRouter(ctx) {
 
 // server/index.mjs
 var SAYASUB_NOT_FOUND_ERROR = "Không tìm thấy trình mở tệp (SayaSub2.exe) trên máy.";
+function isAllowedLocalOrigin(origin) {
+  if (!origin || origin === "null") return true;
+  if (origin.startsWith("file://")) return true;
+  return /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(origin);
+}
+function createAppTokenAuthMiddleware(expectedToken) {
+  const tokenStr = String(expectedToken || "").trim();
+  const skipAuth = process.env.KARASTUDIO_DEV_NO_AUTH === "1" || !tokenStr;
+  const expectedBuf = tokenStr ? Buffer.from(tokenStr, "utf8") : null;
+  return (req, res, next) => {
+    if (skipAuth || req.method === "OPTIONS") return next();
+    const rawHeader = req.headers["x-app-token"];
+    const provided = Array.isArray(rawHeader) ? String(rawHeader[0] || "") : String(rawHeader || "");
+    if (!provided || !expectedBuf) {
+      return res.status(401).json({ ok: false, error: "Unauthorized: missing X-App-Token" });
+    }
+    const providedBuf = Buffer.from(provided, "utf8");
+    if (providedBuf.length !== expectedBuf.length || !crypto5.timingSafeEqual(providedBuf, expectedBuf)) {
+      return res.status(401).json({ ok: false, error: "Unauthorized: invalid X-App-Token" });
+    }
+    return next();
+  };
+}
 function createServerApp(options) {
   const projectRoot = options?.projectRoot || process.env.KARASTUDIO_PROJECT_ROOT || path21.resolve(path21.dirname(fileURLToPath2(import.meta.url)), "..");
+  const apiToken = options?.apiToken !== void 0 ? options.apiToken : process.env.KARASTUDIO_API_TOKEN || "";
   const ctx = createServerContext({
     projectRoot,
     sayaSubNotFoundError: SAYASUB_NOT_FOUND_ERROR
   });
   const app = express();
   app.use(cors({
+    origin: (origin, callback) => {
+      if (isAllowedLocalOrigin(origin)) return callback(null, true);
+      return callback(null, false);
+    },
     exposedHeaders: ["Content-Range", "Accept-Ranges", "X-Sample-Rate", "X-Channels", "X-Samples-Count"]
   }));
+  const authMiddleware = createAppTokenAuthMiddleware(apiToken);
+  app.use(["/api", "/temp", "/output"], authMiddleware);
   app.use(express.json({ limit: "50mb" }));
   app.use(express.text({ limit: "50mb", type: "text/plain" }));
   app.use(express.urlencoded({ extended: true, limit: "50mb" }));
@@ -20206,6 +20392,15 @@ function createServerApp(options) {
   app.use(createAiAlignRouter(ctx));
   app.use(createExportRouter(ctx));
   app.use(createStreamExportRouter(ctx));
+  app.use((err, _req, res, _next) => {
+    const status = Number.isInteger(err?.statusCode) ? err.statusCode : Number.isInteger(err?.status) ? err.status : 500;
+    const rawMsg = err instanceof Error ? err.message : String(err || "Internal server error");
+    const safeMsg = typeof ctx.redactSecretText === "function" ? ctx.redactSecretText(rawMsg) : rawMsg;
+    console.error(`[Karamax Backend Error ${status}]`, safeMsg);
+    if (!res.headersSent) {
+      res.status(status).json({ ok: false, error: safeMsg });
+    }
+  });
   return {
     app,
     projectRoot: ctx.projectRoot,
@@ -20218,6 +20413,12 @@ function createServerApp(options) {
 }
 var isDirectRun = process.argv[1] && path21.resolve(process.argv[1]).toLowerCase() === path21.resolve(fileURLToPath2(import.meta.url)).toLowerCase();
 if (isDirectRun) {
+  process.on("uncaughtException", (err) => {
+    console.error("[Karamax Backend] Uncaught exception:", err?.stack || err);
+  });
+  process.on("unhandledRejection", (reason) => {
+    console.error("[Karamax Backend] Unhandled rejection:", reason);
+  });
   const PORT = parseInt(process.env.PORT || "3008", 10);
   const instance = createServerApp();
   const server = instance.app.listen(PORT, "127.0.0.1", () => {
@@ -20237,5 +20438,6 @@ if (isDirectRun) {
 }
 export {
   SAYASUB_NOT_FOUND_ERROR,
-  createServerApp
+  createServerApp,
+  isAllowedLocalOrigin
 };

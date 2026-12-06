@@ -242,13 +242,43 @@ var TemplateStore = class {
   deleteTemplateFile(filePath) {
     const trimmed = String(filePath || "").trim();
     if (!trimmed) throw new Error("Thi\u1EBFu \u0111\u01B0\u1EDDng d\u1EABn file m\u1EABu c\u1EA7n x\xF3a.");
-    const normalizedPath = path12.normalize(trimmed);
+    const normalizedPath = path12.resolve(trimmed);
     const ext = path12.extname(normalizedPath).toLowerCase();
     if (!TEMPLATE_EXTS.has(ext)) {
       throw new Error("Ch\u1EC9 cho ph\xE9p x\xF3a t\u1EC7p m\u1EABu (.kstpl / .json).");
     }
-    if (fileExistsSafe2(normalizedPath)) {
-      fs11.unlinkSync(normalizedPath);
+    const allowedRoots = [this.getTemplatesDir(), this.defaultTemplatesDir]
+      .filter(Boolean)
+      .map((dir) => {
+        const resolved = path12.resolve(dir);
+        try {
+          return fs11.existsSync(resolved) ? fs11.realpathSync(resolved) : resolved;
+        } catch {
+          return resolved;
+        }
+      });
+    let effectiveTarget = normalizedPath;
+    try {
+      if (fs11.existsSync(normalizedPath)) {
+        effectiveTarget = fs11.realpathSync(normalizedPath);
+      }
+    } catch {
+      effectiveTarget = normalizedPath;
+    }
+    const normCmp = (p) => (process.platform === "win32" ? p.toLowerCase() : p);
+    const targetCmp = normCmp(effectiveTarget);
+    const isContained = allowedRoots.some((root) => {
+      const rootCmp = normCmp(root);
+      const prefix = rootCmp.endsWith(path12.sep) ? rootCmp : rootCmp + path12.sep;
+      return targetCmp.startsWith(prefix);
+    });
+    if (!isContained) {
+      const forbiddenErr = new Error("T\u1EEB ch\u1ED1i x\xF3a: t\u1EC7p n\u1EB1m ngo\xE0i th\u01B0 m\u1EE5c m\u1EABu cho ph\xE9p (templatesDir).");
+      forbiddenErr.statusCode = 403;
+      throw forbiddenErr;
+    }
+    if (fileExistsSafe2(effectiveTarget)) {
+      fs11.unlinkSync(effectiveTarget);
     }
     this.removeRecent(normalizedPath);
   }

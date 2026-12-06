@@ -41,12 +41,8 @@ architectures used by Karamax (Desktop Client and Cloud Server).
 - PyTorch / TorchAudio (BSD-3-Clause) — https://pytorch.org/
 - Mel-Band RoFormer Vocal Model (`model_mel_band_roformer_ep_3005_sdr_11.4360.ckpt`)
   Architecture & weights: MIT License (KimberleyJensen / ZFTurbo Music-Source-Separation-Training).
-- UVR-MDX-Net ONNX Vocal Models (MIT License — Anjok07 / ultimatevocalremovergui).
-
-[COMMERCIAL COMPLIANCE WATCH ITEM — DEREVERB]
-- `dereverb_mel_band_roformer_anvuew_sdr_19.1729.ckpt` is licensed under GPL-3.0.
-  In commercial client distributions, do NOT statically link or bundle GPL-3.0
-  weights inside proprietary modules; omit or isolate strictly under GPL-3.0 terms.
+- UVR-MDX-Net ONNX Vocal & De-Reverb Models (`UVR-MDX-NET-Voc_FT.onnx`, `Reverb_HQ_By_FoxJoy.onnx`)
+  MIT License (Anjok07 / ultimatevocalremovergui).
 
 ------------------------------------------------------------------------
 4. CLOUD SERVER AI MODELS (#5 — SERVER-SIDE ONLY, NOT SHIPPED TO CLIENT)
@@ -63,11 +59,11 @@ architectures used by Karamax (Desktop Client and Cloud Server).
   — Multilingual (non-Vietnamese) commercial ASR/Forced Alignment.
 
 ------------------------------------------------------------------------
-5. DISABLED NON-COMMERCIAL MODELS (COMMERCIAL LICENSE GUARD)
+5. REMOVED NON-COMMERCIAL / COPYLEFT FRAMEWORKS
 ------------------------------------------------------------------------
-The following models carry Non-Commercial (NC) licenses and are DISABLED BY
-DEFAULT via the Commercial License Guard unless `KARASTUDIO_ALLOW_NONCOMMERCIAL=1`
-is explicitly set for internal research only:
-- Meta `torchaudio.pipelines.MMS_FA` (CC-BY-NC-4.0)
-- `nguyenvulebinh/lyric-alignment` & `wav2vec2-base-vietnamese-250h` (CC-BY-NC-4.0)
-- `sherpa-onnx-zipformer-vi-30M-int8` (CC-BY-NC-ND-4.0)
+All non-commercial and copyleft AI frameworks have been permanently REMOVED
+from the Karamax codebase and runtime:
+- REMOVED: Meta `torchaudio.pipelines.MMS_FA` (CC-BY-NC-4.0)
+- REMOVED: `nguyenvulebinh/lyric-alignment` & `vi_spoken_norm.py` (CC-BY-NC-4.0)
+- REMOVED: `sherpa-onnx-zipformer-vi-30M-int8` & `sherpa_aligner.py` (CC-BY-NC-ND-4.0)
+- REMOVED: `dereverb_mel_band_roformer_anvuew_sdr_19.1729.ckpt` (GPL-3.0; replaced by MIT UVR-MDX `Reverb_HQ_By_FoxJoy.onnx` + Mid-Side DSP)

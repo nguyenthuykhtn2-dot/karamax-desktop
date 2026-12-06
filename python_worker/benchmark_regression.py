@@ -1033,7 +1033,7 @@ def main() -> int:
     parser.add_argument("--config", default=None, help="External JSON benchmark config path")
     parser.add_argument("--output-json", default=None, help="Output JSON report path")
     parser.add_argument("--work-dir", default=None, help="Working directory to preserve synthetic WAVs/outputs")
-    parser.add_argument("--ctc-engine", choices=["auto", "wav2vec2_vi", "mms_fa"], default="wav2vec2_vi")
+    parser.add_argument("--ctc-engine", choices=["auto", "wav2vec2_vi", "wav2vec2_en"], default="wav2vec2_vi")
     parser.add_argument("--with-whisper", action="store_true", help="Run Faster-Whisper ASR pass before CTC")
     parser.add_argument("--use-daemon", action="store_true", help="Route AI stages through ai_daemon.py JSON-RPC")
     parser.add_argument("--strict", action="store_true", help="Exit non-zero if any scenario fails thresholds")

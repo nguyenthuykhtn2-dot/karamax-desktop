@@ -8,8 +8,8 @@ function createSystemRouter(ctx) {
   router.get("/api/system/health", (_req, res) => {
     res.json({
       ok: true,
-      app: "KaraStudio AI",
-      version: "1.0.0",
+      app: "Karamax",
+      version: "1.0.1",
       uptimeSec: Math.round(process.uptime()),
       activeSubprocesses: ctx.activeProcs.size
     });
@@ -62,6 +62,7 @@ function createSystemRouter(ctx) {
     try {
       const stats = getTempStats({
         tempDir: ctx.tempDir,
+        uploadsDir: ctx.uploadsDir,
         projectsDir: ctx.projectsDir,
         activeSessionIds: ctx.collectActiveSessionIds(),
         activeRootFiles: ctx.collectActiveRootFiles()
@@ -77,6 +78,7 @@ function createSystemRouter(ctx) {
       const maxAgeDays = typeof req.body?.maxAgeDays === "number" && Number.isFinite(req.body.maxAgeDays) && req.body.maxAgeDays >= 0 ? req.body.maxAgeDays : 7;
       const result = cleanTemp({
         tempDir: ctx.tempDir,
+        uploadsDir: ctx.uploadsDir,
         projectsDir: ctx.projectsDir,
         includeRecentOrphans,
         maxAgeDays,
