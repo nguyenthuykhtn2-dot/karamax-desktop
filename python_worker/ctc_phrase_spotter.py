@@ -1357,10 +1357,10 @@ def run_spot_holes_mode(
             sylls = snap_and_regularize_line_syllables(
                 words=best["ce"]["words"],
                 spans=spans,
-                right_limit=min(total_dur, w_et + 0.20),
+                right_limit=min(total_dur, w_et + 0.20, float(best["endTime"]) + 0.45),
                 rms_10ms=rms_10ms,
                 rms_hop_sec=rms_hop_sec,
-                is_tight_next=False,
+                is_tight_next=(w_et - float(best["endTime"])) >= 1.15,
                 word_scores=w_scores,
                 is_fallback=fb_flag,
                 engine_tag="wav2vec2_vi" if blank_id != 0 else "mms_fa",

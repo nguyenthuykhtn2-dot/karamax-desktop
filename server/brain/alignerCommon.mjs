@@ -510,7 +510,7 @@ var WHISPER_OUTRO_HALLUCINATION_PHRASES = [
   ["hay", "dang", "ky", "kenh"],
   ["dang", "ky", "kenh"]
 ];
-var LEADING_FILLER_NORM_SET = /* @__PURE__ */ new Set(["nhung", "va", "ma", "thi", "ai", "roi", "la", "oi", "a"]);
+var LEADING_FILLER_NORM_SET = /* @__PURE__ */ new Set(["nhung", "va", "ma", "thi", "roi", "la", "oi", "a"]);
 VOCALIZATION_FILLER_EXACT.add("\u1EE3");
 function isTrailingCustomOutroVocalization(slice, survivingRunWords, droppedGibberishInRun) {
   if (slice.length === 0) return true;
@@ -1348,7 +1348,7 @@ function alignOfficialSliceToAcoustic(officialLines, acousticWords, defaultRole,
         const lineFirstWord = (lineWordIndices.get(onlyLine) || [])[0];
         const nextWordDur = wordTimings[next].endTime - wordTimings[next].startTime;
         const prevDirectlyMatched = mappedAcousticIdx[prev] >= 0 && mappedPairSim[prev] >= 0.6;
-        if (prevDirectlyMatched && onlyIdx === lineFirstWord && prevLine !== onlyLine && nextLine === onlyLine && !rescuedLines.has(onlyLine) && availableGap < 0.06 && nextWordDur < 0.55 && LEADING_FILLER_NORM_SET.has(normalizeVi(officialWords[onlyIdx].text))) {
+        if (!options.isCustomLyrics && prevDirectlyMatched && onlyIdx === lineFirstWord && prevLine !== onlyLine && nextLine === onlyLine && !rescuedLines.has(onlyLine) && availableGap < 0.06 && nextWordDur < 0.55 && LEADING_FILLER_NORM_SET.has(normalizeVi(officialWords[onlyIdx].text))) {
           continue;
         }
       }
