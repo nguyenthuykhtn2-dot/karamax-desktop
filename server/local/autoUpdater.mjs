@@ -409,10 +409,26 @@ export function createAutoUpdater(ctx) {
     if (silent) spawnArgs.push("/S");
     if (autoLaunch) spawnArgs.push("/AUTO_RELAUNCH");
 
+    // Auto-detect exact running Karamax install folder (works for custom drives/folders too)
+    let detectedInstallDir = String(process.env.KARAMAX_INSTALL_DIR || "").trim();
+    if (!detectedInstallDir && typeof ctx?.projectRoot === "string" && /\.asar$/i.test(ctx.projectRoot)) {
+      const candidateDir = path.resolve(ctx.projectRoot, "..", "..");
+      if (fs.existsSync(path.join(candidateDir, "Karamax.exe"))) {
+        detectedInstallDir = candidateDir;
+      }
+    }
+    if (detectedInstallDir && !fs.existsSync(path.join(detectedInstallDir, "Karamax.exe"))) {
+      detectedInstallDir = "";
+    }
+
     const child = spawn(downloadState.filePath, spawnArgs, {
       detached: true,
       windowsHide: Boolean(silent),
-      stdio: "ignore"
+      stdio: "ignore",
+      env: {
+        ...process.env,
+        ...(detectedInstallDir ? { KARAMAX_INSTALL_DIR: detectedInstallDir } : {})
+      }
     });
     child.unref();
 

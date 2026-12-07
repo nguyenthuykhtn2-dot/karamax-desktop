@@ -4,6 +4,14 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.5.2] - 2026-12-07 (Tự Động Nhận Thư Mục Cài Đặt Cũ Khi Cập Nhật & Giao Diện Cài Đặt Tiếng Việt)
+
+### Cải tiến & Sửa lỗi
+- **Tự động nhận đúng thư mục Karamax đã cài trước đó**: trình cập nhật và bộ cài tự tìm thư mục cài cũ (kể cả ổ đĩa tùy chọn), bỏ qua bước chọn thư mục khi nâng cấp và tự cài đè an toàn.
+- **Giao diện cài đặt tiếng Việt mặc định**: hiển thị rõ đường dẫn cập nhật tự động tìm thấy khi chạy thủ công, và tự cài im lặng + tự mở lại khi cập nhật 1 chạm từ trong ứng dụng.
+
+---
+
 ## [1.5.1] - 2026-12-07 (Cập Nhật 1 Chạm Trong Ứng Dụng, Thanh Tiến Trình Chạy Mượt & Vá Độ Chính Xác Mashup)
 
 ### Cải tiến & Sửa lỗi

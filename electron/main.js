@@ -313,6 +313,7 @@ async function startBackendServer() {
     KARASTUDIO_UNPACKED_ROOT: unpackedRoot,
     KARASTUDIO_USER_DATA: dedicatedUserData,
     KARASTUDIO_UTILITY_PROCESS: "1",
+    ...electron.app.isPackaged ? { KARAMAX_INSTALL_DIR: path.dirname(process.execPath) } : {},
     ...gpuFingerprint ? { KARASTUDIO_GPU_FINGERPRINT: gpuFingerprint } : {}
   };
   delete env.ELECTRON_RUN_AS_NODE;

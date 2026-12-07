@@ -8993,10 +8993,24 @@ function createAutoUpdater(ctx) {
     const spawnArgs = [];
     if (silent) spawnArgs.push("/S");
     if (autoLaunch) spawnArgs.push("/AUTO_RELAUNCH");
+    let detectedInstallDir = String(process.env.KARAMAX_INSTALL_DIR || "").trim();
+    if (!detectedInstallDir && typeof ctx?.projectRoot === "string" && /\.asar$/i.test(ctx.projectRoot)) {
+      const candidateDir = path16.resolve(ctx.projectRoot, "..", "..");
+      if (fs15.existsSync(path16.join(candidateDir, "Karamax.exe"))) {
+        detectedInstallDir = candidateDir;
+      }
+    }
+    if (detectedInstallDir && !fs15.existsSync(path16.join(detectedInstallDir, "Karamax.exe"))) {
+      detectedInstallDir = "";
+    }
     const child = spawn5(downloadState.filePath, spawnArgs, {
       detached: true,
       windowsHide: Boolean(silent),
-      stdio: "ignore"
+      stdio: "ignore",
+      env: {
+        ...process.env,
+        ...detectedInstallDir ? { KARAMAX_INSTALL_DIR: detectedInstallDir } : {}
+      }
     });
     child.unref();
     const targetVer = downloadState.targetVersion;

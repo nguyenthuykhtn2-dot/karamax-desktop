@@ -48,15 +48,21 @@ VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 ${APP_PUBLISHER}"
 !include "FileFunc.nsh"
 !include "LogicLib.nsh"
 
+Var NoShortcuts
+Var AutoRelaunch
+Var IsUpgrade
+Var WelcomeText
+
 !define MUI_ABORTWARNING
 !define MUI_ICON "${ICON_PATH}"
 !define MUI_UNICON "${ICON_PATH}"
-!define MUI_WELCOMEPAGE_TITLE "Chào mừng đến với trình cài đặt ${APP_NAME} ${APP_VERSION}"
-!define MUI_WELCOMEPAGE_TEXT "Trình hướng dẫn này sẽ cài đặt ${APP_NAME} — Karaoke Video Workstation lên máy tính của bạn.$\r$\n$\r$\nGói cài đặt siêu nhẹ (~100 MB). Khi mở lần đầu, ${APP_NAME} sẽ hỗ trợ tải 1 lần gói tách nhạc nền Local phù hợp với CPU hoặc GPU NVIDIA RTX của máy.$\r$\n$\r$\nNhấn Tiếp để bắt đầu."
+!define MUI_WELCOMEPAGE_TITLE "Cài đặt / Cập nhật ${APP_NAME} ${APP_VERSION}"
+!define MUI_WELCOMEPAGE_TEXT "$WelcomeText"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${APP_EXE}"
 !define MUI_FINISHPAGE_RUN_TEXT "Khởi chạy ${APP_NAME} ngay bây giờ"
 
 !insertmacro MUI_PAGE_WELCOME
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipDirectoryOnUpgrade
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -67,12 +73,92 @@ VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 ${APP_PUBLISHER}"
 !insertmacro MUI_LANGUAGE "Vietnamese"
 !insertmacro MUI_LANGUAGE "English"
 
-Var NoShortcuts
-Var AutoRelaunch
+Function SkipDirectoryOnUpgrade
+  ${If} $IsUpgrade == "1"
+    Abort
+  ${EndIf}
+FunctionEnd
+
+Function DetectExistingInstallDir
+  ; Preserve explicit /D=<dir> override (e.g. automated tests or custom CLI target)
+  ReadRegStr $R7 HKCU "${REG_APP_KEY}" "InstallDir"
+  StrCpy $IsUpgrade "0"
+
+  ; 1. Exact running directory passed by in-app Auto-Updater (supports custom drives/paths & Unicode)
+  ReadEnvStr $R2 "KARAMAX_INSTALL_DIR"
+  ${If} $R2 != ""
+    ${If} ${FileExists} "$R2\${APP_EXE}"
+      StrCpy $INSTDIR "$R2"
+      StrCpy $IsUpgrade "1"
+      Return
+    ${EndIf}
+  ${EndIf}
+
+  ; If user/test explicitly passed /D=<custom> different from default & registry, respect it as-is
+  ${If} $INSTDIR != "$LOCALAPPDATA\Programs\${APP_NAME}"
+    ${If} $INSTDIR != $R7
+      ${If} ${FileExists} "$INSTDIR\${APP_EXE}"
+        StrCpy $IsUpgrade "1"
+      ${EndIf}
+      Return
+    ${EndIf}
+  ${EndIf}
+
+  ; 2. HKCU\Software\Karamax\InstallDir
+  ${If} $R7 != ""
+    ${If} ${FileExists} "$R7\${APP_EXE}"
+      StrCpy $INSTDIR "$R7"
+      StrCpy $IsUpgrade "1"
+      Return
+    ${EndIf}
+  ${EndIf}
+
+  ; 3. HKCU Uninstall\Karamax\InstallLocation
+  ReadRegStr $R3 HKCU "${REG_UNINSTALL_KEY}" "InstallLocation"
+  ${If} $R3 != ""
+    ${If} ${FileExists} "$R3\${APP_EXE}"
+      StrCpy $INSTDIR "$R3"
+      StrCpy $IsUpgrade "1"
+      Return
+    ${EndIf}
+  ${EndIf}
+
+  ; 4. HKLM\Software\Karamax\InstallDir & Uninstall\Karamax\InstallLocation
+  ReadRegStr $R3 HKLM "${REG_APP_KEY}" "InstallDir"
+  ${If} $R3 != ""
+    ${If} ${FileExists} "$R3\${APP_EXE}"
+      StrCpy $INSTDIR "$R3"
+      StrCpy $IsUpgrade "1"
+      Return
+    ${EndIf}
+  ${EndIf}
+  ReadRegStr $R3 HKLM "${REG_UNINSTALL_KEY}" "InstallLocation"
+  ${If} $R3 != ""
+    ${If} ${FileExists} "$R3\${APP_EXE}"
+      StrCpy $INSTDIR "$R3"
+      StrCpy $IsUpgrade "1"
+      Return
+    ${EndIf}
+  ${EndIf}
+
+  ; 5. Standard per-user & 64-bit Program Files fallbacks
+  ${If} ${FileExists} "$LOCALAPPDATA\Programs\${APP_NAME}\${APP_EXE}"
+    StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${APP_NAME}"
+    StrCpy $IsUpgrade "1"
+    Return
+  ${EndIf}
+  ${If} ${FileExists} "$PROGRAMFILES64\${APP_NAME}\${APP_EXE}"
+    StrCpy $INSTDIR "$PROGRAMFILES64\${APP_NAME}"
+    StrCpy $IsUpgrade "1"
+    Return
+  ${EndIf}
+FunctionEnd
 
 Function .onInit
+  StrCpy $LANGUAGE ${LANG_VIETNAMESE}
   StrCpy $NoShortcuts "0"
   StrCpy $AutoRelaunch "0"
+  StrCpy $IsUpgrade "0"
   ${GetParameters} $R0
   ClearErrors
   ${GetOptions} $R0 "/NO_SHORTCUTS" $R1
@@ -83,6 +169,14 @@ Function .onInit
   ${GetOptions} $R0 "/AUTO_RELAUNCH" $R1
   ${IfNot} ${Errors}
     StrCpy $AutoRelaunch "1"
+  ${EndIf}
+
+  Call DetectExistingInstallDir
+
+  ${If} $IsUpgrade == "1"
+    StrCpy $WelcomeText "Đã tự động tìm thấy ${APP_NAME} đang cài tại:$\r$\n$INSTDIR$\r$\n$\r$\nNhấn Tiếp để cập nhật ngay lên ${APP_NAME} ${APP_VERSION} (giữ nguyên toàn bộ dự án, mẫu phụ đề và cài đặt)."
+  ${Else}
+    StrCpy $WelcomeText "Trình hướng dẫn này sẽ cài đặt ${APP_NAME} — Karaoke Video Workstation lên máy tính của bạn.$\r$\n$\r$\nGói cài đặt siêu nhẹ (~83 MB). Khi mở lần đầu, ${APP_NAME} sẽ hỗ trợ tải 1 lần gói tách nhạc nền Local phù hợp với CPU hoặc GPU NVIDIA RTX của máy.$\r$\n$\r$\nNhấn Tiếp để bắt đầu."
   ${EndIf}
 
   ${IfNot} ${RunningX64}
