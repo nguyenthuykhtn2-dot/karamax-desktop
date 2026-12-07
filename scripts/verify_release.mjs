@@ -21,7 +21,7 @@ import { spawnSync } from "child_process";
 import { fileURLToPath } from "url";
 import * as asar from "@electron/asar";
 import { FuseState, FuseV1Options, getCurrentFuseWire } from "@electron/fuses";
-import { NtExecutable, NtExecutableResource } from "resedit";
+import { NtExecutable, NtExecutableResource, Resource } from "resedit";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -42,6 +42,7 @@ const FORBIDDEN_PATTERNS = [
   /NT_whisper/i,
   /NT_wav2vec2/i,
   /server[\\/]brain/i,
+  /karamaxKax/i,
   /aiSelfLearning\.mjs$/i,
   /vocal_transcribe_align/i,
   /(?:^|[\\/])ctc_[^\\/]+\.py$/i,
@@ -149,11 +150,18 @@ async function run() {
   assert(jscBuf.length > 512, "licenseGuard.jsc too small");
   assert.strictEqual(jscBuf.subarray(0, 4).toString("ascii"), "KMXB", "licenseGuard.jsc missing KMXB header");
   const indexText = asar.extractFile(ASAR_PATH, path.join("out", "server", "index.mjs")).toString("utf8");
+  const mainText = asar.extractFile(ASAR_PATH, path.join("out", "main", "index.js")).toString("utf8");
   assert(!indexText.includes("alignLrclibWithWhisper"), "index.mjs leaked brain symbol alignLrclibWithWhisper");
   assert(!indexText.includes("NT_whisper_singing_30k_ct2"), "index.mjs leaked NT_whisper_singing_30k_ct2");
   assert(!indexText.includes("createPublicKey(publicKeyPem)"), "index.mjs leaked plaintext Ed25519 verifyEd25519SignedToken body");
   assert(indexText.includes("licenseGuard.jsc"), "index.mjs missing bytecode loader reference");
-  console.log(`[2/7 PASS] V8 Bytecode Guard: licenseGuard.jsc (${(jscBuf.length / 1024).toFixed(1)} KB KMXB binary), 0 plaintext guard/brain code in index.mjs.`);
+  for (const deadToken of ["SayaSub2", "Karamaxl.exe", "im-kax2", "SubtitleMaker2", "sayatoo-"]) {
+    assert(!indexText.includes(deadToken), `index.mjs leaked legacy dead token: ${deadToken}`);
+    assert(!mainText.includes(deadToken), `main/index.js leaked legacy dead token: ${deadToken}`);
+  }
+  assert(!mainText.includes("Aegisub"), "main/index.js leaked Aegisub string");
+  assert(mainText.includes("app.karamax.vn"), "main/index.js missing app.karamax.vn AppUserModelId");
+  console.log(`[2/8 PASS] V8 Bytecode Guard & Brand Hygiene: licenseGuard.jsc (${(jscBuf.length / 1024).toFixed(1)} KB KMXB binary), 0 plaintext guard/brain/legacy dead code.`);
 
   // 3. Electron Fuses & PE INTEGRITY/ELECTRONASAR Hash Verification
   const wire = await getCurrentFuseWire(STAGED_EXE);
@@ -173,7 +181,17 @@ async function run() {
   assert(entry, "Missing INTEGRITY/ELECTRONASAR PE resource in Karamax.exe");
   const parsedInt = JSON.parse(Buffer.from(entry.bin).toString("utf8"));
   assert.strictEqual(parsedInt[0]?.value, expectedHeaderHash, "PE INTEGRITY hash mismatch with app.asar header");
-  console.log(`[3/7 PASS] Electron Fuses locked & PE INTEGRITY/ELECTRONASAR SHA-256 verified (${expectedHeaderHash.slice(0, 16)}...).`);
+  const pkgInAsar = JSON.parse(asar.extractFile(ASAR_PATH, "package.json").toString("utf8"));
+  const expectedVer4 = `${pkgInAsar.version}.0`;
+  const vis = Resource.VersionInfo.fromEntries(res.entries);
+  assert(vis.length >= 1, "Missing PE VersionInfo resource in Karamax.exe");
+  const peStrings = vis[0].getStringValues({ lang: 1033, codepage: 1200 });
+  assert.strictEqual(peStrings.FileVersion, expectedVer4, `PE FileVersion mismatch: got ${peStrings.FileVersion}, expected ${expectedVer4}`);
+  assert.strictEqual(peStrings.ProductVersion, expectedVer4, `PE ProductVersion mismatch: got ${peStrings.ProductVersion}, expected ${expectedVer4}`);
+  assert.strictEqual(peStrings.LegalCopyright, "Copyright © 2026 Karamax", `PE LegalCopyright mismatch: ${peStrings.LegalCopyright}`);
+  assert.strictEqual(peStrings.CompanyName, "Karamax", `PE CompanyName mismatch: ${peStrings.CompanyName}`);
+  assert.strictEqual(peStrings.ProductName, "Karamax", `PE ProductName mismatch: ${peStrings.ProductName}`);
+  console.log(`[3/8 PASS] Electron Fuses locked, PE INTEGRITY verified (${expectedHeaderHash.slice(0, 16)}...) & PE VersionInfo (${peStrings.FileVersion} / ${peStrings.LegalCopyright}).`);
 
   // 4. RunAsNode=false Enforcement Test
   const nodeAttempt = spawnSync(STAGED_EXE, ["-e", "process.stdout.write('NODE_BREACH_OK')"], {

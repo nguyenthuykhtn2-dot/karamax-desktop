@@ -19,8 +19,6 @@ import { createAiLocalRouter } from "./local/routes/aiLocal.mjs";
 import { createCloudAlignRouter } from "./local/cloudAlignClient.mjs";
 import { createAiAlignRouter } from "#align-router";
 
-const SAYASUB_NOT_FOUND_ERROR = "Kh\xF4ng t\xECm th\u1EA5y tr\xECnh m\u1EDF t\u1EC7p (SayaSub2.exe) tr\xEAn m\xE1y.";
-
 export function isAllowedLocalOrigin(origin) {
   if (!origin || origin === "null") return true;
   if (origin.startsWith("file://")) return true;
@@ -63,8 +61,7 @@ function createServerApp(options) {
   }
   const apiToken = options?.apiToken !== void 0 ? options.apiToken : process.env.KARASTUDIO_API_TOKEN || "";
   const ctx = createServerContext({
-    projectRoot,
-    sayaSubNotFoundError: SAYASUB_NOT_FOUND_ERROR
+    projectRoot
   });
 
   const app = express();
@@ -238,7 +235,6 @@ if (isDirectRun) {
 }
 
 export {
-  SAYASUB_NOT_FOUND_ERROR,
   createServerApp,
   startBackendServerFromUtility
 };

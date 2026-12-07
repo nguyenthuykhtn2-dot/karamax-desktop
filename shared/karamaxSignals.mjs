@@ -106,7 +106,7 @@ var KARAMAX_SIGNAL_MAP = Object.fromEntries(
   KARAMAX_SIGNAL_ICONS.map((item) => [item.id, item])
 );
 function normalizeKaramaxSignalId(id) {
-  return String(id || "").trim().replace(/^sayatoo-/i, "karamax-");
+  return String(id || "").trim().toLowerCase();
 }
 function isKaramaxSignalIcon(id) {
   const norm = normalizeKaramaxSignalId(id);

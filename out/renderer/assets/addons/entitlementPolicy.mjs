@@ -5,7 +5,7 @@
 // - Editing, live preview 60fps, and Karamax AI Sync on Timeline are FREE to try!
 // - Free users can export basic MP4 (<= 1080p, <= 30fps, with Karamax watermark) if no non-removable Pro features are active.
 // - Using any Pro feature OR triggering Pro outputs (Save .ksproj with Pro, Export 2K/4K/60fps/Alpha/No-Watermark,
-//   Export Adobe .KMX/.KAX/.ASS, Export CapCut PC, Batch Auto-Pilot) triggers the CapCut-style Pro Upgrade Popup
+//   Export Adobe .KMX/.ASS, Export CapCut PC, Batch Auto-Pilot) triggers the CapCut-style Pro Upgrade Popup
 //   listing every Pro feature used + backend 402 PRO_REQUIRED enforcement.
 
 export const PRO_FEATURES = Object.freeze({
@@ -41,7 +41,7 @@ export const PRO_FEATURES = Object.freeze({
   }),
   export_adobe_nle: Object.freeze({
     id: "export_adobe_nle",
-    label: "Xuất phụ đề / sang Adobe Premiere & AE (.KMX / .KAX / .ASS)",
+    label: "Xuất phụ đề / sang Adobe Premiere & AE (.KMX / .ASS)",
     category: "nle",
     removableForFreeExport: false
   }),

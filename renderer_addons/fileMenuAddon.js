@@ -1,5 +1,5 @@
 // Karamax Pro Hierarchical File Menu Addon
-// Renders a clean Sayatoo/Premiere-style "Tệp" menu with hover flyout submenus
+// Renders a clean Karamax Workstation / Premiere-style "Tệp" menu with hover flyout submenus
 // (Nhập ▸, Xuất ▸, Dự án gần đây ▸) and clean labels free of extension clutter,
 // while delegating 100% of actions to the mounted native React handlers.
 

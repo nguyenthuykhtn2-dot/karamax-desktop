@@ -20,7 +20,7 @@ SetCompressorDictSize 32
 !endif
 
 !define APP_NAME "Karamax"
-!define APP_PUBLISHER "AITUDONGHOA.VN"
+!define APP_PUBLISHER "Karamax"
 !define APP_URL "https://karamax.vn"
 !define APP_EXE "Karamax.exe"
 !define REG_APP_KEY "Software\Karamax"
@@ -41,7 +41,7 @@ VIAddVersionKey "CompanyName" "${APP_PUBLISHER}"
 VIAddVersionKey "FileDescription" "Trình cài đặt ${APP_NAME} — Karaoke Video Workstation"
 VIAddVersionKey "FileVersion" "${APP_VERSION}.0"
 VIAddVersionKey "ProductVersion" "${APP_VERSION}.0"
-VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 ${APP_PUBLISHER}"
+VIAddVersionKey "LegalCopyright" "Copyright © 2026 ${APP_PUBLISHER}"
 
 !include "MUI2.nsh"
 !include "x64.nsh"

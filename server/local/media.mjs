@@ -37,7 +37,7 @@ var AUDIO_EXTENSIONS_BATCH = /* @__PURE__ */ new Set([
   ".opus",
   ".wma"
 ]);
-var LYRIC_SIBLING_PRIORITY_SERVER = [".kmx", ".kax", ".kas", ".ass", ".lrc", ".srt", ".txt"];
+var LYRIC_SIBLING_PRIORITY_SERVER = [".kmx", ".ass", ".lrc", ".srt", ".txt"];
 var quickMetaCache = /* @__PURE__ */ new Map();
 function hashFilePath(fp) {
   return crypto2.createHash("md5").update(fp.toLowerCase()).digest("hex").slice(0, 10);

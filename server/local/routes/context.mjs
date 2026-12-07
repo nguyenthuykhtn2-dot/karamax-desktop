@@ -37,7 +37,6 @@ function createServerContext(options) {
   } catch {
     // fallback version
   }
-  const sayaSubNotFoundError = options.sayaSubNotFoundError || "Kh\xF4ng t\xECm th\u1EA5y tr\xECnh m\u1EDF t\u1EC7p (SayaSub2.exe) tr\xEAn m\xE1y.";
   const udLayout = initUserDataLayout(unpackedRoot);
   migrateLegacyUserData(unpackedRoot, udLayout);
   const dataRoot = udLayout.dataRoot;
@@ -609,7 +608,6 @@ data: ${JSON.stringify(event)}
     configPath,
     defaultExportDir,
     projectsDir,
-    sayaSubNotFoundError,
     normalizeStemFormat,
     isMaskedOrEmptyApiKey,
     sanitizeConfigForResponse,

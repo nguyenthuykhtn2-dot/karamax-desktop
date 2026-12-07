@@ -43,7 +43,7 @@ async function renderKaraokeVideo(req, ctx) {
   const customOutputName = typeof req.outputFileName === "string"
     ? req.outputFileName.trim().replace(/\.(mp4|mov|webm|mkv)$/i, "").trim()
     : "";
-  const baseName = customOutputName || (req.videoPath ? path15.basename(req.videoPath, path15.extname(req.videoPath)) : "KaraStudio_Track");
+  const baseName = customOutputName || (req.videoPath ? path15.basename(req.videoPath, path15.extname(req.videoPath)) : "Karamax_Track");
   const suffix = customOutputName ? "" : (req.outputSuffix !== void 0 ? String(req.outputSuffix) : "_Karaoke");
   const requestedFormatMode = String(
     req.formatMode || (String(req.format || "").toLowerCase().includes("hevc") ? "mp4_hevc" : "mp4_h264")
@@ -293,7 +293,7 @@ async function renderKaraokeVideo(req, ctx) {
       visualOffsetSec
     });
     const outExt = videoSpec.ext || ".mp4";
-    const safeOut = buildSafeOutputFilePath(exportDir, baseName, suffix, outExt, Boolean(req.cleanFileName), "KaraStudio_Track");
+    const safeOut = buildSafeOutputFilePath(exportDir, baseName, suffix, outExt, Boolean(req.cleanFileName), "Karamax_Track");
     const fileName = safeOut.fileName;
     const outFilePath = safeOut.outputPath;
     const pitch = Number(req.pitchShift) || 0;

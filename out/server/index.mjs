@@ -52,7 +52,7 @@ var PRO_FEATURES = Object.freeze({
   }),
   export_adobe_nle: Object.freeze({
     id: "export_adobe_nle",
-    label: "Xuất phụ đề / sang Adobe Premiere & AE (.KMX / .KAX / .ASS)",
+    label: "Xuất phụ đề / sang Adobe Premiere & AE (.KMX / .ASS)",
     category: "nle",
     removableForFreeExport: false
   }),
@@ -205,7 +205,7 @@ function getGateDisplayLabel(action) {
 // server/local/licenseGuard.mjs
 var IS_COMMERCIAL = Boolean(false);
 var PINNED_PUBKEY_PEM = true ? "".trim() : "";
-var PINNED_ALLOWED_ORIGINS = "https://161-248-146-167.sslip.io,http://161.248.146.167,http://161.248.146.167:4000,https://api.karamax.vn" ? "https://161-248-146-167.sslip.io,http://161.248.146.167,http://161.248.146.167:4000,https://api.karamax.vn".split(",").map((s) => s.trim().toLowerCase()).filter(Boolean) : [];
+var PINNED_ALLOWED_ORIGINS = "https://161-248-146-167.sslip.io" ? "https://161-248-146-167.sslip.io".split(",").map((s) => s.trim().toLowerCase()).filter(Boolean) : [];
 function b64uDecode(str) {
   const s = String(str || "");
   const pad = s.length % 4 === 0 ? "" : "=".repeat(4 - s.length % 4);
@@ -5812,7 +5812,6 @@ function createServerContext(options) {
     }
   } catch {
   }
-  const sayaSubNotFoundError = options.sayaSubNotFoundError || "Không tìm thấy trình mở tệp (SayaSub2.exe) trên máy.";
   const udLayout = initUserDataLayout(unpackedRoot);
   migrateLegacyUserData(unpackedRoot, udLayout);
   const dataRoot = udLayout.dataRoot;
@@ -6382,7 +6381,6 @@ data: ${JSON.stringify(event)}
     configPath,
     defaultExportDir,
     projectsDir,
-    sayaSubNotFoundError,
     normalizeStemFormat,
     isMaskedOrEmptyApiKey,
     sanitizeConfigForResponse,
@@ -6461,7 +6459,7 @@ var AUDIO_EXTENSIONS_BATCH = /* @__PURE__ */ new Set([
   ".opus",
   ".wma"
 ]);
-var LYRIC_SIBLING_PRIORITY_SERVER = [".kmx", ".kax", ".kas", ".ass", ".lrc", ".srt", ".txt"];
+var LYRIC_SIBLING_PRIORITY_SERVER = [".kmx", ".ass", ".lrc", ".srt", ".txt"];
 var quickMetaCache = /* @__PURE__ */ new Map();
 function hashFilePath(fp) {
   return crypto22.createHash("md5").update(fp.toLowerCase()).digest("hex").slice(0, 10);
@@ -10041,7 +10039,7 @@ var KARAMAX_SIGNAL_MAP = Object.fromEntries(
   KARAMAX_SIGNAL_ICONS.map((item) => [item.id, item])
 );
 function normalizeKaramaxSignalId(id) {
-  return String(id || "").trim().replace(/^sayatoo-/i, "karamax-");
+  return String(id || "").trim().toLowerCase();
 }
 function isKaramaxSignalIcon(id) {
   const norm = normalizeKaramaxSignalId(id);
@@ -11711,7 +11709,7 @@ var VALID_TRACKS = /* @__PURE__ */ new Set(["beat", "vocals", "mix"]);
 function sanitizeFileStem(raw) {
   const withoutExt = raw.replace(/\.[^.]+$/, "");
   const cleaned = withoutExt.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").replace(/\s+/g, " ").trim();
-  return cleaned || "KaraStudio_Audio";
+  return cleaned || "Karamax_Audio";
 }
 function buildPitchFilterChain(pitchShift, hasRubberband, sampleRate) {
   if (!Number.isFinite(pitchShift) || Math.abs(pitchShift) < 0.05) return "";
@@ -11781,7 +11779,7 @@ async function exportSeparatedAudio(req, ctx) {
   }
   const exportDir = req.customSavePath ? path142.dirname(req.customSavePath) : req.customExportDir?.trim() || ctx.defaultExportDir;
   fs132.mkdirSync(exportDir, { recursive: true });
-  const baseStem = sanitizeFileStem(req.sourceName || "KaraStudio_Track");
+  const baseStem = sanitizeFileStem(req.sourceName || "Karamax_Track");
   const applyPitch = Boolean(req.applyPitchShift);
   const pitchShift = applyPitch ? Number(req.pitchShift) || 0 : 0;
   const pitchTag = Math.abs(pitchShift) >= 0.05 ? `_${pitchShift > 0 ? "+" : ""}${Number.isInteger(pitchShift) ? pitchShift : pitchShift.toFixed(1)}st` : "";
@@ -11801,7 +11799,7 @@ async function exportSeparatedAudio(req, ctx) {
       targetPath = req.customSavePath.toLowerCase().endsWith(expectedExt) ? req.customSavePath : `${req.customSavePath}${expectedExt}`;
       fileName = path142.basename(targetPath);
     } else {
-      const resolved = buildSafeOutputFilePath(exportDir, baseStem, `${suffix}${pitchTag}`, format, cleanFileName, "KaraStudio_Audio");
+      const resolved = buildSafeOutputFilePath(exportDir, baseStem, `${suffix}${pitchTag}`, format, cleanFileName, "Karamax_Audio");
       targetPath = resolved.outputPath;
       fileName = resolved.fileName;
     }
@@ -11909,559 +11907,6 @@ async function exportSeparatedAudio(req, ctx) {
   };
 }
 
-// server/local/karamaxKax.mjs
-import { execFile } from "child_process";
-import fs152 from "fs";
-import os4 from "os";
-import path162 from "path";
-import { promisify } from "util";
-var execFileAsync = promisify(execFile);
-var KARAMAX_RUNNING_COLOR_GUID = "4DF19916-12CA-4d76-869B-D623F2F47D28";
-var KARAMAX_SIGNALS_LITS_GUID = "6B3FB3FE-0930-477d-9D69-97AA5F98258D";
-var KARAMAX_TRANS_CROSSFADE_GUID = "DF05E056-A1FE-43a4-8C8A-5E6B5395DF0D";
-function compareVersionDesc(a, b) {
-  const pa = a.split(".").map((n) => parseInt(n, 10) || 0);
-  const pb = b.split(".").map((n) => parseInt(n, 10) || 0);
-  const len = Math.max(pa.length, pb.length);
-  for (let i = 0; i < len; i++) {
-    const diff = (pb[i] || 0) - (pa[i] || 0);
-    if (diff !== 0) return diff;
-  }
-  return b.localeCompare(a);
-}
-function findKaramaxInstallation(customDir) {
-  const candidates = [];
-  if (customDir && customDir.trim()) {
-    candidates.push(customDir.trim());
-  }
-  if (process.env.KARAMAX_DIR && process.env.KARAMAX_DIR.trim()) {
-    candidates.push(process.env.KARAMAX_DIR.trim());
-  }
-  const baseDirs = [
-    "C:\\Program Files\\Karamax Software\\SubtitleMaker2",
-    "C:\\Program Files (x86)\\Karamax Software\\SubtitleMaker2"
-  ];
-  for (const base of baseDirs) {
-    try {
-      if (!fs152.existsSync(base)) continue;
-      if (fs152.existsSync(path162.join(base, "Karamaxl.exe"))) {
-        candidates.push(base);
-      }
-      const subdirs = fs152.readdirSync(base, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort(compareVersionDesc);
-      for (const sub of subdirs) {
-        candidates.push(path162.join(base, sub));
-      }
-    } catch {
-    }
-  }
-  for (const dir of candidates) {
-    const toolPath = path162.join(dir, "Karamaxl.exe");
-    if (fs152.existsSync(toolPath)) {
-      const subPath = path162.join(dir, "SayaSub2.exe");
-      return {
-        installDir: dir,
-        karamaxlPath: toolPath,
-        sayaSubPath: fs152.existsSync(subPath) ? subPath : null,
-        version: path162.basename(dir)
-      };
-    }
-  }
-  return null;
-}
-function hexToKaramaxArgb(hex, fallbackHex = "#FFFFFF", alphaOverride) {
-  const parseHex = (input) => {
-    if (!input || typeof input !== "string") return null;
-    const clean = input.trim().replace(/^#/, "");
-    if (/^[0-9a-fA-F]{3}$/.test(clean)) {
-      const r2 = parseInt(clean[0] + clean[0], 16);
-      const g2 = parseInt(clean[1] + clean[1], 16);
-      const b2 = parseInt(clean[2] + clean[2], 16);
-      return [255, r2, g2, b2];
-    }
-    if (/^[0-9a-fA-F]{6}$/.test(clean)) {
-      const r2 = parseInt(clean.slice(0, 2), 16);
-      const g2 = parseInt(clean.slice(2, 4), 16);
-      const b2 = parseInt(clean.slice(4, 6), 16);
-      return [255, r2, g2, b2];
-    }
-    if (/^[0-9a-fA-F]{8}$/.test(clean)) {
-      const r2 = parseInt(clean.slice(0, 2), 16);
-      const g2 = parseInt(clean.slice(2, 4), 16);
-      const b2 = parseInt(clean.slice(4, 6), 16);
-      const a2 = parseInt(clean.slice(6, 8), 16);
-      return [a2, r2, g2, b2];
-    }
-    return null;
-  };
-  const parsed = parseHex(hex) || parseHex(fallbackHex) || [255, 255, 255, 255];
-  const a = alphaOverride !== void 0 ? Math.max(0, Math.min(255, Math.round(alphaOverride))) : parsed[0];
-  const [, r, g, b] = parsed;
-  return ((a & 255) << 24 | (r & 255) << 16 | (g & 255) << 8 | b & 255) >>> 0;
-}
-function mapKaramaxAlign(align, fallback = 1) {
-  if (align === "left") return 0;
-  if (align === "center") return 1;
-  if (align === "right") return 2;
-  return fallback;
-}
-function resolveFontStyleString(isBold, isItalic) {
-  if (isBold && isItalic) return "Bold Italic";
-  if (isBold) return "Bold";
-  if (isItalic) return "Italic";
-  return "Regular";
-}
-function generateKaramaxKasContent(lines, styleConfig = {}, opts = {}) {
-  const normalized = normalizeLyricsTimestamps(lines);
-  const effectiveSignals = computeEffectiveBeatSignals(normalized);
-  const resolved = resolveEffectiveKaramaxStyle(styleConfig);
-  const basic = resolved.basic;
-  const sub = resolved.subtitle;
-  const eff = resolved.effects;
-  const decor = resolved.decoration;
-  const fontFamily = (styleConfig.font || resolved.font || "UVN Hong Ha").trim();
-  const isBold = styleConfig.isBold !== false;
-  const isItalic = Boolean(styleConfig.isItalic);
-  const userScale = Math.max(0.4, (Number(styleConfig.fontSize) || 24) / 24);
-  const vpScale = Math.max(0.4, (basic.viewportScalePct || 100) / 100);
-  const karamaxFontSize = Math.max(24, Math.min(220, Math.round(78 * userScale * vpScale)));
-  const rawStroke = styleConfig.strokeWidth !== void 0 ? Number(styleConfig.strokeWidth) : sub.stroke1.width;
-  const strokeWidth = sub.stroke1.enabled ? Math.max(0.5, Number(((Number.isFinite(rawStroke) ? rawStroke : 3.5) * 1.9).toFixed(2))) : 0;
-  const normalArgb = hexToKaramaxArgb(sub.fill.color || styleConfig.normalColor, "#FFFFFF");
-  const normalArgb2 = sub.fill.mode !== "solid" && sub.fill.color2 ? hexToKaramaxArgb(sub.fill.color2, "#FFFFFF") : normalArgb;
-  const strokeArgb = hexToKaramaxArgb(sub.stroke1.color || styleConfig.strokeColor, "#000000");
-  const shadowArgb = hexToKaramaxArgb(sub.shadow.color || styleConfig.shadowColor, "#000000");
-  const activeMaleHex = eff.fill.color || styleConfig.activeColor || "#06B6D4";
-  const activeFemaleHex = styleConfig.activeColorFemale || "#EC4899";
-  const activeDuetHex = styleConfig.activeColorDuet || "#F59E0B";
-  const activeStrokeHex = (styleConfig.activeStrokeColor || eff.stroke1.color || styleConfig.strokeColor || "#000000").trim();
-  const buildRunningColorEffect = (fillHex, strokeHex = activeStrokeHex, fillHex2) => {
-    const c1 = hexToKaramaxArgb(fillHex, "#06B6D4");
-    const c2 = fillHex2 ? hexToKaramaxArgb(fillHex2, fillHex) : c1;
-    const sc = hexToKaramaxArgb(strokeHex, "#000000");
-    return {
-      enabled: true,
-      guid: KARAMAX_RUNNING_COLOR_GUID,
-      index: 0,
-      "font.fill": true,
-      "font.fill.color": [
-        { color: c1, pos: 0.2 },
-        { color: c2, pos: 0.8 }
-      ],
-      "font.stroke": eff.stroke1.enabled !== false && strokeWidth > 0,
-      "font.stroke.color": [{ color: sc, pos: 0 }],
-      "font.stroke.width": strokeWidth,
-      "trans-in.enable_overlap": true,
-      "trans-out.enable_overlap": true,
-      "viewport.align": 1,
-      "viewport.scale": 1
-    };
-  };
-  const isSingleRow = styleConfig.layout === "center" || basic.layoutMode === "one-row";
-  const layoutMode = isSingleRow ? 0 : basic.layoutMode === "scroll" ? 3 : 1;
-  const rawVMargin = basic.viewportOffsetY !== void 0 ? Number(basic.viewportOffsetY) : styleConfig.verticalMargin !== void 0 ? Number(styleConfig.verticalMargin) : 45;
-  const bottomY = Math.max(400, Math.min(1030, Math.round(1080 - Math.max(40, rawVMargin * 2.4))));
-  const rowGapPx = Math.max(80, Math.round(karamaxFontSize * Math.max(1.15, Math.min(2.2, basic.lineSpacing || 1.45))));
-  const topY = Math.max(200, bottomY - rowGapPx);
-  const countdownMs = Math.max(1e3, Math.round((Number(styleConfig.countdownLeadTime) || 3.5) * 1e3));
-  const signalsEnabled = decor.signalsEnabled && styleConfig.countdownType !== "none";
-  const actorDefs = [
-    { id: 1, name: "Nam", color: activeMaleHex, stroke: activeStrokeHex },
-    { id: 2, name: "Nữ", color: activeFemaleHex, stroke: activeStrokeHex },
-    { id: 3, name: "Song ca", color: activeDuetHex, stroke: activeStrokeHex }
-  ];
-  const actorIdByName = /* @__PURE__ */ new Map([
-    ["Nam", 1],
-    ["Nữ", 2],
-    ["Song ca", 3]
-  ]);
-  const customNames = new Set(styleConfig.customActors || []);
-  for (const line of normalized) {
-    if (line.actorName && !actorIdByName.has(line.actorName)) {
-      customNames.add(line.actorName);
-    }
-  }
-  for (const customName of customNames) {
-    if (!actorIdByName.has(customName)) {
-      const nextId = actorDefs.length + 1;
-      const actorOvr = styleConfig.actorStyles?.[customName];
-      const col = actorOvr?.karamax?.effects?.fill?.color || actorOvr?.activeColor || activeMaleHex;
-      const strk = actorOvr?.karamax?.effects?.stroke1?.color || actorOvr?.activeStrokeColor || activeStrokeHex;
-      actorDefs.push({ id: nextId, name: customName, color: col, stroke: strk });
-      actorIdByName.set(customName, nextId);
-    }
-  }
-  const actors = actorDefs.map((def) => {
-    const ovr = styleConfig.actorStyles?.[def.name];
-    const fillHex = ovr?.karamax?.effects?.fill?.color || ovr?.activeColor || def.color;
-    const strokeHex = ovr?.karamax?.effects?.stroke1?.color || ovr?.activeStrokeColor || def.stroke || activeStrokeHex;
-    const actorStyle = {
-      "effects.instance": [buildRunningColorEffect(fillHex, strokeHex)]
-    };
-    if (ovr?.font) actorStyle["font.family"] = ovr.font;
-    if (ovr?.normalColor) {
-      const nc = hexToKaramaxArgb(ovr.normalColor, "#FFFFFF");
-      actorStyle["font.fill.color"] = [
-        { color: nc, pos: 0.2 },
-        { color: nc, pos: 0.8 }
-      ];
-    }
-    return {
-      id: def.id,
-      name: def.name,
-      element: { element: [] },
-      style: actorStyle,
-      modules: []
-    };
-  });
-  const rows = normalized.map((line, idx) => {
-    const startMs = Math.max(0, Math.round(line.startTime * 1e3));
-    const lineIsCjk = hasCjkText(line.text);
-    const elements = [];
-    const sylls = line.syllables && line.syllables.length > 0 ? line.syllables : [
-      {
-        text: line.text,
-        startTime: line.startTime,
-        endTime: Math.max(line.startTime + 0.5, line.endTime),
-        durationCs: Math.max(50, Math.round((line.endTime - line.startTime) * 100))
-      }
-    ];
-    sylls.forEach((sy, sIdx) => {
-      if (sIdx > 0 && !lineIsCjk) {
-        elements.push({ string: " ", element: [] });
-      }
-      const wStartMs = Math.max(startMs, Math.round(sy.startTime * 1e3));
-      const offsetMs = Math.max(0, wStartMs - startMs);
-      const durMs = Math.max(50, Math.round(Math.max(0.05, sy.endTime - sy.startTime) * 1e3));
-      const wordEl = {
-        ...offsetMs > 0 ? { offset_time: offsetMs } : {},
-        duration: durMs,
-        words: sy.text,
-        element: []
-      };
-      if (sy.phoneticText) {
-        wordEl.phonetic = sy.phoneticText;
-      }
-      elements.push(wordEl);
-    });
-    const actorKey = line.actorName && actorIdByName.has(line.actorName) ? line.actorName : line.role;
-    const actorId = actorIdByName.get(actorKey) ?? 1;
-    return {
-      flag: effectiveSignals[idx] ? 1 : 0,
-      actor: actorId,
-      start_time: startMs,
-      lyric: {
-        element: elements
-      }
-    };
-  });
-  const lastEndSec = normalized.reduce((acc, l) => Math.max(acc, l.endTime || 0), 0);
-  const totalDurationMs = Math.max(
-    1e3,
-    Math.round(Math.max(Number(opts.durationSec || 0), lastEndSec + 3) * 1e3)
-  );
-  const mediaScriptObj = {
-    playlists: [
-      {
-        id: 0,
-        audio_only: false,
-        mute: false,
-        hide_video: false,
-        producers: opts.mediaFilePath ? [
-          {
-            id: 1,
-            filename: opts.mediaFilePath,
-            duration: totalDurationMs
-          }
-        ] : []
-      },
-      {
-        id: 1,
-        audio_only: true,
-        mute: false,
-        hide_video: false,
-        producers: []
-      }
-    ]
-  };
-  const kasDocument = {
-    lyrics: [
-      {
-        style: {
-          background: true,
-          effects: true,
-          "effects.instance": [buildRunningColorEffect(activeMaleHex, activeStrokeHex, eff.fill.mode !== "solid" ? eff.fill.color2 : void 0)],
-          "font.aspect": Math.max(0.5, Math.min(2, (sub.aspectPct || 100) / 100)),
-          "font.family": fontFamily,
-          "font.fill": sub.fill.enabled !== false,
-          "font.fill.color": [
-            { color: normalArgb, pos: 0.2 },
-            { color: normalArgb2, pos: 0.8 }
-          ],
-          "font.shadow": sub.shadow.enabled !== false,
-          "font.shadow.angle": sub.shadow.angle ?? 45,
-          "font.shadow.color": [{ color: shadowArgb, pos: 0 }],
-          "font.shadow.distance": Math.max(0, Math.round(sub.shadow.distance ?? 4)),
-          "font.size": karamaxFontSize,
-          "font.specific.family": "Arial",
-          "font.specific.style": "Regular",
-          "font.specific.unicode_range.lower": 0,
-          "font.specific.unicode_range.upper": 1023,
-          "font.stroke": sub.stroke1.enabled !== false && strokeWidth > 0,
-          "font.stroke.color": [{ color: strokeArgb, pos: 0 }],
-          "font.stroke.mode": 0,
-          "font.stroke.multi": [
-            {
-              index: 0,
-              stroke: Boolean(sub.stroke2.enabled),
-              "stroke.color": [{ color: hexToKaramaxArgb(sub.stroke2.color, "#00FFFF"), pos: 0 }],
-              "stroke.width": Math.max(1, sub.stroke2.width || 2),
-              "trans-in.enable_overlap": true,
-              "trans-out.enable_overlap": true,
-              "viewport.align": 1,
-              "viewport.scale": 1
-            },
-            {
-              index: 1,
-              stroke: Boolean(sub.stroke3.enabled),
-              "stroke.color": [{ color: hexToKaramaxArgb(sub.stroke3.color, "#7FFF00"), pos: 0 }],
-              "stroke.width": Math.max(1, sub.stroke3.width || 2),
-              "trans-in.enable_overlap": true,
-              "trans-out.enable_overlap": true,
-              "viewport.align": 1,
-              "viewport.scale": 1
-            }
-          ],
-          "font.stroke.soften": sub.stroke1.soften || 0,
-          "font.stroke.width": strokeWidth,
-          "font.style": resolveFontStyleString(isBold, isItalic),
-          foreground: true,
-          "layout.merged_rows_spacing": 0,
-          "layout.mode": layoutMode,
-          "layout.right_to_left": false,
-          "layout.row.align": 1,
-          "layout.row.multi.align": 1,
-          "layout.row.multi.group": 2,
-          "layout.row.multi.group_spacing": 64,
-          "layout.row.multi.line_spacing": 16,
-          "layout.row.multi.number": 4,
-          "layout.row.multi.offset.y": 556,
-          "layout.row.offset.y": bottomY,
-          "layout.row.scroll.align": 1,
-          "layout.row.scroll.initial_line": 1,
-          "layout.row.scroll.line_spacing": 16,
-          "layout.row.scroll.number": 4,
-          "layout.row.scroll.offset.y": 556,
-          "layout.row.scroll.scroll_start_line": 1,
-          "layout.row1.align": mapKaramaxAlign(basic.row1Align, 0),
-          "layout.row1.offset.x": 192,
-          "layout.row1.offset.y": topY,
-          "layout.row2.align": mapKaramaxAlign(basic.row2Align, 2),
-          "layout.row2.offset.x": -192,
-          "layout.row2.offset.y": bottomY,
-          "layout.scale": 1,
-          "layout.section_ending_mode": 0,
-          signals: signalsEnabled,
-          "signals.duration": countdownMs,
-          "signals.instance": [
-            {
-              enabled: signalsEnabled,
-              guid: KARAMAX_SIGNALS_LITS_GUID,
-              index: 0,
-              "trans-in.enable_overlap": true,
-              "trans-out.enable_overlap": true,
-              "viewport.align": 1,
-              "viewport.scale": 1
-            }
-          ],
-          "time.step_in": Math.max(300, Math.round(basic.stepInMs || 2e3)),
-          "time.step_out": Math.max(300, Math.round(basic.stepOutMs || 2e3)),
-          "trans-in": eff.transitionEnabled && eff.transitionInType !== "none",
-          "trans-in.duration": Math.max(100, Math.round(eff.transitionInDurationMs || 500)),
-          "trans-in.enable_overlap": true,
-          "trans-in.instance": [
-            {
-              enabled: eff.transitionEnabled && eff.transitionInType !== "none",
-              guid: KARAMAX_TRANS_CROSSFADE_GUID,
-              index: 0,
-              "trans-in.enable_overlap": true,
-              "trans-out.enable_overlap": true,
-              "viewport.align": 1,
-              "viewport.scale": 1
-            }
-          ],
-          "trans-out": eff.transitionEnabled && eff.transitionOutType !== "none",
-          "trans-out.duration": Math.max(100, Math.round(eff.transitionOutDurationMs || 500)),
-          "trans-out.enable_overlap": true,
-          "trans-out.instance": [
-            {
-              enabled: eff.transitionEnabled && eff.transitionOutType !== "none",
-              guid: "@",
-              index: 0,
-              "trans-in.enable_overlap": true,
-              "trans-out.enable_overlap": true,
-              "viewport.align": 1,
-              "viewport.scale": 1
-            }
-          ],
-          transition: eff.transitionEnabled !== false,
-          "viewport.align": 1,
-          "viewport.scale": 1
-        },
-        modules: [],
-        actors,
-        rows
-      }
-    ],
-    project_setting: {
-      duration: totalDurationMs,
-      media_script: JSON.stringify(mediaScriptObj)
-    }
-  };
-  return "\uFEFF" + JSON.stringify(kasDocument);
-}
-function mapActorNameToRole(actorName) {
-  const norm = (actorName || "").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d");
-  if (norm === "nu" || norm === "female") return "Nữ";
-  if (norm === "song ca" || norm === "sc" || norm === "duet") return "Song ca";
-  return "Nam";
-}
-function parseKaramaxKasContent(rawContent) {
-  const cleaned = String(rawContent || "").replace(/^\uFEFF/, "").trim();
-  if (!cleaned) return [];
-  const doc = JSON.parse(cleaned);
-  const track = Array.isArray(doc?.lyrics) ? doc.lyrics[0] : null;
-  if (!track || !Array.isArray(track.rows)) return [];
-  const actorMap = /* @__PURE__ */ new Map();
-  for (const a of track.actors || []) {
-    if (typeof a.id === "number" && typeof a.name === "string") {
-      actorMap.set(a.id, a.name);
-    }
-  }
-  const parsed = [];
-  for (const row of track.rows) {
-    const startMs = Math.max(0, Number(row.start_time) || 0);
-    const elements = Array.isArray(row.lyric?.element) ? row.lyric.element : [];
-    const syllables = [];
-    let cursorMs = startMs;
-    let rawPieces = "";
-    for (const el of elements) {
-      if (typeof el.words === "string" && el.words.trim()) {
-        const wStartMs = typeof el.offset_time === "number" ? startMs + el.offset_time : cursorMs;
-        const durMs = Math.max(50, Number(el.duration) || 250);
-        const wEndMs = wStartMs + durMs;
-        cursorMs = wEndMs;
-        syllables.push({
-          text: el.words.trim(),
-          startTime: Number((wStartMs / 1e3).toFixed(3)),
-          endTime: Number((wEndMs / 1e3).toFixed(3)),
-          durationCs: Math.max(5, Math.round(durMs / 10)),
-          ...typeof el.phonetic === "string" && el.phonetic.trim() ? { phoneticText: el.phonetic.trim() } : {}
-        });
-        rawPieces += el.words;
-      } else if (typeof el.string === "string") {
-        rawPieces += el.string;
-      }
-    }
-    const text = rawPieces.replace(/\s+/g, " ").trim() || syllables.map((s) => s.text).join(" ").trim();
-    if (!text) continue;
-    const actorName = typeof row.actor === "number" ? actorMap.get(row.actor) : void 0;
-    const role = mapActorNameToRole(actorName);
-    const isStandardRole = !actorName || actorName === "Nam" || actorName === "Nữ" || actorName === "Song ca";
-    parsed.push({
-      role,
-      ...!isStandardRole && actorName ? { actorName } : {},
-      ...row.flag === 1 ? { forceSignal: true } : {},
-      text,
-      startTime: Number((startMs / 1e3).toFixed(3)),
-      endTime: syllables.length > 0 ? syllables[syllables.length - 1].endTime : Number(((startMs + 2500) / 1e3).toFixed(3)),
-      syllables
-    });
-  }
-  return normalizeLyricsTimestamps(parsed);
-}
-async function convertKasToKaxWithKaramaxl(kasFilePath, outputKaxPath, lineCount, customKaramaxDir) {
-  const install = findKaramaxInstallation(customKaramaxDir);
-  if (!install) {
-    throw new Error(
-      "Không tìm thấy Karamax SubtitleMaker (Karamaxl.exe) trên máy. Vui lòng cài đặt công cụ hỗ trợ hoặc xuất định dạng .KAS để mở bằng Karamax."
-    );
-  }
-  fs152.mkdirSync(path162.dirname(outputKaxPath), { recursive: true });
-  await execFileAsync(
-    install.karamaxlPath,
-    ["-i", kasFilePath, "-o", outputKaxPath, "-t", "kax"],
-    {
-      cwd: install.installDir,
-      timeout: 3e4,
-      windowsHide: true
-    }
-  );
-  if (!fs152.existsSync(outputKaxPath)) {
-    throw new Error("Karamaxl.exe không tạo được tệp .kax đầu ra.");
-  }
-  const head = fs152.readFileSync(outputKaxPath).subarray(0, 4);
-  if (head.toString("ascii") !== "KAX\0") {
-    throw new Error("Tệp .kax đầu ra không đúng định dạng KAX.");
-  }
-  const warning = lineCount > 5 ? "Lưu ý: Karamaxl.exe xuất .kax không kèm chữ ký giao diện nên plugin Premiere (im-kax2) có thể giới hạn 5 câu. Nếu cần đủ toàn bài trong Premiere, hãy mở file .kas (hoặc mở trong Karamax) và nhấn Ctrl+S một lần." : void 0;
-  return {
-    kaxPath: outputKaxPath,
-    karamaxlPath: install.karamaxlPath,
-    sayaSubPath: install.sayaSubPath,
-    karamaxVersion: install.version,
-    lineCount,
-    warning
-  };
-}
-async function exportKaxFile(outputKaxPath, lines, styleConfig = {}, opts = {}, customKaramaxDir) {
-  const kasContent = generateKaramaxKasContent(lines, styleConfig, opts);
-  const tmpDir = fs152.mkdtempSync(path162.join(os4.tmpdir(), "karastudio-kax-"));
-  const tmpKas = path162.join(tmpDir, "export.kas");
-  try {
-    fs152.writeFileSync(tmpKas, kasContent, "utf8");
-    return await convertKasToKaxWithKaramaxl(tmpKas, outputKaxPath, lines.length, customKaramaxDir);
-  } finally {
-    try {
-      fs152.rmSync(tmpDir, { recursive: true, force: true });
-    } catch {
-    }
-  }
-}
-async function importKaxFile(kaxFilePath, customKaramaxDir) {
-  if (!fs152.existsSync(kaxFilePath)) {
-    throw new Error("Không tìm thấy tệp .kax.");
-  }
-  const install = findKaramaxInstallation(customKaramaxDir);
-  if (!install) {
-    throw new Error(
-      "Không tìm thấy Karamaxl.exe để đọc tệp .kax."
-    );
-  }
-  const tmpDir = fs152.mkdtempSync(path162.join(os4.tmpdir(), "karastudio-kax-in-"));
-  const tmpKas = path162.join(tmpDir, "imported.kas");
-  try {
-    await execFileAsync(
-      install.karamaxlPath,
-      ["-i", kaxFilePath, "-o", tmpKas, "-t", "kas"],
-      {
-        cwd: install.installDir,
-        timeout: 3e4,
-        windowsHide: true
-      }
-    );
-    if (!fs152.existsSync(tmpKas)) {
-      throw new Error("Karamaxl.exe không đọc được tệp .kax này.");
-    }
-    const raw = fs152.readFileSync(tmpKas, "utf8");
-    return parseKaramaxKasContent(raw);
-  } finally {
-    try {
-      fs152.rmSync(tmpDir, { recursive: true, force: true });
-    } catch {
-    }
-  }
-}
-
 // server/local/renderer.mjs
 import { appendLoudnormPass2, buildProAudioGraph as buildProAudioGraph2, buildProVideoSpec, measureAudioLead as measureAudioLead2, measureLoudnormPass1, resolveLoudnessSpec } from "./proExporter.mjs";
 import { prepareSkiaVideoPlan } from "./skiaVideoRenderer.mjs";
@@ -12501,7 +11946,7 @@ async function renderKaraokeVideo(req, ctx) {
   const exportDir = req.customExportDir?.trim() || ctx.defaultExportDir;
   fs142.mkdirSync(exportDir, { recursive: true });
   const customOutputName = typeof req.outputFileName === "string" ? req.outputFileName.trim().replace(/\.(mp4|mov|webm|mkv)$/i, "").trim() : "";
-  const baseName = customOutputName || (req.videoPath ? path152.basename(req.videoPath, path152.extname(req.videoPath)) : "KaraStudio_Track");
+  const baseName = customOutputName || (req.videoPath ? path152.basename(req.videoPath, path152.extname(req.videoPath)) : "Karamax_Track");
   const suffix = customOutputName ? "" : req.outputSuffix !== void 0 ? String(req.outputSuffix) : "_Karaoke";
   const requestedFormatMode = String(
     req.formatMode || (String(req.format || "").toLowerCase().includes("hevc") ? "mp4_hevc" : "mp4_h264")
@@ -12733,7 +12178,7 @@ async function renderKaraokeVideo(req, ctx) {
       visualOffsetSec
     });
     const outExt = videoSpec.ext || ".mp4";
-    const safeOut = buildSafeOutputFilePath2(exportDir, baseName, suffix, outExt, Boolean(req.cleanFileName), "KaraStudio_Track");
+    const safeOut = buildSafeOutputFilePath2(exportDir, baseName, suffix, outExt, Boolean(req.cleanFileName), "Karamax_Track");
     const fileName = safeOut.fileName;
     const outFilePath = safeOut.outputPath;
     const pitch = Number(req.pitchShift) || 0;
@@ -13015,46 +12460,25 @@ async function renderKaraokeVideo(req, ctx) {
 import { getAdobePluginStatus, installAdobePlugin, notifyFrameServerInvalidate } from "./nle/adobeBridge.mjs";
 import { exportProjectToCapCut, getCapCutStatus, openCapCutDesktop } from "./nle/capcutExporter.mjs";
 import { readKmxFile, writeKmxFile } from "./nle/kmxFormat.mjs";
-import { spawn as spawn7 } from "child_process";
 import { Router as Router22 } from "express";
 import fs162 from "fs";
 import path17 from "path";
+var LEGACY_SUBTITLE_UNSUPPORTED_ERROR = "Định dạng phụ đề cũ đã ngừng hỗ trợ. Vui lòng sử dụng định dạng .KMX, .ASS, .LRC hoặc .SRT của Karamax.";
 function createExportRouter(ctx) {
   const router = Router22();
   router.get("/api/subtitles/karamax-status", (_req, res) => {
-    const install = findKaramaxInstallation();
     return res.json({
       ok: true,
-      installed: Boolean(install),
-      version: install?.version || null,
-      installDir: install?.installDir || null,
-      hasKaramaxl: Boolean(install?.karamaxlPath),
-      hasSayaSub: Boolean(install?.sayaSubPath)
+      installed: false,
+      version: null,
+      installDir: null
     });
   });
-  router.post("/api/subtitles/open-in-karamax", (req, res) => {
-    try {
-      const targetPath = String(req.body?.filePath || "").trim();
-      if (!targetPath || !fs162.existsSync(targetPath)) {
-        return res.status(400).json({ success: false, error: "Không tìm thấy tệp phụ đề cần mở." });
-      }
-      const install = findKaramaxInstallation();
-      if (!install?.sayaSubPath) {
-        return res.status(404).json({
-          success: false,
-          error: ctx.sayaSubNotFoundError
-        });
-      }
-      const child = spawn7(install.sayaSubPath, [targetPath], {
-        cwd: install.installDir,
-        detached: true,
-        stdio: "ignore"
-      });
-      child.unref();
-      return res.json({ success: true, filePath: targetPath, sayaSubPath: install.sayaSubPath });
-    } catch (err) {
-      return res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
-    }
+  router.post("/api/subtitles/open-in-karamax", (_req, res) => {
+    return res.status(410).json({
+      success: false,
+      error: LEGACY_SUBTITLE_UNSUPPORTED_ERROR
+    });
   });
   router.post("/api/subtitles/import", async (req, res) => {
     try {
@@ -13075,12 +12499,8 @@ function createExportRouter(ctx) {
           format: "kmx"
         });
       }
-      if (resolvedExt === ".kax") {
-        if (!filePath || !fs162.existsSync(String(filePath))) {
-          return res.status(400).json({ success: false, error: "Không tìm thấy tệp .kax." });
-        }
-        const lines2 = await importKaxFile(String(filePath));
-        return res.json({ success: true, lines: lines2, count: lines2.length, format: "kax" });
+      if (resolvedExt === ".kax" || resolvedExt === ".kas") {
+        return res.status(400).json({ success: false, error: LEGACY_SUBTITLE_UNSUPPORTED_ERROR });
       }
       if (!raw && filePath && fs162.existsSync(String(filePath))) {
         raw = fs162.readFileSync(String(filePath), "utf8");
@@ -13089,9 +12509,8 @@ function createExportRouter(ctx) {
       if (!raw) {
         return res.status(400).json({ success: false, error: "No subtitle content provided" });
       }
-      if (resolvedExt === ".kas") {
-        const lines2 = parseKaramaxKasContent(raw);
-        return res.json({ success: true, lines: lines2, count: lines2.length, format: "kas" });
+      if (resolvedExt === ".kax" || resolvedExt === ".kas") {
+        return res.status(400).json({ success: false, error: LEGACY_SUBTITLE_UNSUPPORTED_ERROR });
       }
       const lines = normalizeLyricsTimestamps(splitLongLyricLines(parseImportedSubtitleContent(raw, resolvedExt), 7));
       return res.json({ success: true, lines, count: lines.length });
@@ -13119,33 +12538,12 @@ function createExportRouter(ctx) {
           style: kmxDoc.style || null
         });
       }
-      if (ext === ".kax") {
-        const lines2 = await importKaxFile(filePath);
-        const rawText2 = lines2.map((l) => l.text || "").filter(Boolean).join("\n");
-        return res.json({
-          ok: true,
-          ext,
-          rawText: rawText2,
-          hasTiming: lines2.some((l) => l.hasTiming !== false && Number(l.endTime) > Number(l.startTime)),
-          lines: lines2,
-          style: null
-        });
+      if (ext === ".kax" || ext === ".kas") {
+        return res.status(400).json({ ok: false, error: LEGACY_SUBTITLE_UNSUPPORTED_ERROR });
       }
       const raw = fs162.readFileSync(filePath, "utf8");
       if (ext === ".txt") {
         return res.json({ ok: true, ext, rawText: raw, hasTiming: false, lines: [], style: null });
-      }
-      if (ext === ".kas") {
-        const lines2 = parseKaramaxKasContent(raw);
-        const rawText2 = lines2.map((l) => l.text || "").filter(Boolean).join("\n");
-        return res.json({
-          ok: true,
-          ext,
-          rawText: rawText2,
-          hasTiming: lines2.some((l) => l.hasTiming !== false && Number(l.endTime) > Number(l.startTime)),
-          lines: lines2,
-          style: null
-        });
       }
       const parsed = normalizeLyricsTimestamps(splitLongLyricLines(parseImportedSubtitleContent(raw, ext), 7));
       const hasTiming = parsed.some((l) => l.hasTiming !== false && Number(l.endTime) > Number(l.startTime));
@@ -13217,32 +12615,11 @@ function createExportRouter(ctx) {
           format: "kmx"
         });
       }
-      if (lowerFmt === "kax") {
-        if (!targetPath) {
-          return res.status(400).json({ success: false, error: "Thiếu đường dẫn lưu tệp .kax." });
-        }
-        const result = await exportKaxFile(targetPath, shiftedLines, resolvedStyle, {
-          durationSec: Number(durationSec) || 0,
-          mediaFilePath: mediaFilePath ? String(mediaFilePath) : null,
-          songTitle
-        });
-        return res.json({
-          success: true,
-          filePath: result.kaxPath,
-          format: "kax",
-          karamaxVersion: result.karamaxVersion,
-          hasSayaSub: Boolean(result.sayaSubPath),
-          warning: result.warning || null
-        });
+      if (lowerFmt === "kax" || lowerFmt === "kas") {
+        return res.status(400).json({ success: false, error: LEGACY_SUBTITLE_UNSUPPORTED_ERROR });
       }
       let text = "";
-      if (lowerFmt === "kas") {
-        text = generateKaramaxKasContent(shiftedLines, resolvedStyle, {
-          durationSec: Number(durationSec) || 0,
-          mediaFilePath: mediaFilePath ? String(mediaFilePath) : null,
-          songTitle
-        });
-      } else if (lowerFmt === "lrc") {
+      if (lowerFmt === "lrc") {
         text = generateLrcContent(shiftedLines, songTitle);
       } else if (lowerFmt === "srt") {
         text = generateSrtContent(shiftedLines);
@@ -13667,7 +13044,7 @@ import fs23 from "fs";
 import path25 from "path";
 
 // server/local/byokRegionHelper.mjs
-import { spawn as spawn8 } from "child_process";
+import { spawn as spawn7 } from "child_process";
 import crypto5 from "crypto";
 import fs19 from "fs";
 import path21 from "path";
@@ -13719,7 +13096,7 @@ function sliceWavClip(audioPath, tempDir, clipStart, clipDur, { boostClarity = f
       args.push("-af", "highpass=f=85,lowpass=f=9500,dynaudnorm=f=150:g=15:m=8:p=0.9");
     }
     args.push("-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", outPath);
-    const proc = spawn8(ffmpegBin, args, { windowsHide: true });
+    const proc = spawn7(ffmpegBin, args, { windowsHide: true });
     proc.on("error", reject);
     proc.on("close", (code) => {
       if (code === 0 && fs19.existsSync(outPath) && fs19.statSync(outPath).size > 512) {
@@ -14009,13 +13386,49 @@ async function verifyAndRescueFullSongByok(ctx, {
 }
 
 // server/local/cloudTransport.mjs
-import { spawn as spawn9 } from "child_process";
+import { spawn as spawn8 } from "child_process";
 import crypto6 from "crypto";
 import fs20 from "fs";
 import path23 from "path";
 var MAX_CLOUD_AUDIO_BYTES = 11 * 1024 * 1024;
+var MAX_LOSSLESS_FULL_FLAC_BYTES = Math.round(6.5 * 1024 * 1024);
+var MAX_LOSSLESS_REGION_FLAC_BYTES = 520 * 1024;
 var CLIENT_CACHE_MAX = 64;
 var CLIENT_CACHE_TTL_MS = 30 * 60 * 1e3;
+function runFfmpegAudioEncode(ffmpegBin, args, outPath, { registerProcess = null, jobId = null } = {}) {
+  return new Promise((resolve, reject) => {
+    let errTail = "";
+    const child = spawn8(ffmpegBin, args, { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+    const proc = typeof registerProcess === "function" ? registerProcess(child, jobId) : child;
+    proc.stderr?.on("data", (chunk) => {
+      errTail = (errTail + chunk.toString("utf8")).slice(-800);
+    });
+    proc.on("error", (err) => {
+      try {
+        if (fs20.existsSync(outPath)) fs20.unlinkSync(outPath);
+      } catch {
+      }
+      reject(err);
+    });
+    proc.on("close", (code) => {
+      try {
+        if (code !== 0 || !fs20.existsSync(outPath)) {
+          throw new Error(`FFmpeg exit ${code}: ${errTail.slice(-260)}`);
+        }
+        const buf = fs20.readFileSync(outPath);
+        if (buf.length === 0) throw new Error("Tệp vocal nén rỗng.");
+        resolve(buf);
+      } catch (err) {
+        reject(err);
+      } finally {
+        try {
+          if (fs20.existsSync(outPath)) fs20.unlinkSync(outPath);
+        } catch {
+        }
+      }
+    });
+  });
+}
 function createSessionLruCache() {
   const store = /* @__PURE__ */ new Map();
   return {
@@ -14048,7 +13461,7 @@ function buildAudioStatKey(audioPath) {
     return String(audioPath || "");
   }
 }
-function compressAudioToMp3Base64(audioPath, tempDir, {
+async function compressAudioToMp3Base64(audioPath, tempDir, {
   startTime = null,
   endTime = null,
   padLeadSec = 0.5,
@@ -14056,60 +13469,69 @@ function compressAudioToMp3Base64(audioPath, tempDir, {
   registerProcess = null,
   jobId = null
 } = {}) {
-  return new Promise((resolve, reject) => {
-    if (!audioPath || !fs20.existsSync(audioPath)) {
-      return reject(new Error(`Không tìm thấy tệp âm thanh vocal: ${audioPath || "(trống)"}`));
+  if (!audioPath || !fs20.existsSync(audioPath)) {
+    throw new Error(`Không tìm thấy tệp âm thanh vocal: ${audioPath || "(trống)"}`);
+  }
+  const ffmpegBin = ensureFfmpegPath() || "ffmpeg";
+  const baseArgs = ["-y", "-hide_banner", "-loglevel", "error"];
+  const hasWindow = Number.isFinite(Number(startTime)) && Number.isFinite(Number(endTime)) && Number(endTime) > Number(startTime) + 0.1;
+  let clipOffsetSec = 0;
+  if (hasWindow) {
+    clipOffsetSec = Number(Math.max(0, Number(startTime) - Math.max(0, Number(padLeadSec) || 0)).toFixed(3));
+    const clipDur = Number(Math.max(0.5, Number(endTime) - clipOffsetSec + Math.max(0, Number(padTrailSec) || 0)).toFixed(3));
+    baseArgs.push("-ss", clipOffsetSec.toFixed(3), "-t", clipDur.toFixed(3));
+  }
+  baseArgs.push("-i", audioPath);
+  const flacMaxBytes = hasWindow ? MAX_LOSSLESS_REGION_FLAC_BYTES : MAX_LOSSLESS_FULL_FLAC_BYTES;
+  const uid = `${Date.now()}_${crypto6.randomBytes(4).toString("hex")}`;
+  const flacOut = path23.join(tempDir, `cloud_vocal_${uid}.flac`);
+  try {
+    const flacBuf = await runFfmpegAudioEncode(
+      ffmpegBin,
+      [...baseArgs, "-vn", "-ac", "1", "-ar", "16000", "-sample_fmt", "s16", "-compression_level", "6", "-f", "flac", flacOut],
+      flacOut,
+      { registerProcess, jobId }
+    );
+    if (flacBuf.length > 0 && flacBuf.length <= flacMaxBytes) {
+      return {
+        audioBase64: flacBuf.toString("base64"),
+        audioFileName: "vocals.flac",
+        sizeBytes: flacBuf.length,
+        clipOffsetSec
+      };
     }
-    const ffmpegBin = ensureFfmpegPath() || "ffmpeg";
-    const outPath = path23.join(tempDir, `cloud_vocal_${Date.now()}_${crypto6.randomBytes(4).toString("hex")}.mp3`);
-    const args = ["-y", "-hide_banner", "-loglevel", "error"];
-    const hasWindow = Number.isFinite(Number(startTime)) && Number.isFinite(Number(endTime)) && Number(endTime) > Number(startTime) + 0.1;
-    let clipOffsetSec = 0;
-    if (hasWindow) {
-      clipOffsetSec = Number(Math.max(0, Number(startTime) - Math.max(0, Number(padLeadSec) || 0)).toFixed(3));
-      const clipDur = Number(Math.max(0.5, Number(endTime) - clipOffsetSec + Math.max(0, Number(padTrailSec) || 0)).toFixed(3));
-      args.push("-ss", clipOffsetSec.toFixed(3), "-t", clipDur.toFixed(3));
+  } catch {
+  }
+  const mp3Bitrates = hasWindow ? ["96k", "64k"] : ["96k", "64k"];
+  let lastBuf = null;
+  for (const br of mp3Bitrates) {
+    const mp3Out = path23.join(tempDir, `cloud_vocal_${uid}_${br}.mp3`);
+    const buf = await runFfmpegAudioEncode(
+      ffmpegBin,
+      [...baseArgs, "-vn", "-ac", "1", "-ar", "16000", "-b:a", br, "-f", "mp3", mp3Out],
+      mp3Out,
+      { registerProcess, jobId }
+    );
+    lastBuf = buf;
+    const cap = hasWindow ? 600 * 1024 : MAX_LOSSLESS_FULL_FLAC_BYTES;
+    if (buf.length <= cap) {
+      return {
+        audioBase64: buf.toString("base64"),
+        audioFileName: "vocals.mp3",
+        sizeBytes: buf.length,
+        clipOffsetSec
+      };
     }
-    args.push("-i", audioPath, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "64k", "-f", "mp3", outPath);
-    let errTail = "";
-    const child = spawn9(ffmpegBin, args, { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
-    const proc = typeof registerProcess === "function" ? registerProcess(child, jobId) : child;
-    proc.stderr?.on("data", (chunk) => {
-      errTail = (errTail + chunk.toString("utf8")).slice(-800);
-    });
-    proc.on("error", (err) => {
-      try {
-        if (fs20.existsSync(outPath)) fs20.unlinkSync(outPath);
-      } catch {
-      }
-      reject(err);
-    });
-    proc.on("close", (code) => {
-      try {
-        if (code !== 0 || !fs20.existsSync(outPath)) {
-          throw new Error(`Nén vocal MP3 thất bại (FFmpeg exit ${code}): ${errTail.slice(-260)}`);
-        }
-        const buf = fs20.readFileSync(outPath);
-        if (buf.length === 0) throw new Error("Tệp vocal nén MP3 rỗng.");
-        if (buf.length > MAX_CLOUD_AUDIO_BYTES) {
-          throw new Error(`Tệp vocal nén (${(buf.length / 1048576).toFixed(1)} MB) vượt quá giới hạn 11 MB.`);
-        }
-        resolve({
-          audioBase64: buf.toString("base64"),
-          audioFileName: "vocals.mp3",
-          sizeBytes: buf.length,
-          clipOffsetSec
-        });
-      } catch (err) {
-        reject(err);
-      } finally {
-        try {
-          if (fs20.existsSync(outPath)) fs20.unlinkSync(outPath);
-        } catch {
-        }
-      }
-    });
-  });
+  }
+  if (!lastBuf || lastBuf.length > MAX_CLOUD_AUDIO_BYTES) {
+    throw new Error(`Tệp vocal nén (${((lastBuf?.length || 0) / 1048576).toFixed(1)} MB) vượt quá giới hạn 11 MB.`);
+  }
+  return {
+    audioBase64: lastBuf.toString("base64"),
+    audioFileName: "vocals.mp3",
+    sizeBytes: lastBuf.length,
+    clipOffsetSec
+  };
 }
 function startSmoothProgressTicker(ctx, jobId, {
   startPct = 28,
@@ -14244,7 +13666,7 @@ async function callCloudJson(ctx, endpoint, payload, { timeoutMs = 42e4 } = {}) 
 }
 
 // server/local/localMultilingualRunner.mjs
-import { spawn as spawn10 } from "child_process";
+import { spawn as spawn9 } from "child_process";
 import crypto7 from "crypto";
 import fs21 from "fs";
 import path24 from "path";
@@ -14313,7 +13735,7 @@ function runLocalMultilingualScript(ctx, {
     if (Number.isFinite(Number(startTime)) && Number.isFinite(Number(endTime)) && Number(endTime) > Number(startTime) + 0.2) {
       cliArgs.push("--start", Number(startTime).toFixed(3), "--end", Number(endTime).toFixed(3));
     }
-    const child = spawn10(pyBin, cliArgs, {
+    const child = spawn9(pyBin, cliArgs, {
       cwd: ctx.safeCwd || runtimeRoot,
       env: buildPythonWorkerEnv(runtimeRoot),
       windowsHide: true
@@ -14555,7 +13977,7 @@ function createCloudAlignRouter(ctx) {
         hardCapPct: 26,
         tauSec: 3,
         intervalMs: 450,
-        resolveMessage: () => "Đang nén vocal chuẩn 16kHz MP3 gửi Karamax Cloud..."
+        resolveMessage: () => "Đang nén vocal chuẩn 16kHz Lossless gửi Karamax Cloud..."
       });
       const compressed = await compressAudioToMp3Base64(targetAudio, ctx.tempDir, {
         registerProcess: ctx.registerSubprocess,
@@ -14563,7 +13985,8 @@ function createCloudAlignRouter(ctx) {
       });
       stopActiveTicker();
       const kbLabel = Math.max(1, Math.round(compressed.sizeBytes / 1024));
-      const estAudioSec = Math.max(30, compressed.sizeBytes / 8e3);
+      const bytesPerSec = String(compressed.audioFileName || "").endsWith(".flac") ? 14e3 : 1e4;
+      const estAudioSec = Math.max(30, compressed.sizeBytes / bytesPerSec);
       const estTauSec = Math.max(12, Math.min(42, estAudioSec * 0.1 + 7));
       activeTicker = startSmoothProgressTicker(ctx, jobId, {
         startPct: 28,
@@ -19115,31 +18538,37 @@ function buildPhraseSpotterCandidates(pool) {
       const txt = (item.text || "").trim();
       const words = txt.split(/\s+/).filter(Boolean);
       if (words.length < 2) continue;
-      const baseIdx = lineIdx++;
-      pushCand(txt, baseIdx);
       const formatSubClause = (rawSub) => {
         const t = String(rawSub || "").replace(/^[,;.\-–—\s]+|[,;\-–—\s]+$/g, "").trim();
         return t ? t.charAt(0).toUpperCase() + t.slice(1) : "";
       };
-      if (words.length > 7) {
-        const ranges = computeSemanticSplitRanges(
-          words.map((w) => ({ text: w })),
-          7
-        );
-        if (ranges.length >= 2) {
-          for (const [a, b] of ranges) {
-            const sub = formatSubClause(words.slice(a, b).join(" "));
-            if (b - a >= 4 && sub) pushCand(sub, baseIdx);
+      const primaryChunks = splitPlainOfficialLines([item], 9, 11).map((ch) => formatSubClause(ch.text)).filter(Boolean);
+      const chunkPool = primaryChunks.length >= 2 ? primaryChunks : [txt];
+      for (const chTxt of chunkPool) {
+        const chWords = chTxt.split(/\s+/).filter(Boolean);
+        if (chWords.length < 2) continue;
+        const chIdx = lineIdx++;
+        pushCand(chTxt, chIdx);
+        if (chWords.length > 7) {
+          const ranges = computeSemanticSplitRanges(
+            chWords.map((w) => ({ text: w })),
+            7
+          );
+          if (ranges.length >= 2) {
+            for (const [a, b] of ranges) {
+              const sub = formatSubClause(chWords.slice(a, b).join(" "));
+              if (b - a >= 4 && sub) pushCand(sub, chIdx);
+            }
           }
         }
-      }
-      if (words.length >= 6 && /[,;…]|\.{2,}|\s[—–-]\s/.test(txt)) {
-        const clauses = txt.split(/(?:[,;…]|\.{2,}|\s+[—–-]\s+)/).map((c) => formatSubClause(c)).filter(Boolean);
-        if (clauses.length >= 2) {
-          for (const cl of clauses) {
-            const cw = cl.split(/\s+/).filter(Boolean);
-            if (cw.length >= 4 && cw.length < words.length) {
-              pushCand(cl, baseIdx);
+        if (chWords.length >= 6 && /[,;…]|\.{2,}|\s[—–-]\s/.test(chTxt)) {
+          const clauses = chTxt.split(/(?:[,;…]|\.{2,}|\s+[—–-]\s+)/).map((c) => formatSubClause(c)).filter(Boolean);
+          if (clauses.length >= 2) {
+            for (const cl of clauses) {
+              const cw = cl.split(/\s+/).filter(Boolean);
+              if (cw.length >= 4 && cw.length < chWords.length) {
+                pushCand(cl, chIdx);
+              }
             }
           }
         }
@@ -19182,12 +18611,23 @@ function mergeRecoveredLinesIntoTimeline(existingLines, recoveredLines) {
         if (nearestGap >= 4) continue;
       }
     }
+    const recLlr = typeof rec.acousticLlr === "number" ? rec.acousticLlr : -9;
+    const recPsim = typeof rec.phoneticSim === "number" ? rec.phoneticSim : 0;
+    const highConfFullRec = recWc >= 5 && (recLlr >= -0.65 && recPsim >= 0.25 || recLlr >= -0.85 && recPsim >= 0.42);
+    const maxEdgeOv = 0.95;
+    const trimQueue = [];
     const conflictsOfficial = base.some((ex) => {
       if (ex._isWhisperFallback) return false;
       const ov = Math.min(rEt, ex.endTime) - Math.max(rSt, ex.startTime);
       if (ov > 0) {
-        const minDur = Math.max(0.25, Math.min(recDur, ex.endTime - ex.startTime));
-        if (ov / minDur >= 0.35) return true;
+        const exDur = Math.max(0.25, ex.endTime - ex.startTime);
+        const minDur = Math.max(0.25, Math.min(recDur, exDur));
+        const isMildEdgeTrim = highConfFullRec && ov <= maxEdgeOv && ov / recDur < 0.52 && ov / exDur < 0.38 && exDur - ov >= 0.6 && (ex.startTime < rSt && ex.endTime <= rSt + maxEdgeOv || ex.endTime > rEt && ex.startTime >= rEt - maxEdgeOv);
+        if (isMildEdgeTrim) {
+          trimQueue.push(ex);
+        } else if (ov / minDur >= 0.35) {
+          return true;
+        }
       }
       const exNorm = normalizeVi(ex.text);
       if (recNorm && recNorm === exNorm && recWc >= 2) {
@@ -19215,6 +18655,37 @@ function mergeRecoveredLinesIntoTimeline(existingLines, recoveredLines) {
       return false;
     });
     if (conflictsAccepted) continue;
+    for (const ex of trimQueue) {
+      if (ex.startTime < rSt && ex.endTime > rSt - 0.04) {
+        const oldStart = ex.startTime;
+        const oldEnd = ex.endTime;
+        const newEnd = Number(Math.max(oldStart + 0.35, rSt - 0.05).toFixed(3));
+        ex.endTime = newEnd;
+        if (Array.isArray(ex.syllables) && ex.syllables.length > 0 && ex.syllables.some((s) => s.endTime > newEnd + 0.02)) {
+          const scale = Math.max(0.1, newEnd - oldStart) / Math.max(0.1, oldEnd - oldStart);
+          ex.syllables = ex.syllables.map((s) => {
+            const sSt = Number((oldStart + (s.startTime - oldStart) * scale).toFixed(3));
+            const sEt = Number(Math.max(sSt + 0.05, oldStart + (s.endTime - oldStart) * scale).toFixed(3));
+            return { ...s, startTime: sSt, endTime: sEt, durationCs: Math.max(5, Math.round((sEt - sSt) * 100)) };
+          });
+        }
+      } else if (ex.endTime > rEt && ex.startTime < rEt + 0.04) {
+        const oldStart = ex.startTime;
+        const oldEnd = ex.endTime;
+        const newStart = Number(Math.min(oldEnd - 0.35, rEt + 0.05).toFixed(3));
+        if (newStart > oldStart) {
+          ex.startTime = newStart;
+          if (Array.isArray(ex.syllables) && ex.syllables.length > 0 && ex.syllables.some((s) => s.startTime < newStart - 0.02)) {
+            const scale = Math.max(0.1, oldEnd - newStart) / Math.max(0.1, oldEnd - oldStart);
+            ex.syllables = ex.syllables.map((s) => {
+              const sSt = Number((newStart + (s.startTime - oldStart) * scale).toFixed(3));
+              const sEt = Number(Math.max(sSt + 0.05, newStart + (s.endTime - oldStart) * scale).toFixed(3));
+              return { ...s, startTime: sSt, endTime: sEt, durationCs: Math.max(5, Math.round((sEt - sSt) * 100)) };
+            });
+          }
+        }
+      }
+    }
     accepted.push({ ...rec, _isWhisperFallback: false });
   }
   if (accepted.length === 0) {
@@ -20466,6 +19937,7 @@ function registerAiRegionRoutes(router, ctx, runners) {
               start: Number(cur.toFixed(3)),
               end: Number(nextEnd.toFixed(3)),
               hotwords,
+              ...inferredLang ? { language: inferredLang } : {},
               ...regionContextPrompt ? { prompt: regionContextPrompt } : {}
             });
             if (nextEnd >= rEnd - 0.05) break;
@@ -20720,13 +20192,117 @@ function registerAiRegionRoutes(router, ctx, runners) {
           const baseEng = spotterAdded > 0 && matchRes.matchedLines.length === 0 ? `${srcTag} + CTC Spotter` : spotterAdded > 0 ? `${srcTag} + ${engineUsed} + CTC Spotter` : `${srcTag} + ${engineUsed}`;
           engineUsed = uncoveredAsrAdded > 0 ? `${baseEng} (+ ngoài lời)` : baseEng;
         } else {
-          candidateLines = shiftedLines.filter((ln) => {
-            if (!vocalActivity) return true;
-            return vocalActivity.getActiveRatio(ln.startTime, ln.endTime) >= 0.35 && vocalActivity.getActiveSeconds(ln.startTime, ln.endTime) >= 0.25;
-          });
-          if (candidateLines.length > 0) {
-            engineUsed = `${engineUsed} (ngoài lời)`;
+          candidateLines = shiftedLines;
+        }
+      }
+      if (!usedOfficialLyrics && candidateLines.length > 0) {
+        const poolIsVi = inferredLang === "vi" || regionPool.length > 0 && regionPool.every((c) => isVietnameseText(String(c.plainLyrics || c.syncedLyrics || "")));
+        const poolAsciiWords = /* @__PURE__ */ new Set();
+        if (poolIsVi) {
+          const refCorpus = [
+            songHint,
+            customLyricsText,
+            ...regionPool.map((c) => `${c.plainLyrics || ""} ${c.syncedLyrics || ""}`)
+          ].join(" ");
+          for (const m of refCorpus.toLowerCase().match(/[a-z]+(?:'[a-z]+)?/g) || []) {
+            poolAsciiWords.add(m);
           }
+        }
+        const VI_DIAC_REG_RE = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
+        const EN_NON_VI_PHON_RE = /[fjzw]|['’][a-z]*|(?:ck|sh|wh|ll|ss|tt|rr)/i;
+        const EN_HALLUC_REG_WORDS = /* @__PURE__ */ new Set([
+          "fuck",
+          "fuckin",
+          "fuckin'",
+          "fucking",
+          "fuckin'd",
+          "fucked",
+          "lit",
+          "shit",
+          "bitch",
+          "damn",
+          "you",
+          "can",
+          "have",
+          "i'm",
+          "don't",
+          "we're",
+          "it's",
+          "thank",
+          "thanks",
+          "okay",
+          "sorry",
+          "funny",
+          "really",
+          "here",
+          "there",
+          "know",
+          "case",
+          "bad",
+          "good",
+          "this",
+          "that",
+          "in",
+          "out",
+          "watching",
+          "subscribe",
+          "please",
+          "what",
+          "just",
+          "with",
+          "from",
+          "all",
+          "night"
+        ]);
+        const isInventedEnRegionLine = (txt) => {
+          if (!poolIsVi || usedCloudAsr) return false;
+          const s = String(txt || "").trim();
+          if (!s) return true;
+          const toks = s.split(/\s+/).map((w) => w.replace(/^[^a-zA-Z\u00C0-\u1EF9'’]+|[^a-zA-Z\u00C0-\u1EF9'’]+$/g, "")).filter(Boolean);
+          if (toks.length === 0) return true;
+          if (toks.some((t) => VI_DIAC_REG_RE.test(t))) {
+            let enStrong = 0;
+            for (const t of toks) {
+              if (VI_DIAC_REG_RE.test(t)) continue;
+              const low = t.toLowerCase().replace(/’/g, "'");
+              if (!poolAsciiWords.has(low) && (EN_HALLUC_REG_WORDS.has(low) || EN_NON_VI_PHON_RE.test(low))) enStrong++;
+            }
+            return enStrong >= 2 && enStrong / toks.length >= 0.4;
+          }
+          let unseenEn = 0;
+          for (const t of toks) {
+            const low = t.toLowerCase().replace(/’/g, "'");
+            const bare = low.replace(/'[a-z]*$/g, "");
+            if (poolAsciiWords.has(low) || bare && poolAsciiWords.has(bare)) continue;
+            if (EN_HALLUC_REG_WORDS.has(low) || EN_HALLUC_REG_WORDS.has(bare) || EN_NON_VI_PHON_RE.test(low)) {
+              unseenEn++;
+            }
+          }
+          return unseenEn >= 1 && (unseenEn / toks.length >= 0.5 || unseenEn >= 2);
+        };
+        const filteredRaw = candidateLines.filter((ln) => {
+          if (isInventedEnRegionLine(ln.text)) return false;
+          if (isWhisperHyphenOrVocalizationGibberish(ln.syllables || tokenizeLyricWords(ln.text).map((text) => ({ text })))) return false;
+          if (!vocalActivity) return true;
+          return vocalActivity.getActiveRatio(ln.startTime, ln.endTime) >= 0.35 && vocalActivity.getActiveSeconds(ln.startTime, ln.endTime) >= 0.25;
+        });
+        if (filteredRaw.length >= 3 && !usedCloudAsr && poolIsVi) {
+          const loopCounts = /* @__PURE__ */ new Map();
+          for (const ln of filteredRaw) {
+            if (VI_DIAC_REG_RE.test(ln.text || "")) continue;
+            const k = normalizeVi(ln.text || "").replace(/[^a-z0-9]+/g, "").slice(0, 12);
+            if (k) loopCounts.set(k, (loopCounts.get(k) || 0) + 1);
+          }
+          candidateLines = filteredRaw.filter((ln) => {
+            if (VI_DIAC_REG_RE.test(ln.text || "")) return true;
+            const k = normalizeVi(ln.text || "").replace(/[^a-z0-9]+/g, "").slice(0, 12);
+            return !k || (loopCounts.get(k) || 0) < 3;
+          });
+        } else {
+          candidateLines = filteredRaw;
+        }
+        if (candidateLines.length > 0 && regionPool.length > 0) {
+          engineUsed = `${engineUsed} (ngoài lời)`;
         }
       }
       if (candidateLines.length === 0) {
@@ -20763,6 +20339,29 @@ function registerAiRegionRoutes(router, ctx, runners) {
               ...ln,
               _officialMatched: Boolean(candidateLines[idx]?._officialMatched)
             }));
+            if (!usedOfficialLyrics && !usedCloudAsr) {
+              const verifiedRaw = finalRegionLines.filter((ln) => {
+                const syls = Array.isArray(ln?.syllables) ? ln.syllables : [];
+                if (syls.length < 2) return true;
+                let lpSum = 0;
+                let lpCnt = 0;
+                let uncCnt = 0;
+                let confSum = 0;
+                for (const s of syls) {
+                  if (typeof s.logProb === "number") {
+                    lpSum += s.logProb;
+                    lpCnt++;
+                  }
+                  if (typeof s.confidence === "number") confSum += s.confidence;
+                  if (s.unc) uncCnt++;
+                }
+                const meanLp = lpCnt > 0 ? lpSum / lpCnt : -2;
+                const conf = typeof ln.lineConfidence === "number" ? ln.lineConfidence : confSum / syls.length;
+                const uncRatio = (typeof ln.uncCount === "number" ? ln.uncCount : uncCnt) / syls.length;
+                return !(meanLp < -4.6 && conf < 0.42 && uncRatio >= 0.7);
+              });
+              finalRegionLines = verifiedRaw;
+            }
             const allowPostCtcDuel = regionPool.length >= 2 || usedCloudAsr;
             if (allowPostCtcDuel && usedOfficialLyrics && activeAsrWords.length > 0 && ctcAligned.length === candidateLines.length) {
               const lineStats = (ln) => {
@@ -22181,6 +21780,111 @@ function alignMashupWithWhisper(candidatePool, whisperLines, defaultRole = "Nam"
     }
     return false;
   };
+  const catalogIsPredominantlyVi = catalog.length > 0 && catalog.every((c) => isVietnameseText(c.officialLines.map((l) => l.text).join(" ")));
+  const catalogAsciiTokens = /* @__PURE__ */ new Set();
+  if (catalogIsPredominantlyVi) {
+    for (const c of catalog) {
+      for (const ln of c.officialLines || []) {
+        const ms = String(ln.text || "").toLowerCase().match(/[a-z]+(?:'[a-z]+)?/g);
+        if (ms) {
+          for (const tk of ms) catalogAsciiTokens.add(tk);
+        }
+      }
+    }
+  }
+  const EN_HALLUCINATION_WORDS = /* @__PURE__ */ new Set([
+    "you",
+    "can",
+    "have",
+    "i'm",
+    "im",
+    "don't",
+    "dont",
+    "it's",
+    "its",
+    "thank",
+    "thanks",
+    "okay",
+    "ok",
+    "sorry",
+    "good",
+    "funny",
+    "the",
+    "and",
+    "for",
+    "with",
+    "this",
+    "that",
+    "are",
+    "was",
+    "were",
+    "all",
+    "night",
+    "like",
+    "what",
+    "just",
+    "know",
+    "please",
+    "subscribe",
+    "watching",
+    "think",
+    "feel",
+    "want",
+    "need",
+    "your",
+    "here",
+    "there",
+    "we're",
+    "you're",
+    "can't",
+    "won't",
+    "really",
+    "case",
+    "bad",
+    "if",
+    "not",
+    "been",
+    "because",
+    "something",
+    "nothing",
+    "very",
+    "much",
+    "about",
+    "would",
+    "could",
+    "should",
+    "they",
+    "them",
+    "their",
+    "when",
+    "where",
+    "from",
+    "into",
+    "going",
+    "actually",
+    "alright"
+  ]);
+  const VI_DIAC_RE = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
+  const EN_PHONOTACTICS_RE = /[fjzw]|['’][a-z]+|(?:ll|ss|tt|rr|ck|sh|wh)/i;
+  const isEnglishHallucinationOnViPool = (text) => {
+    if (!catalogIsPredominantlyVi || isCloudAsr) return false;
+    const t = String(text || "").trim();
+    if (!t) return false;
+    const rawToks = t.split(/\s+/).map((w) => w.replace(/^[^a-zA-Z\u00C0-\u1EF9']+|[^a-zA-Z\u00C0-\u1EF9']+$/g, "")).filter(Boolean);
+    if (rawToks.length < 2) return false;
+    let enHits = 0;
+    let hasContraction = false;
+    for (const w of rawToks) {
+      if (VI_DIAC_RE.test(w)) continue;
+      const low = w.toLowerCase().replace(/’/g, "'");
+      if (catalogAsciiTokens.has(low)) continue;
+      if (EN_HALLUCINATION_WORDS.has(low) || low.length >= 3 && EN_PHONOTACTICS_RE.test(low)) {
+        enHits++;
+        if (low.includes("'")) hasContraction = true;
+      }
+    }
+    return enHits >= 3 || enHits >= 2 && (hasContraction || enHits / rawToks.length >= 0.35);
+  };
   const flushExtraRun = (startIdx, endIdx) => {
     const slice = acousticWords.slice(startIdx, endIdx + 1);
     const strictSingleCustom = isCustomLyricsPool && !isMultiSongCustom && !isCloudAsr;
@@ -22197,6 +21901,7 @@ function alignMashupWithWhisper(candidatePool, whisperLines, defaultRole = "Nam"
     }
     const joined = slice.map((w) => w.text).join(" ");
     if (WHISPER_HALLUCINATION_RE.test(joined)) return;
+    if (isEnglishHallucinationOnViPool(joined)) return;
     if (slice[slice.length - 1].endTime < matchedRangeStart - 25) return;
     if (slice[0].startTime > matchedRangeEnd + 35) return;
     if (slice.length <= 14) {
@@ -22232,6 +21937,7 @@ function alignMashupWithWhisper(candidatePool, whisperLines, defaultRole = "Nam"
     for (const sub of subLines) {
       if (sub.length < 2 || looksLikePureDjStutter(sub)) continue;
       if (isWhisperHyphenOrVocalizationGibberish(sub)) continue;
+      if (isEnglishHallucinationOnViPool(sub.map((w) => w.text).join(" "))) continue;
       if (isMashupDjStutterOrDropChop(sub, slice.length)) continue;
       const st = sub[0].startTime;
       const et = sub[sub.length - 1].endTime;
@@ -23289,6 +22995,8 @@ function registerAiLyricsRoute(router, ctx, runners) {
       let activeCandidatePool = [];
       let activePoolIsMashup = false;
       let activePoolIsCustom = false;
+      let singleCustomRawLines = null;
+      let usedGlobalMonotonicCtc = false;
       const formatMashupMethod = (segs, prefix = "Mashup") => {
         const names = [...new Set(segs.map((s) => s.trackName))];
         const summary = names.slice(0, 4).join(" · ") + (names.length > 4 ? ` +${names.length - 4}` : "");
@@ -23322,6 +23030,13 @@ function registerAiLyricsRoute(router, ctx, runners) {
           }
         } else {
           const cleanedPaste = stripChordNotationFromText(String(customLyricsText)) || String(customLyricsText).trim();
+          const pasteMashupHintSingle = parseMashupTitles(songHint);
+          if (!pasteMashupHintSingle.isMashup) {
+            const parsedSingleRaw = parseLrcLines(cleanedPaste).map((item) => String(item.text || "").trim()).filter((t) => t.length > 0 && !isMetadataCreditLine(t));
+            if (parsedSingleRaw.length >= 6) {
+              singleCustomRawLines = parsedSingleRaw;
+            }
+          }
           const customCandidate = {
             trackName: songHint,
             plainLyrics: cleanedPaste,
@@ -23859,7 +23574,38 @@ function registerAiLyricsRoute(router, ctx, runners) {
           }
         }
       }
-      if (effectiveUseGemini && effectiveGeminiKey && effectiveGeminiMode === "rescue" && !usedGeminiAsr && !isPlainFallback && vocalActivity && finalLines.length > 0) {
+      if (singleCustomRawLines && activePoolIsCustom && activeCandidatePool.length === 1 && !usedGeminiAsr && !isPlainFallback && enableForcedAlign !== false && finalLines.length > 0) {
+        const pastedWordsCount = singleCustomRawLines.reduce((acc, ln) => acc + tokenizeLyricWords(ln).length, 0);
+        const officialForCount = officialMatchedLines.length > 0 ? officialMatchedLines : finalLines.filter((l) => !l._isWhisperFallback);
+        const matchedWordsCount = officialForCount.reduce((acc, ln) => acc + tokenizeLyricWords(ln.text || "").length, 0);
+        const totalCurrentWords = finalLines.reduce((acc, ln) => acc + tokenizeLyricWords(ln.text || "").length, 0);
+        const needsGlobalRescue = pastedWordsCount >= 40 && (matchedWordsCount < pastedWordsCount * 0.94 || totalCurrentWords < pastedWordsCount * 0.94);
+        if (needsGlobalRescue) {
+          try {
+            const gmRes = await runCtcPhraseSpotter(
+              aiAudioPath,
+              "global-monotonic",
+              {
+                rawLines: singleCustomRawLines,
+                defaultRole: finalLines[0]?.role || "Nam",
+                ktvLeadMs: effectiveKtvLeadMs
+              },
+              effectiveCtcEngine,
+              jobId,
+              effectiveIsBatch ? -4 : 11
+            );
+            const gmWords = Number(gmRes?.metrics?.wordCount || 0);
+            if (gmRes?.accepted && Array.isArray(gmRes.lines) && gmRes.lines.length >= 6 && gmWords >= Math.max(matchedWordsCount + 10, Math.round(matchedWordsCount * 1.06))) {
+              finalLines = gmRes.lines;
+              officialMatchedLines = gmRes.lines;
+              usedGlobalMonotonicCtc = true;
+              methodUsed = `Khớp thẳng CTC toàn bài (${gmWords} từ · ±20ms)`;
+            }
+          } catch {
+          }
+        }
+      }
+      if (effectiveUseGemini && effectiveGeminiKey && effectiveGeminiMode === "rescue" && !usedGeminiAsr && !usedGlobalMonotonicCtc && !isPlainFallback && vocalActivity && finalLines.length > 0) {
         const coverageRef = activePoolIsMashup && officialMatchedLines.length > 0 ? officialMatchedLines : finalLines;
         const rescueHoles = findUncoveredVocalHoles(vocalActivity, coverageRef, {
           minHoleSec: 1.4,
@@ -23960,7 +23706,7 @@ function registerAiLyricsRoute(router, ctx, runners) {
       const skipCtcFastCloud = Boolean(effectiveCloudFastSkipCtc && usedGeminiAsr && !isPlainFallback);
       let cloudGapRecoveredCount = 0;
       let directAsrFusedCount = 0;
-      if (!isPlainFallback && (!activePoolIsCustom || effectiveSmartFuseCustom) && activeCandidatePool.length > 0 && whisperLines && whisperLines.length > 0 && finalLines.length > 0) {
+      if (!usedGlobalMonotonicCtc && !isPlainFallback && (!activePoolIsCustom || effectiveSmartFuseCustom) && activeCandidatePool.length > 0 && whisperLines && whisperLines.length > 0 && finalLines.length > 0) {
         const fusionAsrWords = flattenWhisperToAcousticWords(whisperLines, finalLines[0]?.role || "Nam");
         const fusedRes = fuseAlignedLinesWithAsrEvidence(finalLines, fusionAsrWords, {
           isCloudAsr: usedGeminiAsr,
@@ -23975,7 +23721,7 @@ function registerAiLyricsRoute(router, ctx, runners) {
       }
       let ctcAsrFusedCount = 0;
       let ctcPass1Snapshot = null;
-      if (enableForcedAlign !== false && !skipCtcFastCloud && finalLines.length > 0) {
+      if (!usedGlobalMonotonicCtc && enableForcedAlign !== false && !skipCtcFastCloud && finalLines.length > 0) {
         const ctcMode = isPlainFallback ? "plain" : "anchored";
         let ctcHoleSpecs;
         let ctcInputLines = finalLines;
@@ -24180,7 +23926,23 @@ function registerAiLyricsRoute(router, ctx, runners) {
         delete clean._fromCloudAsr;
         return clean;
       });
-      finalLines = normalizeLyricsTimestamps(splitLongLyricLines(finalLines, 7));
+      let splitMaxWords = 7;
+      if (usedGlobalMonotonicCtc && finalLines.length >= 6) {
+        let totalW = 0;
+        let totalD = 0;
+        for (const ln of finalLines) {
+          const d = Math.max(0.1, Number(ln.endTime || 0) - Number(ln.startTime || 0));
+          const w = Array.isArray(ln.syllables) ? ln.syllables.length : tokenizeLyricWords(ln.text || "").length;
+          if (d <= 6 && w >= 2) {
+            totalW += w;
+            totalD += d;
+          }
+        }
+        if (totalD > 5 && totalW / totalD >= 4.2) {
+          splitMaxWords = 10;
+        }
+      }
+      finalLines = normalizeLyricsTimestamps(splitLongLyricLines(finalLines, splitMaxWords));
       let selfCorrectionReport = null;
       if ((effectiveEnableSelfCorrection || effectiveEnableSelfLearning) && !isPlainFallback && finalLines.length > 0) {
         try {
@@ -24356,7 +24118,6 @@ function createAiAlignRouter(ctx) {
 }
 
 // server/index.mjs
-var SAYASUB_NOT_FOUND_ERROR = "Không tìm thấy trình mở tệp (SayaSub2.exe) trên máy.";
 function isAllowedLocalOrigin(origin) {
   if (!origin || origin === "null") return true;
   if (origin.startsWith("file://")) return true;
@@ -24396,8 +24157,7 @@ function createServerApp(options) {
   }
   const apiToken = options?.apiToken !== void 0 ? options.apiToken : process.env.KARASTUDIO_API_TOKEN || "";
   const ctx = createServerContext({
-    projectRoot,
-    sayaSubNotFoundError: SAYASUB_NOT_FOUND_ERROR
+    projectRoot
   });
   const app = express();
   app.use(cors({
@@ -24544,7 +24304,6 @@ if (isDirectRun) {
   startBackendServerFromUtility();
 }
 export {
-  SAYASUB_NOT_FOUND_ERROR,
   createServerApp,
   isAllowedLocalOrigin,
   startBackendServerFromUtility

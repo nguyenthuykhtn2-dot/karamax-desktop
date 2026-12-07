@@ -9,10 +9,10 @@ var VALID_TRACKS = /* @__PURE__ */ new Set(["beat", "vocals", "mix"]);
 function sanitizeFileStem(raw) {
   const withoutExt = raw.replace(/\.[^.]+$/, "");
   const cleaned = withoutExt.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").replace(/\s+/g, " ").trim();
-  return cleaned || "KaraStudio_Audio";
+  return cleaned || "Karamax_Audio";
 }
 function resolveUniqueFilePath(exportDir, stem, ext, cleanFileName) {
-  const res = buildSafeOutputFilePath(exportDir, stem, "", ext, cleanFileName, "KaraStudio_Audio");
+  const res = buildSafeOutputFilePath(exportDir, stem, "", ext, cleanFileName, "Karamax_Audio");
   return { filePath: res.outputPath, fileName: res.fileName };
 }
 function buildPitchFilterChain(pitchShift, hasRubberband, sampleRate) {
@@ -83,7 +83,7 @@ async function exportSeparatedAudio(req, ctx) {
   }
   const exportDir = req.customSavePath ? path14.dirname(req.customSavePath) : req.customExportDir?.trim() || ctx.defaultExportDir;
   fs13.mkdirSync(exportDir, { recursive: true });
-  const baseStem = sanitizeFileStem(req.sourceName || "KaraStudio_Track");
+  const baseStem = sanitizeFileStem(req.sourceName || "Karamax_Track");
   const applyPitch = Boolean(req.applyPitchShift);
   const pitchShift = applyPitch ? Number(req.pitchShift) || 0 : 0;
   const pitchTag = Math.abs(pitchShift) >= 0.05 ? `_${pitchShift > 0 ? "+" : ""}${Number.isInteger(pitchShift) ? pitchShift : pitchShift.toFixed(1)}st` : "";
@@ -103,7 +103,7 @@ async function exportSeparatedAudio(req, ctx) {
       targetPath = req.customSavePath.toLowerCase().endsWith(expectedExt) ? req.customSavePath : `${req.customSavePath}${expectedExt}`;
       fileName = path14.basename(targetPath);
     } else {
-      const resolved = buildSafeOutputFilePath(exportDir, baseStem, `${suffix}${pitchTag}`, format, cleanFileName, "KaraStudio_Audio");
+      const resolved = buildSafeOutputFilePath(exportDir, baseStem, `${suffix}${pitchTag}`, format, cleanFileName, "Karamax_Audio");
       targetPath = resolved.outputPath;
       fileName = resolved.fileName;
     }

@@ -23,10 +23,10 @@ const AUDIO_EXTENSIONS = [
   "wv", "caf", "mp2", "weba", "m4b", "m4r", "au", "snd", "ra"
 ];
 const AUDIO_EXT_SET = new Set(AUDIO_EXTENSIONS.map((e) => `.${e}`));
-const LYRIC_SIBLING_PRIORITY = [".kmx", ".kax", ".kas", ".ass", ".lrc", ".srt", ".txt"];
+const LYRIC_SIBLING_PRIORITY = [".kmx", ".ass", ".lrc", ".srt", ".txt"];
 electron.app.setName(APP_NAME);
 if (process.platform === "win32") {
-  electron.app.setAppUserModelId("app.karastudio.ai");
+  electron.app.setAppUserModelId("app.karamax.vn");
 }
 const customUserData = (process.env.KARASTUDIO_USER_DATA || "").trim();
 const dedicatedUserData = customUserData
@@ -649,11 +649,10 @@ electron.ipcMain.handle("dialog:openFont", async () => {
 electron.ipcMain.handle("dialog:openSubtitle", async () => {
   if (!mainWindow) return null;
   const res = await electron.dialog.showOpenDialog(mainWindow, {
-    title: "Nhập phụ đề Karaoke (.KMX, .KAX, .KAS, .ASS, .LRC, .SRT, .TXT)",
+    title: "Nhập phụ đề Karaoke (.KMX, .ASS, .LRC, .SRT, .TXT)",
     filters: [
-      { name: "All Karaoke Subtitles (*.kmx, *.kax, *.kas, *.ass, *.lrc, *.srt, *.txt)", extensions: ["kmx", "kax", "kas", "ass", "lrc", "srt", "txt"] },
+      { name: "All Karaoke Subtitles (*.kmx, *.ass, *.lrc, *.srt, *.txt)", extensions: ["kmx", "ass", "lrc", "srt", "txt"] },
       { name: "Karamax Studio Native (*.kmx)", extensions: ["kmx"] },
-      { name: "Karamax Legacy (*.kax, *.kas)", extensions: ["kax", "kas"] },
       { name: "Standard Subtitles (*.ass, *.lrc, *.srt, *.txt)", extensions: ["ass", "lrc", "srt", "txt"] }
     ],
     properties: ["openFile"]
@@ -665,7 +664,7 @@ electron.ipcMain.handle("dialog:saveSubtitle", async (_e, defaultName) => {
   const targetName = defaultName || "Karaoke_Subtitles.kmx";
   const low = targetName.toLowerCase();
   const kmxFilter = { name: "Karamax Studio Native (.kmx — Premiere Pro / After Effects)", extensions: ["kmx"] };
-  const assFilter = { name: "Aegisub Karaoke (.ass)", extensions: ["ass"] };
+  const assFilter = { name: "Phụ đề Karaoke (.ass)", extensions: ["ass"] };
   const lrcFilter = { name: "Enhanced LRC (.lrc)", extensions: ["lrc"] };
   const srtFilter = { name: "SubRip (.srt)", extensions: ["srt"] };
   const filters = low.endsWith(".kmx")

@@ -4,6 +4,15 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.5.5] - 2026-12-08 (Chuẩn Hóa Thương Hiệu Karamax, Dọn Sạch Mã Cũ & Đồng Bộ Metadata Hệ Thống)
+
+### Dọn dẹp & Chuẩn hóa
+- **Gọn nhẹ & sạch hoàn toàn mã nguồn cũ**: gỡ bỏ toàn bộ thành phần tương thích định dạng phụ đề cũ không còn sử dụng và chuẩn hóa hộp thoại mở/lưu phụ đề về định dạng gốc .KMX / .ASS / .LRC / .SRT.
+- **Đồng bộ bản quyền & thông tin ứng dụng trên Windows**: cập nhật đồng nhất phiên bản 1.5.5.0, bản quyền Copyright © 2026 Karamax, định danh ứng dụng app.karamax.vn và tên tệp xuất âm thanh mặc định Karamax_Audio.
+- **Giữ nguyên tuyệt đối dữ liệu người dùng**: mọi dự án, cài đặt và model AI đã tải trên máy vẫn được bảo toàn nguyên vẹn khi cập nhật lên phiên bản mới.
+
+---
+
 ## [1.5.4] - 2026-12-07 (Chuẩn Gửi Vocal 16kHz Lossless FLAC & Vá Toàn Diện Độ Chính Xác Mashup Remix)
 
 ### Cải tiến & Sửa lỗi

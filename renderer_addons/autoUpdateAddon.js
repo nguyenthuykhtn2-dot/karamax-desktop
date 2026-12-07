@@ -203,7 +203,7 @@ function paintModal(snap) {
   } else if (chk.updateRequired) {
     uiRefs.alert.style.display = "block";
     uiRefs.alert.className = "kmx-upd-alert is-warn";
-    uiRefs.alert.textContent = `Phiên bản hiện tại (v${curVer}) thấp hơn mức tối thiểu (v${chk.minClientVersion}). Vui lòng cập nhật để tiếp tục sử dụng Cloud AI & Bản quyền. Mọi dự án trong %APPDATA%\\KaraStudioAI_Data đều được giữ nguyên.`;
+    uiRefs.alert.textContent = `Phiên bản hiện tại (v${curVer}) thấp hơn mức tối thiểu (v${chk.minClientVersion}). Vui lòng cập nhật để tiếp tục sử dụng Cloud AI & Bản quyền. Mọi dự án và cài đặt của bạn đều được giữ nguyên.`;
   } else if (isReady) {
     uiRefs.alert.style.display = "block";
     uiRefs.alert.className = "kmx-upd-alert is-ok";

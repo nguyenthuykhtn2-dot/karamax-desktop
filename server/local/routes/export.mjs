@@ -1,52 +1,31 @@
 import { generateAssContent } from "../assGenerator.mjs";
 import { exportSeparatedAudio } from "../audioExporter.mjs";
-import { exportKaxFile, findKaramaxInstallation, generateKaramaxKasContent, importKaxFile, parseKaramaxKasContent } from "../karamaxKax.mjs";
 import { renderKaraokeVideo } from "../renderer.mjs";
 import { generateLrcContent, generateSrtContent, normalizeLyricsTimestamps, parseImportedSubtitleContent, splitLongLyricLines } from "../subtitles.mjs";
 import { getAdobePluginStatus, installAdobePlugin, notifyFrameServerInvalidate } from "#runtime/nle/adobeBridge.mjs";
 import { exportProjectToCapCut, getCapCutStatus, openCapCutDesktop } from "#runtime/nle/capcutExporter.mjs";
 import { readKmxFile, writeKmxFile } from "#runtime/nle/kmxFormat.mjs";
-import { spawn as spawn7 } from "child_process";
 import { Router as Router2 } from "express";
 import fs16 from "fs";
 import path17 from "path";
 
+const LEGACY_SUBTITLE_UNSUPPORTED_ERROR = "\u0110\u1ECBnh d\u1EA1ng ph\u1EE5 \u0111\u1EC1 c\u0169 \u0111\xE3 ng\u1EEBng h\u1ED7 tr\u1EE3. Vui l\xF2ng s\u1EED d\u1EE5ng \u0111\u1ECBnh d\u1EA1ng .KMX, .ASS, .LRC ho\u1EB7c .SRT c\u1EE7a Karamax.";
+
 function createExportRouter(ctx) {
   const router = Router2();
   router.get("/api/subtitles/karamax-status", (_req, res) => {
-    const install = findKaramaxInstallation();
     return res.json({
       ok: true,
-      installed: Boolean(install),
-      version: install?.version || null,
-      installDir: install?.installDir || null,
-      hasKaramaxl: Boolean(install?.karamaxlPath),
-      hasSayaSub: Boolean(install?.sayaSubPath)
+      installed: false,
+      version: null,
+      installDir: null
     });
   });
-  router.post("/api/subtitles/open-in-karamax", (req, res) => {
-    try {
-      const targetPath = String(req.body?.filePath || "").trim();
-      if (!targetPath || !fs16.existsSync(targetPath)) {
-        return res.status(400).json({ success: false, error: "Kh\xF4ng t\xECm th\u1EA5y t\u1EC7p ph\u1EE5 \u0111\u1EC1 c\u1EA7n m\u1EDF." });
-      }
-      const install = findKaramaxInstallation();
-      if (!install?.sayaSubPath) {
-        return res.status(404).json({
-          success: false,
-          error: ctx.sayaSubNotFoundError
-        });
-      }
-      const child = spawn7(install.sayaSubPath, [targetPath], {
-        cwd: install.installDir,
-        detached: true,
-        stdio: "ignore"
-      });
-      child.unref();
-      return res.json({ success: true, filePath: targetPath, sayaSubPath: install.sayaSubPath });
-    } catch (err) {
-      return res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
-    }
+  router.post("/api/subtitles/open-in-karamax", (_req, res) => {
+    return res.status(410).json({
+      success: false,
+      error: LEGACY_SUBTITLE_UNSUPPORTED_ERROR
+    });
   });
   router.post("/api/subtitles/import", async (req, res) => {
     try {
@@ -67,12 +46,8 @@ function createExportRouter(ctx) {
           format: "kmx"
         });
       }
-      if (resolvedExt === ".kax") {
-        if (!filePath || !fs16.existsSync(String(filePath))) {
-          return res.status(400).json({ success: false, error: "Kh\xF4ng t\xECm th\u1EA5y t\u1EC7p .kax." });
-        }
-        const lines2 = await importKaxFile(String(filePath));
-        return res.json({ success: true, lines: lines2, count: lines2.length, format: "kax" });
+      if (resolvedExt === ".kax" || resolvedExt === ".kas") {
+        return res.status(400).json({ success: false, error: LEGACY_SUBTITLE_UNSUPPORTED_ERROR });
       }
       if (!raw && filePath && fs16.existsSync(String(filePath))) {
         raw = fs16.readFileSync(String(filePath), "utf8");
@@ -81,9 +56,8 @@ function createExportRouter(ctx) {
       if (!raw) {
         return res.status(400).json({ success: false, error: "No subtitle content provided" });
       }
-      if (resolvedExt === ".kas") {
-        const lines2 = parseKaramaxKasContent(raw);
-        return res.json({ success: true, lines: lines2, count: lines2.length, format: "kas" });
+      if (resolvedExt === ".kax" || resolvedExt === ".kas") {
+        return res.status(400).json({ success: false, error: LEGACY_SUBTITLE_UNSUPPORTED_ERROR });
       }
       const lines = normalizeLyricsTimestamps(splitLongLyricLines(parseImportedSubtitleContent(raw, resolvedExt), 7));
       return res.json({ success: true, lines, count: lines.length });
@@ -111,33 +85,12 @@ function createExportRouter(ctx) {
           style: kmxDoc.style || null
         });
       }
-      if (ext === ".kax") {
-        const lines2 = await importKaxFile(filePath);
-        const rawText = lines2.map((l) => l.text || "").filter(Boolean).join("\n");
-        return res.json({
-          ok: true,
-          ext,
-          rawText,
-          hasTiming: lines2.some((l) => l.hasTiming !== false && Number(l.endTime) > Number(l.startTime)),
-          lines: lines2,
-          style: null
-        });
+      if (ext === ".kax" || ext === ".kas") {
+        return res.status(400).json({ ok: false, error: LEGACY_SUBTITLE_UNSUPPORTED_ERROR });
       }
       const raw = fs16.readFileSync(filePath, "utf8");
       if (ext === ".txt") {
         return res.json({ ok: true, ext, rawText: raw, hasTiming: false, lines: [], style: null });
-      }
-      if (ext === ".kas") {
-        const lines2 = parseKaramaxKasContent(raw);
-        const rawText = lines2.map((l) => l.text || "").filter(Boolean).join("\n");
-        return res.json({
-          ok: true,
-          ext,
-          rawText,
-          hasTiming: lines2.some((l) => l.hasTiming !== false && Number(l.endTime) > Number(l.startTime)),
-          lines: lines2,
-          style: null
-        });
       }
       const parsed = normalizeLyricsTimestamps(splitLongLyricLines(parseImportedSubtitleContent(raw, ext), 7));
       const hasTiming = parsed.some((l) => l.hasTiming !== false && Number(l.endTime) > Number(l.startTime));
@@ -209,32 +162,11 @@ function createExportRouter(ctx) {
           format: "kmx"
         });
       }
-      if (lowerFmt === "kax") {
-        if (!targetPath) {
-          return res.status(400).json({ success: false, error: "Thi\u1EBFu \u0111\u01B0\u1EDDng d\u1EABn l\u01B0u t\u1EC7p .kax." });
-        }
-        const result = await exportKaxFile(targetPath, shiftedLines, resolvedStyle, {
-          durationSec: Number(durationSec) || 0,
-          mediaFilePath: mediaFilePath ? String(mediaFilePath) : null,
-          songTitle
-        });
-        return res.json({
-          success: true,
-          filePath: result.kaxPath,
-          format: "kax",
-          karamaxVersion: result.karamaxVersion,
-          hasSayaSub: Boolean(result.sayaSubPath),
-          warning: result.warning || null
-        });
+      if (lowerFmt === "kax" || lowerFmt === "kas") {
+        return res.status(400).json({ success: false, error: LEGACY_SUBTITLE_UNSUPPORTED_ERROR });
       }
       let text = "";
-      if (lowerFmt === "kas") {
-        text = generateKaramaxKasContent(shiftedLines, resolvedStyle, {
-          durationSec: Number(durationSec) || 0,
-          mediaFilePath: mediaFilePath ? String(mediaFilePath) : null,
-          songTitle
-        });
-      } else if (lowerFmt === "lrc") {
+      if (lowerFmt === "lrc") {
         text = generateLrcContent(shiftedLines, songTitle);
       } else if (lowerFmt === "srt") {
         text = generateSrtContent(shiftedLines);

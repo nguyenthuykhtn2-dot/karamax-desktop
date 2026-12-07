@@ -21,7 +21,7 @@ import { fileURLToPath } from "url";
 import { build as esbuild } from "esbuild";
 import * as asar from "@electron/asar";
 import { flipFuses, FuseVersion, FuseV1Options } from "@electron/fuses";
-import { NtExecutable, NtExecutableResource } from "resedit";
+import { NtExecutable, NtExecutableResource, Resource } from "resedit";
 import { buildAndSignUnpackedIntegrity, collectRuntimePackages, resolveCommercialSigningMaterial } from "./release_integrity.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -48,6 +48,7 @@ const FORBIDDEN_PATTERNS = [
   /NT_whisper/i,
   /NT_wav2vec2/i,
   /(?:^|[\\/])server[\\/]brain(?:[\\/]|$)/i,
+  /karamaxKax/i,
   /aiSelfLearning\.mjs$/i,
   /vocal_transcribe_align/i,
   /(?:^|[\\/])ctc_[^\\/]+\.py$/i,
@@ -200,7 +201,15 @@ async function compileLicenseGuardBytecode(unfusedExePath, outServerDir, signing
   return outJsc;
 }
 
-function embedWindowsAsarIntegrity(exePath, headerHashHex) {
+function parsePeVersionTuple(versionStr) {
+  const parts = String(versionStr || "1.0.0")
+    .split(".")
+    .map((p) => Number.parseInt(p.replace(/[^\d]/g, ""), 10))
+    .filter((n) => Number.isFinite(n) && n >= 0 && n <= 65535);
+  return [parts[0] || 1, parts[1] || 0, parts[2] || 0, parts[3] || 0];
+}
+
+function embedWindowsAsarIntegrity(exePath, headerHashHex, version = "1.0.0") {
   const payloadJson = JSON.stringify([
     {
       file: "resources\\app.asar",
@@ -214,6 +223,29 @@ function embedWindowsAsarIntegrity(exePath, headerHashHex) {
   const exeData = fs.readFileSync(exePath);
   const exe = NtExecutable.from(exeData, { ignoreCert: true });
   const res = NtExecutableResource.from(exe);
+
+  // Sync PE VersionInfo metadata (FileVersion, ProductVersion, LegalCopyright, CompanyName)
+  const [maj, min, pat, rev] = parsePeVersionTuple(version);
+  const ver4 = `${maj}.${min}.${pat}.${rev}`;
+  const vis = Resource.VersionInfo.fromEntries(res.entries);
+  const vi = vis[0] || Resource.VersionInfo.createEmpty();
+  vi.setFileVersion(maj, min, pat, rev, 1033);
+  vi.setProductVersion(maj, min, pat, rev, 1033);
+  vi.setStringValues(
+    { lang: 1033, codepage: 1200 },
+    {
+      CompanyName: "Karamax",
+      ProductName: "Karamax",
+      InternalName: "Karamax",
+      OriginalFilename: "Karamax.exe",
+      FileDescription: "Karamax — AI Karaoke Video Workstation & Batch Auto-Pilot",
+      FileVersion: ver4,
+      ProductVersion: ver4,
+      LegalCopyright: "Copyright © 2026 Karamax"
+    }
+  );
+  vi.outputToResourceEntries(res.entries);
+
   res.replaceResourceEntry({
     type: "INTEGRITY",
     id: "ELECTRONASAR",
@@ -441,9 +473,9 @@ async function run() {
   });
   writeUtf8NoBom(path.join(resourcesDir, "integrity.json"), JSON.stringify(integrityDoc, null, 2) + "\n");
 
-  // 7. Embed Windows PE INTEGRITY/ELECTRONASAR hash & flip Electron Fuses
-  console.log("[build_release] 7/7 Embedding PE INTEGRITY/ELECTRONASAR resource & flipping Electron Fuses...");
-  const integrityJson = embedWindowsAsarIntegrity(stagedExe, asarHeaderSha256);
+  // 7. Embed Windows PE VersionInfo + INTEGRITY/ELECTRONASAR hash & flip Electron Fuses
+  console.log(`[build_release] 7/7 Patching PE VersionInfo (${version}.0 / Copyright © 2026 Karamax), embedding INTEGRITY/ELECTRONASAR & flipping Electron Fuses...`);
+  const integrityJson = embedWindowsAsarIntegrity(stagedExe, asarHeaderSha256, version);
   await applyElectronFuses(stagedExe);
   const exeSha256 = sha256File(stagedExe);
 
