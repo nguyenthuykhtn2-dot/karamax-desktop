@@ -7,7 +7,13 @@ import { Router } from "express";
 import fs from "fs";
 import path from "path";
 import { runByokRegionWithSelfVerify, verifyAndRescueFullSongByok } from "./byokRegionHelper.mjs";
-import { buildAudioStatKey, callCloudJson, compressAudioToMp3Base64, createSessionLruCache } from "./cloudTransport.mjs";
+import {
+  buildAudioStatKey,
+  callCloudJson,
+  compressAudioToMp3Base64,
+  createSessionLruCache,
+  startSmoothProgressTicker
+} from "./cloudTransport.mjs";
 import { alignVocalsWithGeminiAudio, resolveActiveGeminiModel } from "./geminiAudioAligner.mjs";
 import { isForeignMultilingualRequest, isLocalMultilingualPackInstalled, runLocalMultilingualScript } from "./localMultilingualRunner.mjs";
 import { normalizeLyricsTimestamps, sanitizeHomoglyphsAndUnicode, splitLongLyricLines } from "./subtitles.mjs";
@@ -65,6 +71,17 @@ export function createCloudAlignRouter(ctx) {
     const sessionRef = ctx.acquireActiveSession(targetAudio);
     ctx.acquireExtraSecrets(reqSecrets.length > 0 ? reqSecrets : void 0);
     const t0 = Date.now();
+    let activeTicker = null;
+    const stopActiveTicker = () => {
+      if (activeTicker) {
+        activeTicker.stop();
+        activeTicker = null;
+      }
+    };
+    const onResClose = () => {
+      if (!res.writableEnded) stopActiveTicker();
+    };
+    res.on("close", onResClose);
 
     try {
       let localOrByokLines = null;
@@ -160,7 +177,14 @@ export function createCloudAlignRouter(ctx) {
       }
 
       if (localOrByokLines) {
-        ctx.updateJobProgress(jobId, { lyricsProgress: 86, lyricsMsg: "Đang chuẩn hóa nhịp từ qua Karamax Cloud (#3)..." });
+        activeTicker = startSmoothProgressTicker(ctx, jobId, {
+          startPct: 86,
+          softCapPct: 95,
+          hardCapPct: 97,
+          tauSec: 5,
+          intervalMs: 500,
+          resolveMessage: () => "Đang chuẩn hóa nhịp từ qua Karamax Cloud..."
+        });
         const ppRes = await callCloudJson(ctx, "/v1/align/postprocess", {
           rawLines: localOrByokLines,
           lines: localOrByokLines,
@@ -168,6 +192,7 @@ export function createCloudAlignRouter(ctx) {
           ktvLeadMs: effectiveKtvLeadMs,
           songTitle: songHint
         }, { timeoutMs: 30_000 });
+        stopActiveTicker();
         const finalLines = ppRes.ok && Array.isArray(ppRes.data?.lyricsLines) && ppRes.data.lyricsLines.length > 0
           ? ppRes.data.lyricsLines
           : normalizeLyricsTimestamps(splitLongLyricLines(localOrByokLines, 7));
@@ -198,17 +223,37 @@ export function createCloudAlignRouter(ctx) {
         return res.json(outPayload);
       }
 
-      // Branch B: Standard Karamax Cloud AI Sync ([NT 30K] Multi-VPS CPU Pool)
-      ctx.updateJobProgress(jobId, { lyricsProgress: 12, lyricsMsg: "Đang nén vocal chuẩn 16kHz MP3 gửi Karamax Cloud..." });
+      // Branch B: Standard Karamax Cloud AI Sync (Smooth Stage-Aware Progress Ticker)
+      activeTicker = startSmoothProgressTicker(ctx, jobId, {
+        startPct: 12,
+        softCapPct: 24,
+        hardCapPct: 26,
+        tauSec: 3,
+        intervalMs: 450,
+        resolveMessage: () => "Đang nén vocal chuẩn 16kHz MP3 gửi Karamax Cloud..."
+      });
       const compressed = await compressAudioToMp3Base64(targetAudio, ctx.tempDir, {
         registerProcess: ctx.registerSubprocess,
         jobId
       });
+      stopActiveTicker();
 
       const kbLabel = Math.max(1, Math.round(compressed.sizeBytes / 1024));
-      ctx.updateJobProgress(jobId, {
-        lyricsProgress: 28,
-        lyricsMsg: `Đang đồng bộ AI [NT 30K] trên Karamax Cloud (${kbLabel} KB)...`
+      const estAudioSec = Math.max(30, compressed.sizeBytes / 8000);
+      const estTauSec = Math.max(12, Math.min(42, estAudioSec * 0.1 + 7));
+      activeTicker = startSmoothProgressTicker(ctx, jobId, {
+        startPct: 28,
+        softCapPct: 93,
+        hardCapPct: 97,
+        tauSec: estTauSec,
+        intervalMs: 650,
+        resolveMessage: (pct) => {
+          if (pct < 40) return `Đang gửi âm thanh vocal lên Karamax Cloud (${kbLabel} KB)...`;
+          if (pct < 60) return "AI Karamax đang nhận diện giọng hát & lời bài hát...";
+          if (pct < 80) return "AI Karamax đang căn khớp từng âm tiết theo nhịp hát...";
+          if (pct < 92) return "Đang tinh chỉnh mốc thời gian & kiểm tra câu hát...";
+          return "Đang hoàn tất đồng bộ phụ đề từ Karamax Cloud...";
+        }
       });
 
       const cloudRes = await callCloudJson(ctx, "/v1/align/submit", {
@@ -229,6 +274,7 @@ export function createCloudAlignRouter(ctx) {
           language: body.language || "auto"
         }
       });
+      stopActiveTicker();
 
       if (!cloudRes.ok) {
         return res.status(cloudRes.status).json(cloudRes.data);
@@ -268,6 +314,8 @@ export function createCloudAlignRouter(ctx) {
       const safeErr = ctx.redactSecretText(err instanceof Error ? err.message : String(err), reqSecrets);
       return res.status(500).json({ success: false, ok: false, error: safeErr, message: safeErr });
     } finally {
+      stopActiveTicker();
+      res.off?.("close", onResClose);
       ctx.releaseExtraSecrets(reqSecrets.length > 0 ? reqSecrets : void 0);
       ctx.releaseActiveSession(sessionRef);
     }

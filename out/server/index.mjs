@@ -14083,6 +14083,62 @@ function compressAudioToMp3Base64(audioPath, tempDir, {
     });
   });
 }
+function startSmoothProgressTicker(ctx, jobId, {
+  startPct = 28,
+  softCapPct = 93,
+  hardCapPct = 97,
+  tauSec = 22,
+  intervalMs = 650,
+  stageField = "lyricsProgress",
+  msgField = "lyricsMsg",
+  resolveMessage = null
+} = {}) {
+  const t0 = Date.now();
+  let lastPct = Math.max(0, Math.min(99, Math.round(startPct)));
+  let lastAdvanceAt = t0;
+  let lastMsg = "";
+  let stopped = false;
+  const emit = (pct, msg) => {
+    if (stopped || typeof ctx?.updateJobProgress !== "function") return;
+    const patch = { [stageField]: pct };
+    if (msg) patch[msgField] = msg;
+    ctx.updateJobProgress(jobId, patch);
+  };
+  const initialMsg = typeof resolveMessage === "function" ? resolveMessage(lastPct, 0) : "";
+  lastMsg = initialMsg || "";
+  emit(lastPct, lastMsg);
+  const timer = setInterval(() => {
+    if (stopped) return;
+    const now = Date.now();
+    const elapsedSec = (now - t0) / 1e3;
+    const span = Math.max(1, softCapPct - startPct);
+    const curvePct = startPct + span * (1 - Math.exp(-elapsedSec / Math.max(2, tauSec)));
+    let nextPct = Math.min(softCapPct, Math.floor(curvePct));
+    if (nextPct <= lastPct && lastPct < hardCapPct) {
+      const stallLimitMs = lastPct < 75 ? 1800 : lastPct < 88 ? 3200 : lastPct < softCapPct ? 5e3 : 8e3;
+      if (now - lastAdvanceAt >= stallLimitMs) {
+        nextPct = lastPct + 1;
+      }
+    }
+    if (nextPct < lastPct) nextPct = lastPct;
+    if (nextPct > hardCapPct) nextPct = hardCapPct;
+    const nextMsg = typeof resolveMessage === "function" ? resolveMessage(nextPct, elapsedSec) : "";
+    if (nextPct !== lastPct || nextMsg && nextMsg !== lastMsg) {
+      if (nextPct > lastPct) lastAdvanceAt = now;
+      lastPct = nextPct;
+      if (nextMsg) lastMsg = nextMsg;
+      emit(nextPct, nextMsg || lastMsg);
+    }
+  }, Math.max(250, intervalMs));
+  timer.unref?.();
+  return {
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      clearInterval(timer);
+    }
+  };
+}
 async function callCloudJson(ctx, endpoint, payload, { timeoutMs = 42e4 } = {}) {
   const accountStore = ctx?.accountStore;
   const baseUrl = accountStore ? accountStore.getCloudApiUrl() : String(process.env.KARASTUDIO_CLOUD_API_URL || ctx?.loadConfig?.()?.cloudApiUrl || "").trim().replace(/\/+$/, "");
@@ -14327,64 +14383,81 @@ function createCloudAlignRouter(ctx) {
     const sessionRef = ctx.acquireActiveSession(targetAudio);
     ctx.acquireExtraSecrets(reqSecrets.length > 0 ? reqSecrets : void 0);
     const t0 = Date.now();
+    let activeTicker = null;
+    const stopActiveTicker = () => {
+      if (activeTicker) {
+        activeTicker.stop();
+        activeTicker = null;
+      }
+    };
+    const onResClose = () => {
+      if (!res.writableEnded) stopActiveTicker();
+    };
+    res.on("close", onResClose);
     try {
       let localOrByokLines = null;
       let engineLabel = "";
       let isByokRun = false;
-      if (useEleven && elevenKey) {
-        ctx.updateJobProgress(jobId, { lyricsProgress: 18, lyricsMsg: "BYOK: Đang chạy ElevenLabs Scribe bằng khóa của bạn..." });
-        const inferredLang = inferCloudAsrLanguageCode2(songHint, `${customLyricsText} ${body.mashupTitlesText || ""}`);
-        const elModel = resolveElevenLabsModel3(body.elevenLabsModel || cfg.elevenLabsModel || "scribe_v2");
-        const elRes = await transcribeWithElevenLabsScribe2({
-          audioPath: targetAudio,
-          apiKey: elevenKey,
-          model: elModel,
-          languageCode: inferredLang,
-          diarize: true,
-          tempDir: ctx.tempDir,
-          onProgress: (pct, msg) => ctx.updateJobProgress(jobId, { lyricsProgress: pct, lyricsMsg: msg })
-        });
-        if (Array.isArray(elRes?.lines) && elRes.lines.length > 0) {
-          const verified = await verifyAndRescueFullSongByok(ctx, {
+      try {
+        if (useEleven && elevenKey) {
+          ctx.updateJobProgress(jobId, { lyricsProgress: 18, lyricsMsg: "BYOK: Đang chạy ElevenLabs Scribe bằng khóa của bạn..." });
+          const inferredLang = inferCloudAsrLanguageCode2(songHint, `${customLyricsText} ${body.mashupTitlesText || ""}`);
+          const elModel = resolveElevenLabsModel3(body.elevenLabsModel || cfg.elevenLabsModel || "scribe_v2");
+          const elRes = await transcribeWithElevenLabsScribe2({
             audioPath: targetAudio,
-            initialLines: elRes.lines,
-            customLyricsText,
-            songHint,
-            useEleven: true,
-            elevenKey,
-            elevenModel: elModel
+            apiKey: elevenKey,
+            model: elModel,
+            languageCode: inferredLang,
+            diarize: true,
+            tempDir: ctx.tempDir,
+            onProgress: (pct, msg) => ctx.updateJobProgress(jobId, { lyricsProgress: pct, lyricsMsg: msg })
           });
-          localOrByokLines = verified.lines;
-          isByokRun = true;
-          engineLabel = `BYOK ElevenLabs (${elRes.modelUsed || "scribe_v2"})${verified.rescuedHoles > 0 ? ` + bù ${verified.rescuedHoles} đoạn` : ""} + Karamax #3`;
-        }
-      } else if (useGemini && geminiKey && geminiMode === "full") {
-        ctx.updateJobProgress(jobId, { lyricsProgress: 18, lyricsMsg: "BYOK: Đang chạy Gemini Audio bằng khóa của bạn..." });
-        const gemModel = resolveActiveGeminiModel(String(body.geminiModel || cfg.geminiModel || "gemini-flash-latest"));
-        const gemRes = await alignVocalsWithGeminiAudio({
-          vocalsPath: targetAudio,
-          apiKey: geminiKey,
-          model: gemModel,
-          referenceLyrics: customLyricsText.trim() || void 0,
-          pureAcoustic: !customLyricsText.trim(),
-          songHint,
-          tempDir: ctx.tempDir,
-          onProgress: (pct, msg) => ctx.updateJobProgress(jobId, { lyricsProgress: pct, lyricsMsg: msg })
-        });
-        if (Array.isArray(gemRes?.lines) && gemRes.lines.length > 0) {
-          const verified = await verifyAndRescueFullSongByok(ctx, {
-            audioPath: targetAudio,
-            initialLines: gemRes.lines,
-            customLyricsText,
+          if (Array.isArray(elRes?.lines) && elRes.lines.length > 0) {
+            const verified = await verifyAndRescueFullSongByok(ctx, {
+              audioPath: targetAudio,
+              initialLines: elRes.lines,
+              customLyricsText,
+              songHint,
+              useEleven: true,
+              elevenKey,
+              elevenModel: elModel
+            });
+            localOrByokLines = verified.lines;
+            isByokRun = true;
+            engineLabel = `BYOK ElevenLabs (${elRes.modelUsed || "scribe_v2"})${verified.rescuedHoles > 0 ? ` + bù ${verified.rescuedHoles} đoạn` : ""} + Karamax #3`;
+          }
+        } else if (useGemini && geminiKey && geminiMode === "full") {
+          ctx.updateJobProgress(jobId, { lyricsProgress: 18, lyricsMsg: "BYOK: Đang chạy Gemini Audio bằng khóa của bạn..." });
+          const gemModel = resolveActiveGeminiModel(String(body.geminiModel || cfg.geminiModel || "gemini-flash-latest"));
+          const gemRes = await alignVocalsWithGeminiAudio({
+            vocalsPath: targetAudio,
+            apiKey: geminiKey,
+            model: gemModel,
+            referenceLyrics: customLyricsText.trim() || void 0,
+            pureAcoustic: !customLyricsText.trim(),
             songHint,
-            useGemini: true,
-            geminiKey,
-            geminiModel: gemModel
+            tempDir: ctx.tempDir,
+            onProgress: (pct, msg) => ctx.updateJobProgress(jobId, { lyricsProgress: pct, lyricsMsg: msg })
           });
-          localOrByokLines = verified.lines;
-          isByokRun = true;
-          engineLabel = `BYOK Gemini (${gemRes.modelUsed || "gemini"})${verified.rescuedHoles > 0 ? ` + bù ${verified.rescuedHoles} đoạn` : ""} + Karamax #3`;
+          if (Array.isArray(gemRes?.lines) && gemRes.lines.length > 0) {
+            const verified = await verifyAndRescueFullSongByok(ctx, {
+              audioPath: targetAudio,
+              initialLines: gemRes.lines,
+              customLyricsText,
+              songHint,
+              useGemini: true,
+              geminiKey,
+              geminiModel: gemModel
+            });
+            localOrByokLines = verified.lines;
+            isByokRun = true;
+            engineLabel = `BYOK Gemini (${gemRes.modelUsed || "gemini"})${verified.rescuedHoles > 0 ? ` + bù ${verified.rescuedHoles} đoạn` : ""} + Karamax #3`;
+          }
         }
+      } catch (byokErr) {
+        const bMsg = ctx.redactSecretText(byokErr instanceof Error ? byokErr.message : String(byokErr), reqSecrets);
+        console.warn(`[cloudAlignClient] BYOK failed (${bMsg}) -> auto-fallback to Karamax Cloud [NT 30K]`);
+        ctx.updateJobProgress(jobId, { lyricsProgress: 24, lyricsMsg: "Khóa BYOK hết hạn mức/lỗi — tự động chuyển sang Karamax Cloud [NT 30K]..." });
       }
       if (!localOrByokLines && isForeignMultilingualRequest({
         language: body.language,
@@ -14405,7 +14478,14 @@ function createCloudAlignRouter(ctx) {
         }
       }
       if (localOrByokLines) {
-        ctx.updateJobProgress(jobId, { lyricsProgress: 86, lyricsMsg: "Đang chuẩn hóa nhịp từ qua Karamax Cloud (#3)..." });
+        activeTicker = startSmoothProgressTicker(ctx, jobId, {
+          startPct: 86,
+          softCapPct: 95,
+          hardCapPct: 97,
+          tauSec: 5,
+          intervalMs: 500,
+          resolveMessage: () => "Đang chuẩn hóa nhịp từ qua Karamax Cloud..."
+        });
         const ppRes = await callCloudJson(ctx, "/v1/align/postprocess", {
           rawLines: localOrByokLines,
           lines: localOrByokLines,
@@ -14413,6 +14493,7 @@ function createCloudAlignRouter(ctx) {
           ktvLeadMs: effectiveKtvLeadMs,
           songTitle: songHint
         }, { timeoutMs: 3e4 });
+        stopActiveTicker();
         const finalLines = ppRes.ok && Array.isArray(ppRes.data?.lyricsLines) && ppRes.data.lyricsLines.length > 0 ? ppRes.data.lyricsLines : normalizeLyricsTimestamps(splitLongLyricLines(localOrByokLines, 7));
         const aiReceipt = ppRes.data?.aiReceipt || "";
         if (ctx.accountStore && finalLines.length > 0) {
@@ -14440,15 +14521,35 @@ function createCloudAlignRouter(ctx) {
         sessionCache.set(cacheKey, outPayload2);
         return res.json(outPayload2);
       }
-      ctx.updateJobProgress(jobId, { lyricsProgress: 12, lyricsMsg: "Đang nén vocal chuẩn 16kHz MP3 gửi Karamax Cloud..." });
+      activeTicker = startSmoothProgressTicker(ctx, jobId, {
+        startPct: 12,
+        softCapPct: 24,
+        hardCapPct: 26,
+        tauSec: 3,
+        intervalMs: 450,
+        resolveMessage: () => "Đang nén vocal chuẩn 16kHz MP3 gửi Karamax Cloud..."
+      });
       const compressed = await compressAudioToMp3Base64(targetAudio, ctx.tempDir, {
         registerProcess: ctx.registerSubprocess,
         jobId
       });
+      stopActiveTicker();
       const kbLabel = Math.max(1, Math.round(compressed.sizeBytes / 1024));
-      ctx.updateJobProgress(jobId, {
-        lyricsProgress: 28,
-        lyricsMsg: `Đang đồng bộ AI [NT 30K] trên Karamax Cloud (${kbLabel} KB)...`
+      const estAudioSec = Math.max(30, compressed.sizeBytes / 8e3);
+      const estTauSec = Math.max(12, Math.min(42, estAudioSec * 0.1 + 7));
+      activeTicker = startSmoothProgressTicker(ctx, jobId, {
+        startPct: 28,
+        softCapPct: 93,
+        hardCapPct: 97,
+        tauSec: estTauSec,
+        intervalMs: 650,
+        resolveMessage: (pct) => {
+          if (pct < 40) return `Đang gửi âm thanh vocal lên Karamax Cloud (${kbLabel} KB)...`;
+          if (pct < 60) return "AI Karamax đang nhận diện giọng hát & lời bài hát...";
+          if (pct < 80) return "AI Karamax đang căn khớp từng âm tiết theo nhịp hát...";
+          if (pct < 92) return "Đang tinh chỉnh mốc thời gian & kiểm tra câu hát...";
+          return "Đang hoàn tất đồng bộ phụ đề từ Karamax Cloud...";
+        }
       });
       const cloudRes = await callCloudJson(ctx, "/v1/align/submit", {
         audioBase64: compressed.audioBase64,
@@ -14468,6 +14569,7 @@ function createCloudAlignRouter(ctx) {
           language: body.language || "auto"
         }
       });
+      stopActiveTicker();
       if (!cloudRes.ok) {
         return res.status(cloudRes.status).json(cloudRes.data);
       }
@@ -14505,6 +14607,8 @@ function createCloudAlignRouter(ctx) {
       const safeErr = ctx.redactSecretText(err instanceof Error ? err.message : String(err), reqSecrets);
       return res.status(500).json({ success: false, ok: false, error: safeErr, message: safeErr });
     } finally {
+      stopActiveTicker();
+      res.off?.("close", onResClose);
       ctx.releaseExtraSecrets(reqSecrets.length > 0 ? reqSecrets : void 0);
       ctx.releaseActiveSession(sessionRef);
     }
@@ -14539,66 +14643,71 @@ function createCloudAlignRouter(ctx) {
       const t0 = Date.now();
       try {
         if (actionName === "transcribe-region" && hasBoundedWindow && hasActiveByok && targetAudio && fs23.existsSync(targetAudio)) {
-          const songHint = String(body.videoTitle || body.fileName || body.songTitle || path25.basename(targetAudio)).replace(/\.[^.]+$/, "");
-          const byokOut = await runByokRegionWithSelfVerify(ctx, {
-            targetAudio,
-            startTime: rStart,
-            endTime: rEnd,
-            customLyricsText: String(body.customLyricsText || ""),
-            songHint,
-            prevLineText: String(body.prevLineText || ""),
-            nextLineText: String(body.nextLineText || ""),
-            prevLineEndTime: body.prevLineEndTime,
-            nextLineStartTime: body.nextLineStartTime,
-            role: body.role || "Nam",
-            useEleven,
-            elevenKey,
-            elevenModel: body.elevenLabsModel || cfg.elevenLabsModel || "scribe_v2",
-            useGemini,
-            geminiKey,
-            geminiModel: body.geminiModel || cfg.geminiModel || "gemini-flash-latest"
-          });
-          let finalLines = byokOut.lines || [];
-          let engineTag = byokOut.engine;
-          const skipCtc = Boolean(body.cloudFastSkipCtc ?? cfg.cloudFastSkipCtc);
-          if (finalLines.length > 0 && body.enableForcedAlign !== false && !skipCtc && rEnd - rStart <= MAX_CLOUD_REGION_SEC) {
-            const clip40k = await compressAudioToMp3Base64(targetAudio, ctx.tempDir, {
+          try {
+            const songHint = String(body.videoTitle || body.fileName || body.songTitle || path25.basename(targetAudio)).replace(/\.[^.]+$/, "");
+            const byokOut = await runByokRegionWithSelfVerify(ctx, {
+              targetAudio,
               startTime: rStart,
               endTime: rEnd,
-              padLeadSec: 0.5,
-              padTrailSec: 0.5,
-              registerProcess: ctx.registerSubprocess,
-              jobId: body.jobId || null
+              customLyricsText: String(body.customLyricsText || ""),
+              songHint,
+              prevLineText: String(body.prevLineText || ""),
+              nextLineText: String(body.nextLineText || ""),
+              prevLineEndTime: body.prevLineEndTime,
+              nextLineStartTime: body.nextLineStartTime,
+              role: body.role || "Nam",
+              useEleven,
+              elevenKey,
+              elevenModel: body.elevenLabsModel || cfg.elevenLabsModel || "scribe_v2",
+              useGemini,
+              geminiKey,
+              geminiModel: body.geminiModel || cfg.geminiModel || "gemini-flash-latest"
             });
-            const ctcRes = await callCloudJson(ctx, "/v1/align/region", {
-              audioBase64: clip40k.audioBase64,
-              audioFileName: clip40k.audioFileName,
-              options: {
-                action: "realign-region",
+            let finalLines = byokOut.lines || [];
+            let engineTag = byokOut.engine;
+            const skipCtc = Boolean(body.cloudFastSkipCtc ?? cfg.cloudFastSkipCtc);
+            if (finalLines.length > 0 && body.enableForcedAlign !== false && !skipCtc && rEnd - rStart <= MAX_CLOUD_REGION_SEC) {
+              const clip40k = await compressAudioToMp3Base64(targetAudio, ctx.tempDir, {
                 startTime: rStart,
                 endTime: rEnd,
-                clipOffsetSec: clip40k.clipOffsetSec,
-                linesText: finalLines.map((l) => l.text),
-                role: body.role || "Nam",
-                ktvLeadMs: body.ktvLeadMs ?? cfg.ktvLeadMs ?? 15
+                padLeadSec: 0.5,
+                padTrailSec: 0.5,
+                registerProcess: ctx.registerSubprocess,
+                jobId: body.jobId || null
+              });
+              const ctcRes = await callCloudJson(ctx, "/v1/align/region", {
+                audioBase64: clip40k.audioBase64,
+                audioFileName: clip40k.audioFileName,
+                options: {
+                  action: "realign-region",
+                  startTime: rStart,
+                  endTime: rEnd,
+                  clipOffsetSec: clip40k.clipOffsetSec,
+                  linesText: finalLines.map((l) => l.text),
+                  role: body.role || "Nam",
+                  ktvLeadMs: body.ktvLeadMs ?? cfg.ktvLeadMs ?? 15
+                }
+              }, { timeoutMs: 45e3 });
+              const snapped = ctcRes.ok ? ctcRes.data?.lines || ctcRes.data?.lyricsLines : null;
+              if (Array.isArray(snapped) && snapped.length > 0) {
+                finalLines = snapped;
+                engineTag = `${engineTag} + CTC ±20ms`;
               }
-            }, { timeoutMs: 45e3 });
-            const snapped = ctcRes.ok ? ctcRes.data?.lines || ctcRes.data?.lyricsLines : null;
-            if (Array.isArray(snapped) && snapped.length > 0) {
-              finalLines = snapped;
-              engineTag = `${engineTag} + CTC ±20ms`;
             }
+            return res.json({
+              success: true,
+              ok: true,
+              cloudMode: true,
+              byok: true,
+              engine: engineTag,
+              lines: finalLines,
+              lyricsLines: finalLines,
+              elapsedSeconds: ((Date.now() - t0) / 1e3).toFixed(1)
+            });
+          } catch (byokRegErr) {
+            const bMsg = ctx.redactSecretText(byokRegErr instanceof Error ? byokRegErr.message : String(byokRegErr), reqSecrets);
+            console.warn(`[cloudAlignClient] Region BYOK failed (${bMsg}) -> auto-fallback to Cloud [NT 30K]`);
           }
-          return res.json({
-            success: true,
-            ok: true,
-            cloudMode: true,
-            byok: true,
-            engine: engineTag,
-            lines: finalLines,
-            lyricsLines: finalLines,
-            elapsedSeconds: ((Date.now() - t0) / 1e3).toFixed(1)
-          });
         }
         if (actionName === "transcribe-region" && hasBoundedWindow && targetAudio && fs23.existsSync(targetAudio) && isForeignMultilingualRequest({
           language: body.language,
@@ -15258,7 +15367,7 @@ var WHISPER_OUTRO_HALLUCINATION_PHRASES = [
   ["hay", "dang", "ky", "kenh"],
   ["dang", "ky", "kenh"]
 ];
-var LEADING_FILLER_NORM_SET = /* @__PURE__ */ new Set(["nhung", "va", "ma", "thi", "ai", "roi", "la", "oi", "a"]);
+var LEADING_FILLER_NORM_SET = /* @__PURE__ */ new Set(["nhung", "va", "ma", "thi", "roi", "la", "oi", "a"]);
 VOCALIZATION_FILLER_EXACT.add("ợ");
 function isTrailingCustomOutroVocalization(slice, survivingRunWords, droppedGibberishInRun) {
   if (slice.length === 0) return true;
@@ -16100,7 +16209,7 @@ function alignOfficialSliceToAcoustic(officialLines, acousticWords, defaultRole,
         const lineFirstWord = (lineWordIndices.get(onlyLine) || [])[0];
         const nextWordDur = wordTimings[next].endTime - wordTimings[next].startTime;
         const prevDirectlyMatched = mappedAcousticIdx[prev] >= 0 && mappedPairSim[prev] >= 0.6;
-        if (prevDirectlyMatched && onlyIdx === lineFirstWord && prevLine !== onlyLine && nextLine === onlyLine && !rescuedLines.has(onlyLine) && availableGap < 0.06 && nextWordDur < 0.55 && LEADING_FILLER_NORM_SET.has(normalizeVi(officialWords[onlyIdx].text))) {
+        if (!options.isCustomLyrics && prevDirectlyMatched && onlyIdx === lineFirstWord && prevLine !== onlyLine && nextLine === onlyLine && !rescuedLines.has(onlyLine) && availableGap < 0.06 && nextWordDur < 0.55 && LEADING_FILLER_NORM_SET.has(normalizeVi(officialWords[onlyIdx].text))) {
           continue;
         }
       }
@@ -21076,6 +21185,7 @@ function isCandidateValidForLocalSegment(cand, segmentText) {
   return metrics.sharedBigramCount >= minBigrams && metrics.whisperBigramRecall >= minBiRecall && metrics.unigramMinOverlap >= 0.42;
 }
 async function discoverSongsForUnmatchedSegments(acousticWords, consumedMask, existingPool = [], options = {}) {
+  if (process.env.KARASTUDIO_COMMERCIAL_MODE === "1") return [];
   const maxSegments = options.maxSegments ?? 6;
   const concurrency = options.concurrency ?? 2;
   const segments = segmentUnmatchedVocalRuns(acousticWords, consumedMask).sort((a, b) => b.words.length - a.words.length).slice(0, maxSegments);

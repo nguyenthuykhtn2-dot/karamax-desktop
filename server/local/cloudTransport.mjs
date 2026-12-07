@@ -104,6 +104,70 @@ export function compressAudioToMp3Base64(audioPath, tempDir, {
   });
 }
 
+export function startSmoothProgressTicker(ctx, jobId, {
+  startPct = 28,
+  softCapPct = 93,
+  hardCapPct = 97,
+  tauSec = 22,
+  intervalMs = 650,
+  stageField = "lyricsProgress",
+  msgField = "lyricsMsg",
+  resolveMessage = null
+} = {}) {
+  const t0 = Date.now();
+  let lastPct = Math.max(0, Math.min(99, Math.round(startPct)));
+  let lastAdvanceAt = t0;
+  let lastMsg = "";
+  let stopped = false;
+
+  const emit = (pct, msg) => {
+    if (stopped || typeof ctx?.updateJobProgress !== "function") return;
+    const patch = { [stageField]: pct };
+    if (msg) patch[msgField] = msg;
+    ctx.updateJobProgress(jobId, patch);
+  };
+
+  const initialMsg = typeof resolveMessage === "function" ? resolveMessage(lastPct, 0) : "";
+  lastMsg = initialMsg || "";
+  emit(lastPct, lastMsg);
+
+  const timer = setInterval(() => {
+    if (stopped) return;
+    const now = Date.now();
+    const elapsedSec = (now - t0) / 1000;
+    const span = Math.max(1, softCapPct - startPct);
+    const curvePct = startPct + span * (1 - Math.exp(-elapsedSec / Math.max(2, tauSec)));
+    let nextPct = Math.min(softCapPct, Math.floor(curvePct));
+
+    // Prevent visual stall while respecting asymptotic cap (never reaches 100% prematurely)
+    if (nextPct <= lastPct && lastPct < hardCapPct) {
+      const stallLimitMs = lastPct < 75 ? 1800 : lastPct < 88 ? 3200 : lastPct < softCapPct ? 5000 : 8000;
+      if (now - lastAdvanceAt >= stallLimitMs) {
+        nextPct = lastPct + 1;
+      }
+    }
+    if (nextPct < lastPct) nextPct = lastPct;
+    if (nextPct > hardCapPct) nextPct = hardCapPct;
+
+    const nextMsg = typeof resolveMessage === "function" ? resolveMessage(nextPct, elapsedSec) : "";
+    if (nextPct !== lastPct || (nextMsg && nextMsg !== lastMsg)) {
+      if (nextPct > lastPct) lastAdvanceAt = now;
+      lastPct = nextPct;
+      if (nextMsg) lastMsg = nextMsg;
+      emit(nextPct, nextMsg || lastMsg);
+    }
+  }, Math.max(250, intervalMs));
+  timer.unref?.();
+
+  return {
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      clearInterval(timer);
+    }
+  };
+}
+
 export async function callCloudJson(ctx, endpoint, payload, { timeoutMs = 420_000 } = {}) {
   const accountStore = ctx?.accountStore;
   const baseUrl = accountStore

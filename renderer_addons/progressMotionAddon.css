@@ -1,0 +1,126 @@
+/* Karamax Progress Bar & Live Percentage Motion Addon
+   Strictly follows UI_UX_GUIDELINES.md: pure var(--ks-*) flat workstation dark palette,
+   monochrome translucent motion cues (zero multicolor gradients, zero neon glow),
+   zero React DOM mutation, compatible across default / darkest / medium themes. */
+
+.ks-progress {
+  position: relative;
+  height: 4px;
+  background-color: var(--ks-bg-control, #313131);
+  border-radius: 1px;
+  overflow: hidden;
+}
+
+/* Subtle scanning gleam along the track while a job is actively running (< 100%) */
+.ks-progress:has(.ks-progress-bar:not([style*="width: 100%"]))::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -38%;
+  width: 38%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--ks-accent-soft, rgba(38, 128, 235, 0.22)) 50%,
+    transparent 100%
+  );
+  animation: kmx-progress-track-scan 1.9s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  pointer-events: none;
+}
+
+.ks-progress-bar {
+  position: relative;
+  height: 100%;
+  background-color: var(--ks-accent-bright, #4B9CF5);
+  transition: width 380ms cubic-bezier(0.22, 1, 0.36, 1);
+  overflow: hidden;
+  will-change: width, background-position;
+}
+
+/* Monochrome workstation diagonal motion on the filled portion while active */
+.ks-progress-bar:not([style*="width: 100%"]) {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(255, 255, 255, 0.20) 0px,
+    rgba(255, 255, 255, 0.20) 5px,
+    transparent 5px,
+    transparent 10px
+  );
+  background-size: 28.284px 28.284px;
+  animation: kmx-progress-stripes 0.85s linear infinite;
+}
+
+/* Leading translucent sheen gliding smoothly across the active progress fill */
+.ks-progress-bar:not([style*="width: 100%"])::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -55%;
+  width: 55%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.32) 50%,
+    transparent 100%
+  );
+  animation: kmx-progress-sheen 1.45s ease-in-out infinite;
+  pointer-events: none;
+}
+
+/* Tabular numerals on the live percentage readout so ticking digits never jitter */
+:has(> .ks-progress .ks-progress-bar:not([style*="width: 100%"])) > div:first-child > span:first-child {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Gentle breathing pulse on the active status dot ONLY beside a live progress bar */
+:has(> .ks-progress .ks-progress-bar:not([style*="width: 100%"])) .ks-dot-active {
+  animation: kmx-progress-dot-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes kmx-progress-stripes {
+  0% {
+    background-position: 0 0;
+  }
+  100% {
+    background-position: 28.284px 0;
+  }
+}
+
+@keyframes kmx-progress-sheen {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(290%);
+  }
+}
+
+@keyframes kmx-progress-track-scan {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(370%);
+  }
+}
+
+@keyframes kmx-progress-dot-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.3;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ks-progress::before,
+  .ks-progress-bar,
+  .ks-progress-bar::after,
+  .ks-dot-active {
+    animation: none !important;
+  }
+}

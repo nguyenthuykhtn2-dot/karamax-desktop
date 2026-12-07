@@ -4,6 +4,14 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [Unreleased]
+
+### Cải tiến & Sửa lỗi
+- **Chuyển động thanh tiến trình & phần trăm mượt mà (`server/local/cloudTransport.mjs`, `server/local/cloudAlignClient.mjs`, `renderer_addons/progressMotionAddon.js`, `renderer_addons/progressMotionAddon.css`)**: thay mốc tĩnh `28%` khi chờ Karamax Cloud bằng bộ đếm tiến trình theo chặng (`12% → 26% → 28% → 97% → 100%`) kết hợp hiệu ứng thanh chạy đơn sắc chuẩn workstation (`--ks-*`, `tabular-nums`, nhịp thở chấm trạng thái) và bộ đệm phần trăm mượt cho cả tách nhạc, khớp phụ đề và xuất video.
+- **Khắc phục rớt chữ đầu `"Ai"` & lặp câu trên mashup dài (`server/brain/alignerCommon.mjs`, `python_worker/vocal_transcribe_align.py`, `python_worker/ctc_phrase_spotter.py`)**: gỡ `"ai"` khỏi danh sách từ đệm đầu câu, bảo toàn từ đầu câu cho lời người dùng tự dán, bỏ `BatchedInferencePipeline` gây rớt đoạn `8.5s` và giới hạn `right_limit` khi dò bù lỗ hổng.
+
+---
+
 ## [1.5.0] - 2026-12-07 (GĐ 8: Kiến Trúc Đa-VPS CPU `[NT 30K]` INT8, Khiên Chống Spam 4 Lớp, BYOK Tự Kiểm/Nghe Lại, Gói Pro 99k Không Giới Hạn & Gia Cố Chống Crack)
 
 ### Thêm mới & Tối ưu
