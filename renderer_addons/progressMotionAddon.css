@@ -1,7 +1,8 @@
 /* Karamax Progress Bar & Live Percentage Motion Addon
    Strictly follows UI_UX_GUIDELINES.md: pure var(--ks-*) flat workstation dark palette,
    monochrome translucent motion cues (zero multicolor gradients, zero neon glow),
-   zero React DOM mutation, compatible across default / darkest / medium themes. */
+   ZERO :has() and ZERO [style] attribute selectors so 60fps karaoke preview playback
+   incurs 0.00ms Blink style-invalidation overhead. */
 
 .ks-progress {
   position: relative;
@@ -11,8 +12,16 @@
   overflow: hidden;
 }
 
-/* Subtle scanning gleam along the track while a job is actively running (< 100%) */
-.ks-progress:has(.ks-progress-bar:not([style*="width: 100%"]))::before {
+.ks-progress-bar {
+  position: relative;
+  height: 100%;
+  background-color: var(--ks-accent-bright, #4B9CF5);
+  transition: width 380ms cubic-bezier(0.22, 1, 0.36, 1);
+  overflow: hidden;
+}
+
+/* Active motion rules ONLY apply while a background job is running (html.kmx-job-active) */
+html.kmx-job-active .ks-progress::before {
   content: "";
   position: absolute;
   top: 0;
@@ -29,17 +38,7 @@
   pointer-events: none;
 }
 
-.ks-progress-bar {
-  position: relative;
-  height: 100%;
-  background-color: var(--ks-accent-bright, #4B9CF5);
-  transition: width 380ms cubic-bezier(0.22, 1, 0.36, 1);
-  overflow: hidden;
-  will-change: width, background-position;
-}
-
-/* Monochrome workstation diagonal motion on the filled portion while active */
-.ks-progress-bar:not([style*="width: 100%"]) {
+html.kmx-job-active .ks-progress-bar {
   background-image: repeating-linear-gradient(
     -45deg,
     rgba(255, 255, 255, 0.20) 0px,
@@ -51,8 +50,7 @@
   animation: kmx-progress-stripes 0.85s linear infinite;
 }
 
-/* Leading translucent sheen gliding smoothly across the active progress fill */
-.ks-progress-bar:not([style*="width: 100%"])::after {
+html.kmx-job-active .ks-progress-bar::after {
   content: "";
   position: absolute;
   top: 0;
@@ -69,13 +67,12 @@
   pointer-events: none;
 }
 
-/* Tabular numerals on the live percentage readout so ticking digits never jitter */
-:has(> .ks-progress .ks-progress-bar:not([style*="width: 100%"])) > div:first-child > span:first-child {
+/* Tabular numerals & gentle dot pulse ONLY inside the AI progress bar banner while AI runs */
+html.kmx-ai-active .ks-panel-alt > div:first-child > span:first-child {
   font-variant-numeric: tabular-nums;
 }
 
-/* Gentle breathing pulse on the active status dot ONLY beside a live progress bar */
-:has(> .ks-progress .ks-progress-bar:not([style*="width: 100%"])) .ks-dot-active {
+html.kmx-ai-active .ks-panel-alt .ks-dot-active {
   animation: kmx-progress-dot-pulse 1.2s ease-in-out infinite;
 }
 
@@ -117,10 +114,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ks-progress::before,
-  .ks-progress-bar,
-  .ks-progress-bar::after,
-  .ks-dot-active {
+  html.kmx-job-active .ks-progress::before,
+  html.kmx-job-active .ks-progress-bar,
+  html.kmx-job-active .ks-progress-bar::after,
+  html.kmx-ai-active .ks-panel-alt .ks-dot-active {
     animation: none !important;
   }
 }

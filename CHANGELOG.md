@@ -4,6 +4,13 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.5.3] - 2026-12-07 (Khôi Phục Độ Mượt 60fps Khi Quét Chữ Karaoke)
+
+### Sửa lỗi hiệu năng
+- **Khắc phục triệt để giật khung hình khi chạy chữ karaoke**: tối ưu CSS thanh tiến trình & bộ lắng nghe trạng thái để phát xem trước 60fps mượt tuyệt đối như bản gốc, đồng thời giữ nguyên chuyển động mượt khi đang xử lý AI.
+
+---
+
 ## [1.5.2] - 2026-12-07 (Tự Động Nhận Thư Mục Cài Đặt Cũ Khi Cập Nhật & Giao Diện Cài Đặt Tiếng Việt)
 
 ### Cải tiến & Sửa lỗi

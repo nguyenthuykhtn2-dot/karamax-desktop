@@ -1,14 +1,14 @@
 // Karamax Progress Motion Addon
 // Keeps the frozen renderer bundle untouched while guaranteeing that active
 // percentage readouts (Tách nhạc nền, Khớp phụ đề, Xuất video) never appear
-// frozen during quiet backend stages (model init, Cloud GPU inference, FFmpeg startup).
+// frozen during quiet backend stages — with ZERO overhead during 60fps playback.
 
 import { u as useStudioStore } from "../index-BMfrwukX.js";
 
 const STAGES = [
-  { key: "separate", flag: "isSeparating", field: "separationProgress", softCap: 94, hardCap: 96 },
-  { key: "lyrics", flag: "isGeneratingLyrics", field: "lyricsProgress", softCap: 94, hardCap: 97 },
-  { key: "render", flag: "isRendering", field: "renderProgress", softCap: 96, hardCap: 98 }
+  { key: "separate", flag: "isSeparating", field: "separationProgress", softCap: 94, hardCap: 96, isAi: true },
+  { key: "lyrics", flag: "isGeneratingLyrics", field: "lyricsProgress", softCap: 94, hardCap: 97, isAi: true },
+  { key: "render", flag: "isRendering", field: "renderProgress", softCap: 96, hardCap: 98, isAi: false }
 ];
 
 const TICK_INTERVAL_MS = 750;
@@ -26,8 +26,29 @@ function initProgressMotionAddon() {
   const tracked = new Map();
   let isSelfUpdating = false;
   let tickTimer = null;
+  let jobActiveFlag = false;
+  let aiActiveFlag = false;
+
+  const syncRootClasses = () => {
+    let anyActive = false;
+    let anyAi = false;
+    for (const meta of tracked.values()) {
+      anyActive = true;
+      if (meta.stage.isAi) anyAi = true;
+    }
+    const rootEl = document.documentElement;
+    if (anyActive !== jobActiveFlag) {
+      jobActiveFlag = anyActive;
+      rootEl.classList.toggle("kmx-job-active", anyActive);
+    }
+    if (anyAi !== aiActiveFlag) {
+      aiActiveFlag = anyAi;
+      rootEl.classList.toggle("kmx-ai-active", anyAi);
+    }
+  };
 
   const stopTimerIfIdle = () => {
+    syncRootClasses();
     if (tracked.size === 0 && tickTimer !== null) {
       window.clearInterval(tickTimer);
       tickTimer = null;
@@ -35,6 +56,7 @@ function initProgressMotionAddon() {
   };
 
   const ensureTimerRunning = () => {
+    syncRootClasses();
     if (tickTimer !== null || tracked.size === 0) return;
     tickTimer = window.setInterval(() => {
       const state = useStudioStore.getState();
@@ -103,9 +125,7 @@ function initProgressMotionAddon() {
         }
 
         if (rawPct !== existing.displayedPct) {
-          // A genuine external update arrived from SSE / backend
           if (rawPct < existing.displayedPct && rawPct > FRESH_RESET_THRESHOLD && rawPct < 100) {
-            // Keep progress monotonic if a coarse backend milestone trails visual creep
             existing.lastRealPct = Math.max(existing.lastRealPct, rawPct);
             existing.lastRealAt = now;
             const clampPct = existing.displayedPct;
@@ -142,7 +162,11 @@ function initProgressMotionAddon() {
   };
 
   syncState(useStudioStore.getState());
-  useStudioStore.subscribe((state) => syncState(state));
+  useStudioStore.subscribe((state, prevState) => {
+    // O(1) bailout on every 60fps playback tick when no project runtime status changed
+    if (prevState && state.projectRuntimes === prevState.projectRuntimes) return;
+    syncState(state);
+  });
 }
 
 if (document.readyState === "loading") {
