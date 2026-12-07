@@ -120,6 +120,28 @@ export function getFallbackRuntimeManifest() {
             sha256: "21b9d0958e35b8ebfbe2afe69bbd5444e5ffe2f5d80ae0d583b833d2f3c0d139"
           }
         ]
+      },
+      multilingual_turbo: {
+        id: "multilingual_turbo",
+        title: "Gói AI Đa Ngữ Offline (99 Ngôn ngữ — Anh / Trung / Nhật / Hàn / Âu)",
+        subtitle: "Tùy chọn: Faster-Whisper Large-v3-Turbo (MIT) chạy trực tiếp trên máy cho nhạc ngoại",
+        recommendedFor: "optional_multilingual",
+        optional: true,
+        totalSizeMb: 1550,
+        requiresNvidia: false,
+        files: [
+          {
+            id: "faster_whisper_turbo_ct2",
+            label: "Faster-Whisper Large-v3-Turbo CTranslate2 (99 ngôn ngữ)",
+            kind: "zip",
+            targetSubdir: "multilingual_models/faster-whisper-large-v3-turbo",
+            checkRelPath: "multilingual_models/faster-whisper-large-v3-turbo/model.bin",
+            url: `${DEFAULT_CDN_BASE}/faster-whisper-large-v3-turbo-ct2.zip`,
+            sizeBytes: 1614807040,
+            minBytes: 500000000,
+            sha256: null
+          }
+        ]
       }
     }
   };
@@ -276,6 +298,8 @@ export function probeInstalledRuntime(ctx, { forceRefresh = false, modelsRootOve
   const uvrReverbPath = findModel("Reverb_HQ_By_FoxJoy.onnx", 10_000_000);
   const roformerCkptPath = findModel("model_mel_band_roformer_ep_3005_sdr_11.4360.ckpt", 100_000_000);
   const torchReady = fs.existsSync(path.join(modelsRoot, "omnivoice", "torch", "__init__.py"));
+  const mlTurboBin = path.join(modelsRoot, "multilingual_models", "faster-whisper-large-v3-turbo", "model.bin");
+  const multilingualTurboReady = fileExistsWithMinSize(mlTurboBin, 100_000_000);
 
   const vcRedist = checkVcRuntimeInstalled();
   const coreReady = Boolean(ffmpegReady && pythonReady && uvrInstPath);
@@ -304,11 +328,13 @@ export function probeInstalledRuntime(ctx, { forceRefresh = false, modelsRootOve
       uvrVocFt: { ready: Boolean(uvrVocPath), path: uvrVocPath },
       uvrReverbHq: { ready: Boolean(uvrReverbPath), path: uvrReverbPath },
       pytorchCuda: { ready: torchReady },
-      roformerCkpt: { ready: Boolean(roformerCkptPath), path: roformerCkptPath }
+      roformerCkpt: { ready: Boolean(roformerCkptPath), path: roformerCkptPath },
+      multilingualTurbo: { ready: multilingualTurboReady, path: multilingualTurboReady ? mlTurboBin : "" }
     },
     coreReady,
     defaultCpuReady,
     rtxRoformerReady,
+    multilingualTurboReady,
     recommendedPackId,
     needsFirstRunSetup: !coreReady
   };

@@ -1,14 +1,23 @@
-// Karamax Offline-Capable Ed25519 License Guard & 5-Gate Entitlement Enforcer
-// Verifies LicenseToken signed by Karamax_CloudServer (Ed25519), binds to local deviceHash,
-// guards against system clock rollback for 7-day offline grace, and enforces HTTP 402 PRO_REQUIRED
-// across all 5 commercial output gates.
+// Karamax Offline-Capable Ed25519 License Guard, Pinned Commercial Trust & Unpacked Integrity Verifier (v1.5.0)
+// Compiled into V8 bytecode (licenseGuard.jsc) in `--target=client-commercial` with:
+//   - __KARAMAX_COMMERCIAL__ = true (dead-code eliminates developer environment bypasses)
+//   - __KARAMAX_PINNED_PUBKEY__ = official Ed25519 public key PEM (blocks fake local/hosts license servers)
+//   - Signed resources/integrity.json verification for all unpacked files (python_worker, nle_bridge, public).
 
 import crypto from "crypto";
+import fs from "fs";
+import path from "path";
 import {
   detectUsedProFeatures,
   getGateDisplayLabel,
   isProPlanActive
 } from "../../shared/entitlementPolicy.mjs";
+
+const IS_COMMERCIAL = typeof __KARAMAX_COMMERCIAL__ !== "undefined" && Boolean(__KARAMAX_COMMERCIAL__);
+const PINNED_PUBKEY_PEM = typeof __KARAMAX_PINNED_PUBKEY__ === "string" ? __KARAMAX_PINNED_PUBKEY__.trim() : "";
+const PINNED_ALLOWED_ORIGINS = typeof __KARAMAX_ALLOWED_API_ORIGINS__ === "string" && __KARAMAX_ALLOWED_API_ORIGINS__
+  ? __KARAMAX_ALLOWED_API_ORIGINS__.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean)
+  : [];
 
 function b64uDecode(str) {
   const s = String(str || "");
@@ -17,11 +26,30 @@ function b64uDecode(str) {
   return Buffer.from(b64, "base64");
 }
 
+export function isAllowedCommercialApiUrl(rawUrl) {
+  const clean = String(rawUrl || "").trim().replace(/\/+$/, "");
+  if (!clean) return false;
+  if (!IS_COMMERCIAL) return /^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(clean);
+  try {
+    const u = new URL(clean);
+    const origin = u.origin.toLowerCase();
+    const host = u.hostname.toLowerCase();
+    if (PINNED_ALLOWED_ORIGINS.includes(origin)) return true;
+    if (u.protocol === "https:" && (host === "karamax.vn" || host.endsWith(".karamax.vn"))) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export function verifyEd25519SignedToken(token, publicKeyPem) {
+  const effectiveKeyPem = IS_COMMERCIAL && PINNED_PUBKEY_PEM ? PINNED_PUBKEY_PEM : publicKeyPem;
   if (!token || typeof token !== "string") {
     return { valid: false, reason: "NO_TOKEN" };
   }
-  if (!publicKeyPem || typeof publicKeyPem !== "string") {
+  if (!effectiveKeyPem || typeof effectiveKeyPem !== "string") {
     return { valid: false, reason: "NO_PUBLIC_KEY" };
   }
   try {
@@ -30,7 +58,7 @@ export function verifyEd25519SignedToken(token, publicKeyPem) {
       return { valid: false, reason: "MALFORMED_TOKEN" };
     }
     const [encoded, sigB64] = parts;
-    const pubKey = crypto.createPublicKey(publicKeyPem);
+    const pubKey = crypto.createPublicKey(effectiveKeyPem);
     const sigBuf = b64uDecode(sigB64);
     const canonicalSig = sigBuf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
     if (sigBuf.length !== 64 || canonicalSig !== sigB64) {
@@ -47,8 +75,51 @@ export function verifyEd25519SignedToken(token, publicKeyPem) {
   }
 }
 
+export function verifyUnpackedIntegrity(resourcesDir, publicKeyPem = "") {
+  try {
+    const intPath = path.join(resourcesDir, "integrity.json");
+    const unpackedDir = path.join(resourcesDir, "app.asar.unpacked");
+    if (!fs.existsSync(intPath)) {
+      return { valid: false, reason: "MISSING_INTEGRITY_FILE" };
+    }
+    const wrapper = JSON.parse(fs.readFileSync(intPath, "utf8"));
+    const verified = verifyEd25519SignedToken(wrapper?.signedIntegrity, publicKeyPem);
+    if (!verified.valid || verified.payload?.typ !== "kmx_unpacked_integrity") {
+      return { valid: false, reason: verified.reason || "INVALID_INTEGRITY_SIGNATURE" };
+    }
+    const expectedFiles = verified.payload.files || {};
+    for (const [relPosix, expectedSha] of Object.entries(expectedFiles)) {
+      const full = path.resolve(unpackedDir, ...relPosix.split("/"));
+      if (!full.startsWith(path.resolve(unpackedDir) + path.sep) || !fs.existsSync(full)) {
+        return { valid: false, reason: `MISSING_UNPACKED_FILE:${relPosix}` };
+      }
+      const actualSha = crypto.createHash("sha256").update(fs.readFileSync(full)).digest("hex");
+      if (actualSha !== expectedSha) {
+        return { valid: false, reason: `TAMPERED_UNPACKED_FILE:${relPosix}` };
+      }
+    }
+    const pyDir = path.join(unpackedDir, "python_worker");
+    if (fs.existsSync(pyDir)) {
+      for (const ent of fs.readdirSync(pyDir, { withFileTypes: true })) {
+        if (ent.isFile() && /\.py$/i.test(ent.name)) {
+          const key = `python_worker/${ent.name}`;
+          if (!Object.prototype.hasOwnProperty.call(expectedFiles, key)) {
+            return { valid: false, reason: `UNAUTHORIZED_PYTHON_FILE:${key}` };
+          }
+        }
+      }
+    }
+    return { valid: true, fileCount: Object.keys(expectedFiles).length };
+  } catch {
+    return { valid: false, reason: "INTEGRITY_CHECK_ERROR" };
+  }
+}
+
 export function createLicenseGuard({ accountStore }) {
   function isDevBypassEnabled() {
+    if (typeof __KARAMAX_COMMERCIAL__ !== "undefined" && __KARAMAX_COMMERCIAL__) {
+      return false;
+    }
     return process.env.KARASTUDIO_DEV_BYPASS_PRO === "1";
   }
 
@@ -67,7 +138,9 @@ export function createLicenseGuard({ accountStore }) {
     }
 
     const token = accountStore.getLicenseToken();
-    const pubKeyPem = accountStore.getEd25519PublicKeyPem();
+    const pubKeyPem = IS_COMMERCIAL && PINNED_PUBKEY_PEM
+      ? PINNED_PUBKEY_PEM
+      : accountStore.getEd25519PublicKeyPem();
     if (!token) {
       return {
         valid: false,
@@ -148,7 +221,9 @@ export function createLicenseGuard({ accountStore }) {
   }
 
   function verifyAiReceipt(receiptToken) {
-    const pubKeyPem = accountStore.getEd25519PublicKeyPem();
+    const pubKeyPem = IS_COMMERCIAL && PINNED_PUBKEY_PEM
+      ? PINNED_PUBKEY_PEM
+      : accountStore.getEd25519PublicKeyPem();
     const res = verifyEd25519SignedToken(receiptToken, pubKeyPem);
     if (!res.valid || res.payload?.typ !== "kmx_ai_receipt") {
       return { valid: false, reason: res.reason || "INVALID_AI_RECEIPT" };
@@ -200,7 +275,6 @@ export function createLicenseGuard({ accountStore }) {
       };
     }
 
-    // Merge recorded backend AI Sync usage so frozen renderer payloads still detect AI Sync accurately
     const lookupKeys = mediaKeys || {
       projectId: project?.id || "",
       vocalsPath: project?.vocalsPath || project?.currentVideo?.vocalsPath || "",

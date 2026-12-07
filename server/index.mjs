@@ -6,6 +6,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { createStreamExportRouter } from "#runtime/webcodecsMuxer.mjs";
 import { createServerContext } from "./local/routes/context.mjs";
+import { verifyUnpackedIntegrity } from "./local/licenseGuard.mjs";
 import { streamLocalMedia } from "./local/media.mjs";
 import { createSystemRouter } from "./local/routes/system.mjs";
 import { createAccountRouter } from "./local/routes/accountRoutes.mjs";
@@ -27,8 +28,9 @@ export function isAllowedLocalOrigin(origin) {
 }
 
 function createAppTokenAuthMiddleware(expectedToken) {
+  const isCommercial = typeof __KARAMAX_COMMERCIAL__ !== "undefined" && Boolean(__KARAMAX_COMMERCIAL__);
   const tokenStr = String(expectedToken || "").trim();
-  const skipAuth = process.env.KARASTUDIO_DEV_NO_AUTH === "1" || !tokenStr;
+  const skipAuth = !isCommercial && (process.env.KARASTUDIO_DEV_NO_AUTH === "1" || !tokenStr);
   const expectedBuf = tokenStr ? Buffer.from(tokenStr, "utf8") : null;
 
   return (req, res, next) => {
@@ -47,7 +49,18 @@ function createAppTokenAuthMiddleware(expectedToken) {
 }
 
 function createServerApp(options) {
+  const isCommercial = typeof __KARAMAX_COMMERCIAL__ !== "undefined" && Boolean(__KARAMAX_COMMERCIAL__);
   const projectRoot = options?.projectRoot || process.env.KARASTUDIO_PROJECT_ROOT || path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  if (isCommercial) {
+    const parentDir = path.dirname(projectRoot);
+    if (path.basename(projectRoot).toLowerCase() === "app.asar" && fs.existsSync(path.join(parentDir, "app.asar.unpacked"))) {
+      const check = verifyUnpackedIntegrity(parentDir);
+      if (!check.valid) {
+        console.error(`[SECURITY] Unpacked resource integrity failure (${check.reason}). Terminating.`);
+        process.exit(87);
+      }
+    }
+  }
   const apiToken = options?.apiToken !== void 0 ? options.apiToken : process.env.KARASTUDIO_API_TOKEN || "";
   const ctx = createServerContext({
     projectRoot,
@@ -96,7 +109,7 @@ function createServerApp(options) {
   app.use(createMediaRouter(ctx));
   app.use(createAiLocalRouter(ctx));
 
-  // Record AI Sync usage on backend for CapCut-style Free/Pro output gate accuracy
+  // Record AI Sync usage on backend for Free/Pro 5-gate output accuracy
   app.use((req, res, next) => {
     if (req.method === "POST" && /^\/api\/ai\/(lyrics-align|gemini-lyrics|realign-region|transcribe-region|forced-align)(?:\?|$)/i.test(req.path)) {
       const origJson = res.json.bind(res);

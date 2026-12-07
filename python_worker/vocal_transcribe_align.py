@@ -1307,18 +1307,22 @@ def load_asr_model(model_name: str, cpu_threads: int) -> Tuple[Any, str]:
                 sys.modules["av"] = types.ModuleType("av")
         from faster_whisper import WhisperModel
 
+        force_cpu = os.environ.get("KARAMAX_FORCE_CPU", "0").strip().lower() in ("1", "true", "yes")
         use_cuda = False
-        try:
-            import ctranslate2
+        if not force_cpu:
+            try:
+                import ctranslate2
 
-            use_cuda = ctranslate2.get_cuda_device_count() > 0
-        except Exception:
-            use_cuda = False
+                use_cuda = ctranslate2.get_cuda_device_count() > 0
+            except Exception:
+                use_cuda = False
         device = "cuda" if use_cuda else "cpu"
         compute_type = "float16" if use_cuda else "int8"
+        thr_env = os.environ.get("KARAMAX_WHISPER_CPU_THREADS") or os.environ.get("KARAMAX_CPU_THREADS") or ""
+        eff_threads = int(thr_env) if thr_env.strip().isdigit() else cpu_threads
         lbl = str(custom_cfg.get("label") or "Custom-Trained")
         emit_progress(28, f"⚡ Đang chép lời bằng Faster-Whisper Tự Train [{lbl}] ({device.upper()} {compute_type})...")
-        model = WhisperModel(custom_w_dir, device=device, compute_type=compute_type, cpu_threads=cpu_threads, local_files_only=True)
+        model = WhisperModel(custom_w_dir, device=device, compute_type=compute_type, cpu_threads=eff_threads, local_files_only=True)
         setattr(model, "_karastudio_is_custom_singing", True)
         return model, f"KaraStudio-Custom-Whisper [{lbl}] ({device.upper()} {compute_type})"
 

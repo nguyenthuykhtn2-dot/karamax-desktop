@@ -22,6 +22,7 @@ import { build as esbuild } from "esbuild";
 import * as asar from "@electron/asar";
 import { flipFuses, FuseVersion, FuseV1Options } from "@electron/fuses";
 import { NtExecutable, NtExecutableResource } from "resedit";
+import { buildAndSignUnpackedIntegrity, collectRuntimePackages, resolveCommercialSigningMaterial } from "./release_integrity.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -37,6 +38,7 @@ const RELEASE_DIR = outArg
 const ALLOWED_LOCALES = new Set(["vi.pak", "en-US.pak"]);
 const ALLOWED_PYTHON_FILES = new Set([
   "local_runtime_utils.py",
+  "local_multilingual.py",
   "separate.py",
   "mel_band_roformer.py",
   "onnx_patcher.py"
@@ -118,58 +120,6 @@ function dirSizeBytes(rootDir) {
   return total;
 }
 
-function collectRuntimePackages(nodeModulesRoot, rootPkgNames) {
-  const collected = new Set();
-  const queue = [...rootPkgNames];
-
-  const enqueueDepsFromPkgJson = (pkgJsonPath) => {
-    if (!fs.existsSync(pkgJsonPath)) return;
-    try {
-      const meta = JSON.parse(fs.readFileSync(pkgJsonPath, "utf8"));
-      for (const dep of Object.keys(meta.dependencies || {})) {
-        if (!collected.has(dep)) queue.push(dep);
-      }
-      for (const optDep of Object.keys(meta.optionalDependencies || {})) {
-        if (!collected.has(optDep)) queue.push(optDep);
-      }
-    } catch {
-      // ignore malformed package.json
-    }
-  };
-
-  const scanNestedNodeModules = (pkgDir) => {
-    const nestedRoot = path.join(pkgDir, "node_modules");
-    if (!fs.existsSync(nestedRoot)) return;
-    for (const ent of fs.readdirSync(nestedRoot, { withFileTypes: true })) {
-      if (!ent.isDirectory() || ent.name === ".bin") continue;
-      const full = path.join(nestedRoot, ent.name);
-      if (ent.name.startsWith("@")) {
-        for (const sub of fs.readdirSync(full, { withFileTypes: true })) {
-          if (!sub.isDirectory()) continue;
-          const subDir = path.join(full, sub.name);
-          enqueueDepsFromPkgJson(path.join(subDir, "package.json"));
-          scanNestedNodeModules(subDir);
-        }
-      } else {
-        enqueueDepsFromPkgJson(path.join(full, "package.json"));
-        scanNestedNodeModules(full);
-      }
-    }
-  };
-
-  while (queue.length > 0) {
-    const name = queue.shift();
-    if (!name || collected.has(name)) continue;
-    const pkgDir = path.join(nodeModulesRoot, ...name.split("/"));
-    const pkgJsonPath = path.join(pkgDir, "package.json");
-    if (!fs.existsSync(pkgJsonPath)) continue;
-    collected.add(name);
-    enqueueDepsFromPkgJson(pkgJsonPath);
-    scanNestedNodeModules(pkgDir);
-  }
-  return [...collected].sort();
-}
-
 function copyRuntimeNodeModules(srcNodeModules, dstNodeModules, pkgNames) {
   for (const name of pkgNames) {
     const srcPkg = path.join(srcNodeModules, ...name.split("/"));
@@ -209,7 +159,7 @@ function copyElectronShell(srcShellRoot, dstReleaseRoot) {
   }
 }
 
-async function compileLicenseGuardBytecode(unfusedExePath, outServerDir) {
+async function compileLicenseGuardBytecode(unfusedExePath, outServerDir, signingMat) {
   const tempCjs = path.join(outServerDir, "_licenseGuard_tmp.cjs");
   const outJsc = path.join(outServerDir, "licenseGuard.jsc");
 
@@ -222,7 +172,13 @@ async function compileLicenseGuardBytecode(unfusedExePath, outServerDir) {
     target: "node20",
     charset: "ascii",
     minify: true,
-    legalComments: "none"
+    legalComments: "none",
+    define: {
+      __KARAMAX_COMMERCIAL__: "true",
+      __KARAMAX_PINNED_PUBKEY__: JSON.stringify(signingMat.publicKeyPem),
+      __KARAMAX_ALLOWED_API_ORIGINS__: JSON.stringify(signingMat.allowedApiOriginsCsv),
+      __KARAMAX_DEFAULT_API_URL__: JSON.stringify(signingMat.defaultApiUrl)
+    }
   });
 
   try {
@@ -275,7 +231,7 @@ async function applyElectronFuses(exePath) {
   await flipFuses(exePath, {
     version: FuseVersion.V1,
     [FuseV1Options.RunAsNode]: false,
-    [FuseV1Options.EnableCookieEncryption]: false,
+    [FuseV1Options.EnableCookieEncryption]: true,
     [FuseV1Options.EnableNodeOptionsEnvironmentVariable]: false,
     [FuseV1Options.EnableNodeCliInspectArguments]: false,
     [FuseV1Options.EnableEmbeddedAsarIntegrityValidation]: true,
@@ -330,7 +286,10 @@ async function run() {
   const appStagingDir = path.join(resourcesDir, "_app_staging");
   fs.mkdirSync(appStagingDir, { recursive: true });
 
-  console.log("[build_release] 2/7 Building client-commercial backend (brain=0, bytecode-guard)...");
+  console.log("[build_release] 2/7 Building client-commercial backend (brain=0, bytecode-guard, pinned Ed25519)...");
+  const defaultCloudEnvPath = path.resolve(SHELL_ROOT, "..", "..", "Karamax_CloudServer", ".env");
+  const signingMat = resolveCommercialSigningMaterial({ args, defaultCloudEnvPath });
+  console.log(`[build_release] Pinned Ed25519 Public Key (${signingMat.keySource}) & API Origin (${signingMat.defaultApiUrl})`);
   const stagedServerDir = path.join(appStagingDir, "out", "server");
   const buildRun = spawnSync(
     process.execPath,
@@ -340,7 +299,17 @@ async function run() {
       "--bytecode-guard",
       `--outdir=${stagedServerDir}`
     ],
-    { cwd: APP_ROOT, encoding: "utf8", windowsHide: true }
+    {
+      cwd: APP_ROOT,
+      env: {
+        ...process.env,
+        KARAMAX_DEFAULT_API_URL: signingMat.defaultApiUrl,
+        KARAMAX_ALLOWED_API_ORIGINS: signingMat.allowedApiOriginsCsv,
+        KARAMAX_PINNED_PUBKEY: signingMat.publicKeyPem
+      },
+      encoding: "utf8",
+      windowsHide: true
+    }
   );
   if (buildRun.stdout) process.stdout.write(buildRun.stdout);
   if (buildRun.stderr) process.stderr.write(buildRun.stderr);
@@ -390,7 +359,7 @@ async function run() {
 
   // 3. Compile licenseGuard.mjs -> Electron-ABI V8 bytecode (.jsc) using UNFUSED Karamax.exe
   console.log("[build_release] 3/7 Compiling licenseGuard.mjs -> V8 bytecode (licenseGuard.jsc)...");
-  await compileLicenseGuardBytecode(stagedExe, stagedServerDir);
+  await compileLicenseGuardBytecode(stagedExe, stagedServerDir, signingMat);
 
   // 4. Copy ONLY 3 local stem-separation Python scripts (#6), compiled NLE runtime, fonts & prod deps
   console.log("[build_release] 4/7 Copying local-only python_worker (#6), NLE runtime, fonts & prod node_modules...");
@@ -464,6 +433,14 @@ async function run() {
   const asarSha256 = sha256File(asarPath);
   fs.rmSync(appStagingDir, { recursive: true, force: true });
 
+  // Sign unpacked resources/integrity.json with Ed25519 so unpacked python_worker tampering is caught at boot
+  const integrityDoc = buildAndSignUnpackedIntegrity({
+    unpackedDir: path.join(resourcesDir, "app.asar.unpacked"),
+    version,
+    privateKeyObj: signingMat.privateKeyObj
+  });
+  writeUtf8NoBom(path.join(resourcesDir, "integrity.json"), JSON.stringify(integrityDoc, null, 2) + "\n");
+
   // 7. Embed Windows PE INTEGRITY/ELECTRONASAR hash & flip Electron Fuses
   console.log("[build_release] 7/7 Embedding PE INTEGRITY/ELECTRONASAR resource & flipping Electron Fuses...");
   const integrityJson = embedWindowsAsarIntegrity(stagedExe, asarHeaderSha256);
@@ -486,7 +463,7 @@ async function run() {
     exeSha256,
     fuses: {
       RunAsNode: false,
-      EnableCookieEncryption: false,
+      EnableCookieEncryption: true,
       EnableNodeOptionsEnvironmentVariable: false,
       EnableNodeCliInspectArguments: false,
       EnableEmbeddedAsarIntegrityValidation: true,

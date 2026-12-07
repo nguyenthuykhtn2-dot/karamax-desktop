@@ -1,22 +1,518 @@
 // server/index.mjs
 import cors from "cors";
-import crypto8 from "crypto";
+import crypto10 from "crypto";
 import express from "express";
-import fs20 from "fs";
-import path23 from "path";
+import fs24 from "fs";
+import path26 from "path";
 import { fileURLToPath as fileURLToPath2 } from "url";
 import { createStreamExportRouter } from "./webcodecsMuxer.mjs";
 
 // server/local/accountStore.mjs
-import crypto2 from "crypto";
-import fs2 from "fs";
+import crypto3 from "crypto";
+import fs3 from "fs";
 import os from "os";
-import path2 from "path";
+import path3 from "path";
 
-// server/local/secretStore.mjs
+// server/local/licenseGuard.mjs
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
+
+// shared/entitlementPolicy.mjs
+var PRO_FEATURES = Object.freeze({
+  ai_sync_pro: Object.freeze({
+    id: "ai_sync_pro",
+    label: "Canh lời AI tự động (Karamax Sync)",
+    category: "ai",
+    removableForFreeExport: false
+  }),
+  export_4k_2k: Object.freeze({
+    id: "export_4k_2k",
+    label: "Xuất video độ phân giải cao (2K / 4K)",
+    category: "export",
+    removableForFreeExport: true
+  }),
+  export_60fps: Object.freeze({
+    id: "export_60fps",
+    label: "Xuất video siêu mượt 60fps",
+    category: "export",
+    removableForFreeExport: true
+  }),
+  export_alpha_mov: Object.freeze({
+    id: "export_alpha_mov",
+    label: "Xuất video nền trong suốt (Alpha ProRes / QTRLE)",
+    category: "export",
+    removableForFreeExport: true
+  }),
+  no_watermark: Object.freeze({
+    id: "no_watermark",
+    label: "Xuất video sạch không hình mờ Karamax",
+    category: "export",
+    removableForFreeExport: true
+  }),
+  export_adobe_nle: Object.freeze({
+    id: "export_adobe_nle",
+    label: "Xuất phụ đề / sang Adobe Premiere & AE (.KMX / .KAX / .ASS)",
+    category: "nle",
+    removableForFreeExport: false
+  }),
+  export_capcut: Object.freeze({
+    id: "export_capcut",
+    label: "Xuất dự án sang CapCut PC",
+    category: "nle",
+    removableForFreeExport: false
+  }),
+  export_batch: Object.freeze({
+    id: "export_batch",
+    label: "Sản xuất hàng loạt (Batch Auto-Pilot)",
+    category: "export",
+    removableForFreeExport: false
+  }),
+  pro_intro_card: Object.freeze({
+    id: "pro_intro_card",
+    label: "Thẻ tiêu đề / Bìa giới thiệu chuyên nghiệp",
+    category: "style",
+    removableForFreeExport: true
+  }),
+  pro_blend_effects: Object.freeze({
+    id: "pro_blend_effects",
+    label: "Hòa trộn màu & Hiệu ứng chuyển cảnh nâng cao",
+    category: "style",
+    removableForFreeExport: true
+  }),
+  pro_decorations: Object.freeze({
+    id: "pro_decorations",
+    label: "Phổ sóng nhạc / Thanh tiến trình / Đồng hồ chạy",
+    category: "style",
+    removableForFreeExport: true
+  }),
+  pro_vip_template: Object.freeze({
+    id: "pro_vip_template",
+    label: "Mẫu Karaoke VIP (Template Pro)",
+    category: "template",
+    removableForFreeExport: true
+  }),
+  save_ksproj_pro: Object.freeze({
+    id: "save_ksproj_pro",
+    label: "Lưu tệp dự án .ksproj chứa tính năng Pro",
+    category: "project",
+    removableForFreeExport: false
+  })
+});
+var FREE_EXPORT_LIMITS = Object.freeze({
+  maxResolution: "1080p",
+  maxFps: 30,
+  allowedFormats: Object.freeze(["mp4_h264", "mp4_hevc"]),
+  requireKaramaxWatermark: true
+});
+function isProPlanActive(plan, planExpiresAt = null, nowMs = Date.now()) {
+  const p = String(plan || "free").toLowerCase();
+  if (p !== "pro" && p !== "studio") return false;
+  if (!planExpiresAt) return true;
+  const expMs = typeof planExpiresAt === "number" ? planExpiresAt : new Date(planExpiresAt).getTime();
+  return Number.isFinite(expMs) && expMs > nowMs;
+}
+function isHighRes(exportConfig = {}) {
+  const r = String(exportConfig.resolution || "").toLowerCase();
+  if (r.includes("4k") || r.includes("2160") || r.includes("2k") || r.includes("1440")) return true;
+  const w = Number(exportConfig.customWidth || exportConfig.width || 0);
+  const h = Number(exportConfig.customHeight || exportConfig.height || 0);
+  if (w > 0 && h > 0) {
+    const longSide = Math.max(w, h);
+    const shortSide = Math.min(w, h);
+    if (longSide > 1920 || shortSide > 1080) return true;
+  }
+  return false;
+}
+function isAlphaFormat(exportConfig = {}) {
+  if (exportConfig.alphaMode === true) return true;
+  const fm = String(exportConfig.formatMode || exportConfig.alphaCodec || exportConfig.format || "mp4_h264").toLowerCase();
+  return fm.includes("alpha") || fm.includes("prores") || fm.includes("qtrle");
+}
+function detectUsedProFeatures({
+  project = {},
+  subtitleStyle = null,
+  exportConfig = {},
+  action = "export_video",
+  allowFreeWatermark = false
+} = {}) {
+  const style = subtitleStyle || project.subtitleStyle || {};
+  const kmx = style?.karamax || {};
+  const decor = kmx.decoration || {};
+  const eff = kmx.effects || {};
+  const sub = kmx.subtitle || {};
+  const proMeta = project.proMeta || style.proMeta || {};
+  const foundIds = /* @__PURE__ */ new Set();
+  if (proMeta.usedAiSync || Boolean(proMeta.aiReceipt)) {
+    foundIds.add("ai_sync_pro");
+  }
+  if (style.showIntroCard) {
+    foundIds.add("pro_intro_card");
+  }
+  if (eff.blendMode && String(eff.blendMode).toLowerCase() !== "normal" || sub.blendMode && String(sub.blendMode).toLowerCase() !== "normal" || Boolean(eff.transitionEnabled) || Boolean(eff.transformEnabled)) {
+    foundIds.add("pro_blend_effects");
+  }
+  if (Boolean(decor.spectrumEnabled) || Boolean(decor.progressBarEnabled) || Boolean(decor.timecodeEnabled)) {
+    foundIds.add("pro_decorations");
+  }
+  if (proMeta.templateTier === "pro" || proMeta.templateTier === "studio") {
+    foundIds.add("pro_vip_template");
+  }
+  if (action === "export_video") {
+    if (isHighRes(exportConfig)) foundIds.add("export_4k_2k");
+    if (Number(exportConfig.fps) > FREE_EXPORT_LIMITS.maxFps) foundIds.add("export_60fps");
+    if (isAlphaFormat(exportConfig)) foundIds.add("export_alpha_mov");
+    if (!allowFreeWatermark && !exportConfig.forceKaramaxFreeWatermark) {
+      foundIds.add("no_watermark");
+    }
+  } else if (action === "export_adobe") {
+    foundIds.add("export_adobe_nle");
+  } else if (action === "export_capcut") {
+    foundIds.add("export_capcut");
+  } else if (action === "export_batch") {
+    foundIds.add("export_batch");
+  } else if (action === "save_project") {
+    if (foundIds.size > 0) {
+      foundIds.add("save_ksproj_pro");
+    }
+  }
+  const features = [...foundIds].map((id) => PRO_FEATURES[id]).filter(Boolean);
+  const canStripToFreeExport = action === "export_video" && features.length > 0 && features.every((f) => f.removableForFreeExport);
+  return {
+    action,
+    requiresPro: features.length > 0,
+    canStripToFreeExport,
+    features
+  };
+}
+function getGateDisplayLabel(action) {
+  switch (action) {
+    case "export_video":
+      return "Xuất Video";
+    case "save_project":
+      return "Lưu dự án (.ksproj)";
+    case "export_adobe":
+      return "Xuất phụ đề / Adobe Premiere & AE";
+    case "export_capcut":
+      return "Xuất sang CapCut PC";
+    case "export_batch":
+      return "Xuất hàng loạt (Batch Auto-Pilot)";
+    default:
+      return "Tính năng Karamax Pro";
+  }
+}
+
+// server/local/licenseGuard.mjs
+var IS_COMMERCIAL = Boolean(false);
+var PINNED_PUBKEY_PEM = true ? "".trim() : "";
+var PINNED_ALLOWED_ORIGINS = "https://api.karamax.vn,http://127.0.0.1:4000,http://localhost:4000" ? "https://api.karamax.vn,http://127.0.0.1:4000,http://localhost:4000".split(",").map((s) => s.trim().toLowerCase()).filter(Boolean) : [];
+function b64uDecode(str) {
+  const s = String(str || "");
+  const pad = s.length % 4 === 0 ? "" : "=".repeat(4 - s.length % 4);
+  const b64 = s.replace(/-/g, "+").replace(/_/g, "/") + pad;
+  return Buffer.from(b64, "base64");
+}
+function isAllowedCommercialApiUrl(rawUrl) {
+  const clean = String(rawUrl || "").trim().replace(/\/+$/, "");
+  if (!clean) return false;
+  if (!IS_COMMERCIAL) return /^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(clean);
+  try {
+    const u = new URL(clean);
+    const origin = u.origin.toLowerCase();
+    const host = u.hostname.toLowerCase();
+    if (PINNED_ALLOWED_ORIGINS.includes(origin)) return true;
+    if (u.protocol === "https:" && (host === "karamax.vn" || host.endsWith(".karamax.vn"))) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+function verifyEd25519SignedToken(token, publicKeyPem) {
+  const effectiveKeyPem = IS_COMMERCIAL && PINNED_PUBKEY_PEM ? PINNED_PUBKEY_PEM : publicKeyPem;
+  if (!token || typeof token !== "string") {
+    return { valid: false, reason: "NO_TOKEN" };
+  }
+  if (!effectiveKeyPem || typeof effectiveKeyPem !== "string") {
+    return { valid: false, reason: "NO_PUBLIC_KEY" };
+  }
+  try {
+    const parts = token.trim().split(".");
+    if (parts.length !== 2 || !parts[0] || !parts[1]) {
+      return { valid: false, reason: "MALFORMED_TOKEN" };
+    }
+    const [encoded, sigB64] = parts;
+    const pubKey = crypto.createPublicKey(effectiveKeyPem);
+    const sigBuf = b64uDecode(sigB64);
+    const canonicalSig = sigBuf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    if (sigBuf.length !== 64 || canonicalSig !== sigB64) {
+      return { valid: false, reason: "INVALID_SIGNATURE" };
+    }
+    const ok = crypto.verify(null, Buffer.from(encoded, "utf8"), pubKey, sigBuf);
+    if (!ok) {
+      return { valid: false, reason: "INVALID_SIGNATURE" };
+    }
+    const payload = JSON.parse(b64uDecode(encoded).toString("utf8"));
+    return { valid: true, payload };
+  } catch {
+    return { valid: false, reason: "VERIFY_ERROR" };
+  }
+}
+function verifyUnpackedIntegrity(resourcesDir, publicKeyPem = "") {
+  try {
+    const intPath = path.join(resourcesDir, "integrity.json");
+    const unpackedDir = path.join(resourcesDir, "app.asar.unpacked");
+    if (!fs.existsSync(intPath)) {
+      return { valid: false, reason: "MISSING_INTEGRITY_FILE" };
+    }
+    const wrapper = JSON.parse(fs.readFileSync(intPath, "utf8"));
+    const verified = verifyEd25519SignedToken(wrapper?.signedIntegrity, publicKeyPem);
+    if (!verified.valid || verified.payload?.typ !== "kmx_unpacked_integrity") {
+      return { valid: false, reason: verified.reason || "INVALID_INTEGRITY_SIGNATURE" };
+    }
+    const expectedFiles = verified.payload.files || {};
+    for (const [relPosix, expectedSha] of Object.entries(expectedFiles)) {
+      const full = path.resolve(unpackedDir, ...relPosix.split("/"));
+      if (!full.startsWith(path.resolve(unpackedDir) + path.sep) || !fs.existsSync(full)) {
+        return { valid: false, reason: `MISSING_UNPACKED_FILE:${relPosix}` };
+      }
+      const actualSha = crypto.createHash("sha256").update(fs.readFileSync(full)).digest("hex");
+      if (actualSha !== expectedSha) {
+        return { valid: false, reason: `TAMPERED_UNPACKED_FILE:${relPosix}` };
+      }
+    }
+    const pyDir = path.join(unpackedDir, "python_worker");
+    if (fs.existsSync(pyDir)) {
+      for (const ent of fs.readdirSync(pyDir, { withFileTypes: true })) {
+        if (ent.isFile() && /\.py$/i.test(ent.name)) {
+          const key = `python_worker/${ent.name}`;
+          if (!Object.prototype.hasOwnProperty.call(expectedFiles, key)) {
+            return { valid: false, reason: `UNAUTHORIZED_PYTHON_FILE:${key}` };
+          }
+        }
+      }
+    }
+    return { valid: true, fileCount: Object.keys(expectedFiles).length };
+  } catch {
+    return { valid: false, reason: "INTEGRITY_CHECK_ERROR" };
+  }
+}
+function createLicenseGuard({ accountStore }) {
+  function isDevBypassEnabled() {
+    if (false) {
+      return false;
+    }
+    return process.env.KARASTUDIO_DEV_BYPASS_PRO === "1";
+  }
+  function verifyLocalLicense(nowMs = Date.now()) {
+    const clock = accountStore.checkAndAdvanceClock(nowMs);
+    if (clock.tampered) {
+      return {
+        valid: false,
+        isPro: false,
+        plan: "free",
+        reason: "CLOCK_ROLLBACK_DETECTED",
+        clockTampered: true,
+        driftMs: clock.driftMs,
+        offlineDaysLeft: 0
+      };
+    }
+    const token = accountStore.getLicenseToken();
+    const pubKeyPem = IS_COMMERCIAL && PINNED_PUBKEY_PEM ? PINNED_PUBKEY_PEM : accountStore.getEd25519PublicKeyPem();
+    if (!token) {
+      return {
+        valid: false,
+        isPro: false,
+        plan: "free",
+        reason: "NO_LICENSE_TOKEN",
+        clockTampered: false,
+        offlineDaysLeft: 0
+      };
+    }
+    const res = verifyEd25519SignedToken(token, pubKeyPem);
+    if (!res.valid || !res.payload) {
+      return {
+        valid: false,
+        isPro: false,
+        plan: "free",
+        reason: res.reason || "INVALID_SIGNATURE",
+        clockTampered: false,
+        offlineDaysLeft: 0
+      };
+    }
+    const p = res.payload;
+    if (p.ver !== 1 || p.typ !== "kmx_license") {
+      return {
+        valid: false,
+        isPro: false,
+        plan: "free",
+        reason: "INVALID_TOKEN_TYPE",
+        clockTampered: false,
+        offlineDaysLeft: 0
+      };
+    }
+    const expectedDevice = accountStore.getDeviceHash();
+    if (!p.deviceHash || String(p.deviceHash) !== String(expectedDevice)) {
+      return {
+        valid: false,
+        isPro: false,
+        plan: "free",
+        reason: "DEVICE_MISMATCH",
+        clockTampered: false,
+        offlineDaysLeft: 0
+      };
+    }
+    const nowSec = Math.floor(nowMs / 1e3);
+    const offlineValidUntil = Number(p.offlineValidUntil || 0);
+    if (!Number.isFinite(offlineValidUntil) || nowSec > offlineValidUntil) {
+      return {
+        valid: false,
+        isPro: false,
+        plan: "free",
+        reason: "OFFLINE_GRACE_EXPIRED",
+        email: p.email || null,
+        planExpiresAt: p.planExpiresAt || null,
+        offlineValidUntil,
+        clockTampered: false,
+        offlineDaysLeft: 0
+      };
+    }
+    const proActive = isProPlanActive(p.plan, p.planExpiresAt, nowMs);
+    const offlineDaysLeft = Math.max(0, Number(((offlineValidUntil - nowSec) / 86400).toFixed(1)));
+    return {
+      valid: true,
+      isPro: proActive,
+      plan: proActive ? String(p.plan).toLowerCase() : "free",
+      email: p.email || null,
+      sub: p.sub || null,
+      planExpiresAt: p.planExpiresAt || null,
+      offlineValidUntil,
+      offlineDaysLeft,
+      reason: proActive ? "OK" : "FREE_PLAN",
+      clockTampered: false
+    };
+  }
+  function verifyAiReceipt(receiptToken) {
+    const pubKeyPem = IS_COMMERCIAL && PINNED_PUBKEY_PEM ? PINNED_PUBKEY_PEM : accountStore.getEd25519PublicKeyPem();
+    const res = verifyEd25519SignedToken(receiptToken, pubKeyPem);
+    if (!res.valid || res.payload?.typ !== "kmx_ai_receipt") {
+      return { valid: false, reason: res.reason || "INVALID_AI_RECEIPT" };
+    }
+    return { valid: true, payload: res.payload };
+  }
+  function evaluateOutputGate({
+    action = "export_video",
+    project = {},
+    subtitleStyle = null,
+    exportConfig = {},
+    allowFreeWatermark = false,
+    mediaKeys = null,
+    nowMs = Date.now()
+  } = {}) {
+    if (isDevBypassEnabled()) {
+      return {
+        allowed: true,
+        isPro: true,
+        plan: "pro",
+        action,
+        gateLabel: getGateDisplayLabel(action),
+        requiresPro: false,
+        canStripToFreeExport: false,
+        forceWatermark: false,
+        features: [],
+        statusCode: 200,
+        code: "OK",
+        license: { valid: true, isPro: true, plan: "pro", reason: "DEV_BYPASS" }
+      };
+    }
+    const license = verifyLocalLicense(nowMs);
+    if (license.isPro) {
+      return {
+        allowed: true,
+        isPro: true,
+        plan: license.plan,
+        action,
+        gateLabel: getGateDisplayLabel(action),
+        requiresPro: false,
+        canStripToFreeExport: false,
+        forceWatermark: false,
+        features: [],
+        statusCode: 200,
+        code: "OK",
+        license
+      };
+    }
+    const lookupKeys = mediaKeys || {
+      projectId: project?.id || "",
+      vocalsPath: project?.vocalsPath || project?.currentVideo?.vocalsPath || "",
+      videoPath: project?.videoPath || project?.currentVideo?.filePath || "",
+      songTitle: project?.songTitle || project?.name || ""
+    };
+    const recordedAi = accountStore.findAiUsage(lookupKeys);
+    const mergedProMeta = {
+      ...project?.proMeta || {},
+      ...recordedAi ? { usedAiSync: true, aiReceipt: recordedAi.aiReceipt || project?.proMeta?.aiReceipt || "local_ai" } : {}
+    };
+    const effectiveProject = {
+      ...project || {},
+      proMeta: mergedProMeta
+    };
+    const report = detectUsedProFeatures({
+      project: effectiveProject,
+      subtitleStyle,
+      exportConfig,
+      action,
+      allowFreeWatermark
+    });
+    const allowed = !report.requiresPro;
+    return {
+      allowed,
+      isPro: false,
+      plan: "free",
+      action,
+      gateLabel: getGateDisplayLabel(action),
+      requiresPro: report.requiresPro,
+      canStripToFreeExport: report.canStripToFreeExport,
+      forceWatermark: action === "export_video" && allowed,
+      features: report.features,
+      statusCode: allowed ? 200 : 402,
+      code: allowed ? "OK" : "PRO_REQUIRED",
+      license
+    };
+  }
+  function enforceOutputGate(res, evaluation) {
+    if (evaluation.allowed) return true;
+    const names = (evaluation.features || []).map((f) => f.label).join(", ");
+    const msg = evaluation.license?.clockTampered ? "Phát hiện đồng hồ hệ thống bị chỉnh lùi. Vui lòng đồng bộ lại giờ Windows và làm mới bản quyền." : `Tính năng yêu cầu gói Karamax Pro (${evaluation.gateLabel}): ${names || "Gói Pro"}.`;
+    res.status(402).json({
+      ok: false,
+      success: false,
+      code: "PRO_REQUIRED",
+      action: evaluation.action,
+      gateLabel: evaluation.gateLabel,
+      requiresPro: true,
+      canStripToFreeExport: Boolean(evaluation.canStripToFreeExport),
+      features: evaluation.features || [],
+      licenseReason: evaluation.license?.reason || "FREE_PLAN",
+      clockTampered: Boolean(evaluation.license?.clockTampered),
+      error: msg,
+      message: msg
+    });
+    return false;
+  }
+  return {
+    verifyLocalLicense,
+    verifyAiReceipt,
+    evaluateOutputGate,
+    enforceOutputGate
+  };
+}
+
+// server/local/secretStore.mjs
+import crypto2 from "crypto";
+import fs2 from "fs";
+import path2 from "path";
 var ENC_PREFIX = "enc:v1:";
 function getMasterKeyBuffer() {
   const raw = String(process.env.KARASTUDIO_SECRET_KEY || "").trim();
@@ -24,7 +520,7 @@ function getMasterKeyBuffer() {
   if (/^[0-9a-fA-F]{64}$/.test(raw)) {
     return Buffer.from(raw, "hex");
   }
-  return crypto.createHash("sha256").update(raw, "utf8").digest();
+  return crypto2.createHash("sha256").update(raw, "utf8").digest();
 }
 function hasMasterSecretKey() {
   return getMasterKeyBuffer() !== null;
@@ -38,8 +534,8 @@ function encryptSecretValue(plaintext) {
   if (isEncryptedSecret(str)) return str;
   const key = getMasterKeyBuffer();
   if (!key) return str;
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const iv = crypto2.randomBytes(12);
+  const cipher = crypto2.createCipheriv("aes-256-gcm", key, iv);
   const encrypted = Buffer.concat([cipher.update(str, "utf8"), cipher.final()]);
   const tag = cipher.getAuthTag();
   return `${ENC_PREFIX}${iv.toString("base64")}:${tag.toString("base64")}:${encrypted.toString("base64")}`;
@@ -56,7 +552,7 @@ function decryptSecretValue(stored) {
     const iv = Buffer.from(parts[0], "base64");
     const tag = Buffer.from(parts[1], "base64");
     const ciphertext = Buffer.from(parts[2], "base64");
-    const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+    const decipher = crypto2.createDecipheriv("aes-256-gcm", key, iv);
     decipher.setAuthTag(tag);
     const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
     return decrypted.toString("utf8");
@@ -65,14 +561,16 @@ function decryptSecretValue(stored) {
   }
 }
 function writeFileAtomicUtf8(targetPath, content) {
-  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  fs2.mkdirSync(path2.dirname(targetPath), { recursive: true });
   const clean = typeof content === "string" && content.charCodeAt(0) === 65279 ? content.slice(1) : content;
   const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`;
-  fs.writeFileSync(tmpPath, clean, "utf8");
-  fs.renameSync(tmpPath, targetPath);
+  fs2.writeFileSync(tmpPath, clean, "utf8");
+  fs2.renameSync(tmpPath, targetPath);
 }
 
 // server/local/accountStore.mjs
+var IS_COMMERCIAL_STORE = Boolean(false);
+var DEFAULT_COMMERCIAL_CLOUD_URL = "https://api.karamax.vn" ? "https://api.karamax.vn" : "https://api.karamax.vn";
 var MAX_CLOCK_ROLLBACK_TOLERANCE_MS = 5 * 60 * 1e3;
 var CLOCK_PERSIST_INTERVAL_MS = 15 * 1e3;
 var MAX_AI_RECEIPT_ENTRIES = 80;
@@ -80,20 +578,20 @@ function normalizeMediaKey(raw) {
   const s = String(raw || "").trim();
   if (!s) return "";
   if (/[\\/]/.test(s)) {
-    return path2.basename(s).toLowerCase().replace(/\.(mp4|mov|mkv|webm|wav|flac|mp3|m4a|aac|ogg)$/i, "").trim();
+    return path3.basename(s).toLowerCase().replace(/\.(mp4|mov|mkv|webm|wav|flac|mp3|m4a|aac|ogg)$/i, "").trim();
   }
   return s.toLowerCase().replace(/\s+/g, " ").trim();
 }
 function readOrCreateDeviceSalt(dataRoot) {
-  const saltPath = path2.join(dataRoot, ".device_id");
+  const saltPath = path3.join(dataRoot, ".device_id");
   try {
-    if (fs2.existsSync(saltPath)) {
-      const existing = fs2.readFileSync(saltPath, "utf8").trim();
+    if (fs3.existsSync(saltPath)) {
+      const existing = fs3.readFileSync(saltPath, "utf8").trim();
       if (/^[a-f0-9]{32,64}$/i.test(existing)) return existing;
     }
   } catch {
   }
-  const fresh = crypto2.randomBytes(24).toString("hex");
+  const fresh = crypto3.randomBytes(24).toString("hex");
   try {
     writeFileAtomicUtf8(saltPath, fresh);
   } catch {
@@ -113,10 +611,10 @@ function computeDeviceHash(dataRoot) {
     gpuFp,
     salt
   ].join("|");
-  return crypto2.createHash("sha256").update(raw, "utf8").digest("hex");
+  return crypto3.createHash("sha256").update(raw, "utf8").digest("hex");
 }
 function createAccountStore({ dataRoot, loadConfig }) {
-  const accountPath = path2.join(dataRoot, "account.json");
+  const accountPath = path3.join(dataRoot, "account.json");
   const deviceHash = computeDeviceHash(dataRoot);
   const deviceName = `${os.hostname() || "Windows PC"} (${os.platform()})`.slice(0, 80);
   let state = {
@@ -132,8 +630,8 @@ function createAccountStore({ dataRoot, loadConfig }) {
   };
   function loadFromDisk() {
     try {
-      if (!fs2.existsSync(accountPath)) return;
-      const disk = JSON.parse(fs2.readFileSync(accountPath, "utf8"));
+      if (!fs3.existsSync(accountPath)) return;
+      const disk = JSON.parse(fs3.readFileSync(accountPath, "utf8"));
       if (!disk || typeof disk !== "object") return;
       const decryptedAccess = decryptSecretValue(String(disk.accessToken || ""));
       const decryptedClockStr = decryptSecretValue(String(disk.maxSeenUtcEnc || ""));
@@ -174,6 +672,17 @@ function createAccountStore({ dataRoot, loadConfig }) {
   }
   loadFromDisk();
   function getCloudApiUrl() {
+    if (IS_COMMERCIAL_STORE) {
+      if (state.cloudApiUrl && isAllowedCommercialApiUrl(state.cloudApiUrl)) {
+        return state.cloudApiUrl.replace(/\/+$/, "");
+      }
+      const cfg2 = typeof loadConfig === "function" ? loadConfig() : {};
+      const cfgUrl2 = String(cfg2?.cloudApiUrl || "").trim();
+      if (cfgUrl2 && isAllowedCommercialApiUrl(cfgUrl2)) {
+        return cfgUrl2.replace(/\/+$/, "");
+      }
+      return DEFAULT_COMMERCIAL_CLOUD_URL.replace(/\/+$/, "");
+    }
     const envUrl = String(process.env.KARASTUDIO_CLOUD_API_URL || "").trim();
     if (envUrl) return envUrl.replace(/\/+$/, "");
     if (state.cloudApiUrl) return state.cloudApiUrl.replace(/\/+$/, "");
@@ -187,16 +696,22 @@ function createAccountStore({ dataRoot, loadConfig }) {
     if (clean && !/^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(clean)) {
       throw new Error("URL máy chủ không hợp lệ (cần bắt đầu bằng http:// hoặc https://).");
     }
+    if (IS_COMMERCIAL_STORE && clean && !isAllowedCommercialApiUrl(clean)) {
+      throw new Error("Địa chỉ máy chủ không thuộc hệ thống Karamax chính thức.");
+    }
     state.cloudApiUrl = clean;
     saveToDisk();
     return getCloudApiUrl();
   }
   function getEd25519PublicKeyPem() {
-    const envPem = String(process.env.KARASTUDIO_LICENSE_PUBLIC_KEY_PEM || "").replace(/\\n/g, "\n").trim();
-    if (envPem) return envPem;
+    if (!IS_COMMERCIAL_STORE) {
+      const envPem = String(process.env.KARASTUDIO_LICENSE_PUBLIC_KEY_PEM || "").replace(/\\n/g, "\n").trim();
+      if (envPem) return envPem;
+    }
     return String(state.ed25519PublicKeyPem || "").trim();
   }
   function setEd25519PublicKeyPem(pem) {
+    if (IS_COMMERCIAL_STORE) return;
     const clean = String(pem || "").replace(/\\n/g, "\n").trim();
     if (clean && clean !== state.ed25519PublicKeyPem) {
       state.ed25519PublicKeyPem = clean;
@@ -2034,7 +2549,7 @@ function formatTextForFont(text, fontName) {
 }
 
 // server/local/fonts.mjs
-import crypto3 from "crypto";
+import crypto32 from "crypto";
 import fs8 from "fs";
 import os2 from "os";
 import path9 from "path";
@@ -2146,7 +2661,7 @@ function readFontMetadata(filePath) {
   }
 }
 function makeFontId(absPath) {
-  return crypto3.createHash("sha1").update(absPath.toLowerCase()).digest("hex").slice(0, 14);
+  return crypto32.createHash("sha1").update(absPath.toLowerCase()).digest("hex").slice(0, 14);
 }
 function getSystemFontDirs() {
   if (process.platform === "win32") {
@@ -2457,8 +2972,8 @@ function isWhisperHyphenOrVocalizationGibberish(sub) {
 
 // server/local/geminiAudioAligner.mjs
 import { execFileSync, spawn } from "child_process";
-import fs3 from "fs";
-import path3 from "path";
+import fs4 from "fs";
+import path4 from "path";
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -2579,14 +3094,14 @@ function tokenizeWords(text) {
 }
 function readAudioDurationSec(audioPath) {
   try {
-    const fd = fs3.openSync(audioPath, "r");
+    const fd = fs4.openSync(audioPath, "r");
     const hdr = Buffer.alloc(64);
-    const bytesRead = fs3.readSync(fd, hdr, 0, 64, 0);
-    fs3.closeSync(fd);
+    const bytesRead = fs4.readSync(fd, hdr, 0, 64, 0);
+    fs4.closeSync(fd);
     if (bytesRead >= 44 && hdr.toString("ascii", 0, 4) === "RIFF" && hdr.toString("ascii", 8, 12) === "WAVE") {
       const byteRate = hdr.readUInt32LE(28);
       if (byteRate >= 1e3) {
-        const totalSize = fs3.statSync(audioPath).size;
+        const totalSize = fs4.statSync(audioPath).size;
         return Math.max(0, (totalSize - 44) / byteRate);
       }
     }
@@ -2624,7 +3139,7 @@ async function sliceCompressAudioForGemini(inputPath, outputMp3Path, startSec, d
   return new Promise((resolve) => {
     const proc = spawn(ffmpegBin, args, { windowsHide: true });
     proc.on("error", () => resolve(false));
-    proc.on("close", (code) => resolve(code === 0 && fs3.existsSync(outputMp3Path)));
+    proc.on("close", (code) => resolve(code === 0 && fs4.existsSync(outputMp3Path)));
   });
 }
 function parseGeminiAlignedResponse(rawText, maxDurationSec) {
@@ -2971,7 +3486,7 @@ async function alignVocalsWithGeminiAudio(options) {
   if (!trimmedKey) {
     throw new Error("Chưa nhập Gemini API Key trong cấu hình AI & Beat.");
   }
-  if (!vocalsPath || !fs3.existsSync(vocalsPath)) {
+  if (!vocalsPath || !fs4.existsSync(vocalsPath)) {
     throw new Error("Không tìm thấy file giọng hát (vocals) để gửi lên Gemini Audio.");
   }
   const totalDur = readAudioDurationSec(vocalsPath);
@@ -2979,15 +3494,15 @@ async function alignVocalsWithGeminiAudio(options) {
   const tmpFiles = [];
   try {
     if (totalDur <= 55) {
-      const mp3Path = path3.join(tempDir, `gemini_vocals_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.mp3`);
+      const mp3Path = path4.join(tempDir, `gemini_vocals_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.mp3`);
       tmpFiles.push(mp3Path);
       onProgress?.(22, "Đang nén nhẹ giọng hát (48kbps MP3) cho Gemini Audio...");
       const ok = await sliceCompressAudioForGemini(vocalsPath, mp3Path, void 0, void 0, ffmpegBin);
       const uploadPath = ok ? mp3Path : vocalsPath;
-      const ext = path3.extname(vocalsPath).toLowerCase();
+      const ext = path4.extname(vocalsPath).toLowerCase();
       const rawMime = ext === ".flac" ? "audio/flac" : ext === ".mp3" ? "audio/mp3" : ext === ".ogg" ? "audio/ogg" : ext === ".m4a" ? "audio/mp4" : "audio/wav";
       const mimeType = ok ? "audio/mp3" : rawMime;
-      const audioBuf = fs3.readFileSync(uploadPath);
+      const audioBuf = fs4.readFileSync(uploadPath);
       onProgress?.(40, `Đang gửi giọng hát lên ${modelChain[0]} nghe...`);
       const prompt = buildGeminiAlignmentPrompt(effectiveRef, songHint, totalDur > 0 ? totalDur : void 0);
       const res = await callGeminiOnAudioBuffer({
@@ -3025,19 +3540,19 @@ async function alignVocalsWithGeminiAudio(options) {
     onProgress?.(22, `Đang chia giọng hát thành ${chunks.length} đoạn 45s nối gối (chống đứt câu & lệch mốc)...`);
     const chunkBuffers = [];
     for (const c of chunks) {
-      const mp3Path = path3.join(
+      const mp3Path = path4.join(
         tempDir,
         `gemini_chunk_${Date.now()}_${c.idx}_${Math.random().toString(36).slice(2, 5)}.mp3`
       );
       tmpFiles.push(mp3Path);
       const ok = await sliceCompressAudioForGemini(vocalsPath, mp3Path, c.startSec, c.durSec, ffmpegBin);
-      if (ok && fs3.existsSync(mp3Path)) {
+      if (ok && fs4.existsSync(mp3Path)) {
         chunkBuffers.push({
           startSec: c.startSec,
           durSec: c.durSec,
           keepMin: c.keepMin,
           keepMax: c.keepMax,
-          buf: fs3.readFileSync(mp3Path),
+          buf: fs4.readFileSync(mp3Path),
           mimeType: "audio/mp3"
         });
       }
@@ -3095,7 +3610,7 @@ async function alignVocalsWithGeminiAudio(options) {
   } finally {
     for (const fp of tmpFiles) {
       try {
-        if (fs3.existsSync(fp)) fs3.unlinkSync(fp);
+        if (fs4.existsSync(fp)) fs4.unlinkSync(fp);
       } catch {
       }
     }
@@ -3114,7 +3629,7 @@ async function rescueVocalHolesWithGemini(options) {
     onProgress
   } = options;
   const trimmedKey = (apiKey || "").trim();
-  if (!trimmedKey || !vocalsPath || !fs3.existsSync(vocalsPath) || !Array.isArray(holes) || holes.length === 0) {
+  if (!trimmedKey || !vocalsPath || !fs4.existsSync(vocalsPath) || !Array.isArray(holes) || holes.length === 0) {
     return { lines: [], clips: [], modelUsed: resolveActiveGeminiModel(model), rescuedClips: 0 };
   }
   const totalDur = readAudioDurationSec(vocalsPath);
@@ -3152,14 +3667,14 @@ async function rescueVocalHolesWithGemini(options) {
     onProgress?.(72, `Gemini cứu viện ${selectedClips.length} đoạn giọng hát bị mờ...`);
     const clipTasks = selectedClips.map(async (clip, idx) => {
       const durSec = Math.max(1, clip.endSec - clip.startSec);
-      const mp3Path = path3.join(
+      const mp3Path = path4.join(
         tempDir,
         `gemini_rescue_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}.mp3`
       );
       tmpFiles.push(mp3Path);
       const ok = await sliceCompressAudioForGemini(vocalsPath, mp3Path, clip.startSec, durSec, ffmpegBin);
-      if (!ok || !fs3.existsSync(mp3Path)) return { clip, rawLines: [] };
-      const buf = fs3.readFileSync(mp3Path);
+      if (!ok || !fs4.existsSync(mp3Path)) return { clip, rawLines: [] };
+      const buf = fs4.readFileSync(mp3Path);
       const prompt = buildGeminiAlignmentPrompt(referenceLyrics, songHint, durSec, {
         prevText: clip.prevText,
         nextText: clip.nextText
@@ -3199,7 +3714,7 @@ async function rescueVocalHolesWithGemini(options) {
   } finally {
     for (const fp of tmpFiles) {
       try {
-        if (fs3.existsSync(fp)) fs3.unlinkSync(fp);
+        if (fs4.existsSync(fp)) fs4.unlinkSync(fp);
       } catch {
       }
     }
@@ -3520,465 +4035,34 @@ function invalidateHardwareCache(tempDir = "") {
   }
 }
 
-// server/local/licenseGuard.mjs
-import crypto4 from "crypto";
-
-// shared/entitlementPolicy.mjs
-var PRO_FEATURES = Object.freeze({
-  ai_sync_pro: Object.freeze({
-    id: "ai_sync_pro",
-    label: "Canh lời AI tự động (Karamax Sync)",
-    category: "ai",
-    removableForFreeExport: false
-  }),
-  export_4k_2k: Object.freeze({
-    id: "export_4k_2k",
-    label: "Xuất video độ phân giải cao (2K / 4K)",
-    category: "export",
-    removableForFreeExport: true
-  }),
-  export_60fps: Object.freeze({
-    id: "export_60fps",
-    label: "Xuất video siêu mượt 60fps",
-    category: "export",
-    removableForFreeExport: true
-  }),
-  export_alpha_mov: Object.freeze({
-    id: "export_alpha_mov",
-    label: "Xuất video nền trong suốt (Alpha ProRes / QTRLE)",
-    category: "export",
-    removableForFreeExport: true
-  }),
-  no_watermark: Object.freeze({
-    id: "no_watermark",
-    label: "Xuất video sạch không hình mờ Karamax",
-    category: "export",
-    removableForFreeExport: true
-  }),
-  export_adobe_nle: Object.freeze({
-    id: "export_adobe_nle",
-    label: "Xuất phụ đề / sang Adobe Premiere & AE (.KMX / .KAX / .ASS)",
-    category: "nle",
-    removableForFreeExport: false
-  }),
-  export_capcut: Object.freeze({
-    id: "export_capcut",
-    label: "Xuất dự án sang CapCut PC",
-    category: "nle",
-    removableForFreeExport: false
-  }),
-  export_batch: Object.freeze({
-    id: "export_batch",
-    label: "Sản xuất hàng loạt (Batch Auto-Pilot)",
-    category: "export",
-    removableForFreeExport: false
-  }),
-  pro_intro_card: Object.freeze({
-    id: "pro_intro_card",
-    label: "Thẻ tiêu đề / Bìa giới thiệu chuyên nghiệp",
-    category: "style",
-    removableForFreeExport: true
-  }),
-  pro_blend_effects: Object.freeze({
-    id: "pro_blend_effects",
-    label: "Hòa trộn màu & Hiệu ứng chuyển cảnh nâng cao",
-    category: "style",
-    removableForFreeExport: true
-  }),
-  pro_decorations: Object.freeze({
-    id: "pro_decorations",
-    label: "Phổ sóng nhạc / Thanh tiến trình / Đồng hồ chạy",
-    category: "style",
-    removableForFreeExport: true
-  }),
-  pro_vip_template: Object.freeze({
-    id: "pro_vip_template",
-    label: "Mẫu Karaoke VIP (Template Pro)",
-    category: "template",
-    removableForFreeExport: true
-  }),
-  save_ksproj_pro: Object.freeze({
-    id: "save_ksproj_pro",
-    label: "Lưu tệp dự án .ksproj chứa tính năng Pro",
-    category: "project",
-    removableForFreeExport: false
-  })
-});
-var FREE_EXPORT_LIMITS = Object.freeze({
-  maxResolution: "1080p",
-  maxFps: 30,
-  allowedFormats: Object.freeze(["mp4_h264", "mp4_hevc"]),
-  requireKaramaxWatermark: true
-});
-function isProPlanActive(plan, planExpiresAt = null, nowMs = Date.now()) {
-  const p = String(plan || "free").toLowerCase();
-  if (p !== "pro" && p !== "studio") return false;
-  if (!planExpiresAt) return true;
-  const expMs = typeof planExpiresAt === "number" ? planExpiresAt : new Date(planExpiresAt).getTime();
-  return Number.isFinite(expMs) && expMs > nowMs;
-}
-function isHighRes(exportConfig = {}) {
-  const r = String(exportConfig.resolution || "").toLowerCase();
-  if (r.includes("4k") || r.includes("2160") || r.includes("2k") || r.includes("1440")) return true;
-  const w = Number(exportConfig.customWidth || exportConfig.width || 0);
-  const h = Number(exportConfig.customHeight || exportConfig.height || 0);
-  if (w > 0 && h > 0) {
-    const longSide = Math.max(w, h);
-    const shortSide = Math.min(w, h);
-    if (longSide > 1920 || shortSide > 1080) return true;
-  }
-  return false;
-}
-function isAlphaFormat(exportConfig = {}) {
-  if (exportConfig.alphaMode === true) return true;
-  const fm = String(exportConfig.formatMode || exportConfig.alphaCodec || exportConfig.format || "mp4_h264").toLowerCase();
-  return fm.includes("alpha") || fm.includes("prores") || fm.includes("qtrle");
-}
-function detectUsedProFeatures({
-  project = {},
-  subtitleStyle = null,
-  exportConfig = {},
-  action = "export_video",
-  allowFreeWatermark = false
-} = {}) {
-  const style = subtitleStyle || project.subtitleStyle || {};
-  const kmx = style?.karamax || {};
-  const decor = kmx.decoration || {};
-  const eff = kmx.effects || {};
-  const sub = kmx.subtitle || {};
-  const proMeta = project.proMeta || style.proMeta || {};
-  const foundIds = /* @__PURE__ */ new Set();
-  if (proMeta.usedAiSync || Boolean(proMeta.aiReceipt)) {
-    foundIds.add("ai_sync_pro");
-  }
-  if (style.showIntroCard) {
-    foundIds.add("pro_intro_card");
-  }
-  if (eff.blendMode && String(eff.blendMode).toLowerCase() !== "normal" || sub.blendMode && String(sub.blendMode).toLowerCase() !== "normal" || Boolean(eff.transitionEnabled) || Boolean(eff.transformEnabled)) {
-    foundIds.add("pro_blend_effects");
-  }
-  if (Boolean(decor.spectrumEnabled) || Boolean(decor.progressBarEnabled) || Boolean(decor.timecodeEnabled)) {
-    foundIds.add("pro_decorations");
-  }
-  if (proMeta.templateTier === "pro" || proMeta.templateTier === "studio") {
-    foundIds.add("pro_vip_template");
-  }
-  if (action === "export_video") {
-    if (isHighRes(exportConfig)) foundIds.add("export_4k_2k");
-    if (Number(exportConfig.fps) > FREE_EXPORT_LIMITS.maxFps) foundIds.add("export_60fps");
-    if (isAlphaFormat(exportConfig)) foundIds.add("export_alpha_mov");
-    if (!allowFreeWatermark && !exportConfig.forceKaramaxFreeWatermark) {
-      foundIds.add("no_watermark");
-    }
-  } else if (action === "export_adobe") {
-    foundIds.add("export_adobe_nle");
-  } else if (action === "export_capcut") {
-    foundIds.add("export_capcut");
-  } else if (action === "export_batch") {
-    foundIds.add("export_batch");
-  } else if (action === "save_project") {
-    if (foundIds.size > 0) {
-      foundIds.add("save_ksproj_pro");
-    }
-  }
-  const features = [...foundIds].map((id) => PRO_FEATURES[id]).filter(Boolean);
-  const canStripToFreeExport = action === "export_video" && features.length > 0 && features.every((f) => f.removableForFreeExport);
-  return {
-    action,
-    requiresPro: features.length > 0,
-    canStripToFreeExport,
-    features
-  };
-}
-function getGateDisplayLabel(action) {
-  switch (action) {
-    case "export_video":
-      return "Xuất Video";
-    case "save_project":
-      return "Lưu dự án (.ksproj)";
-    case "export_adobe":
-      return "Xuất phụ đề / Adobe Premiere & AE";
-    case "export_capcut":
-      return "Xuất sang CapCut PC";
-    case "export_batch":
-      return "Xuất hàng loạt (Batch Auto-Pilot)";
-    default:
-      return "Tính năng Karamax Pro";
-  }
-}
-
-// server/local/licenseGuard.mjs
-function b64uDecode(str) {
-  const s = String(str || "");
-  const pad = s.length % 4 === 0 ? "" : "=".repeat(4 - s.length % 4);
-  const b64 = s.replace(/-/g, "+").replace(/_/g, "/") + pad;
-  return Buffer.from(b64, "base64");
-}
-function verifyEd25519SignedToken(token, publicKeyPem) {
-  if (!token || typeof token !== "string") {
-    return { valid: false, reason: "NO_TOKEN" };
-  }
-  if (!publicKeyPem || typeof publicKeyPem !== "string") {
-    return { valid: false, reason: "NO_PUBLIC_KEY" };
-  }
-  try {
-    const parts = token.trim().split(".");
-    if (parts.length !== 2 || !parts[0] || !parts[1]) {
-      return { valid: false, reason: "MALFORMED_TOKEN" };
-    }
-    const [encoded, sigB64] = parts;
-    const pubKey = crypto4.createPublicKey(publicKeyPem);
-    const sigBuf = b64uDecode(sigB64);
-    const canonicalSig = sigBuf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-    if (sigBuf.length !== 64 || canonicalSig !== sigB64) {
-      return { valid: false, reason: "INVALID_SIGNATURE" };
-    }
-    const ok = crypto4.verify(null, Buffer.from(encoded, "utf8"), pubKey, sigBuf);
-    if (!ok) {
-      return { valid: false, reason: "INVALID_SIGNATURE" };
-    }
-    const payload = JSON.parse(b64uDecode(encoded).toString("utf8"));
-    return { valid: true, payload };
-  } catch {
-    return { valid: false, reason: "VERIFY_ERROR" };
-  }
-}
-function createLicenseGuard({ accountStore }) {
-  function isDevBypassEnabled() {
-    return process.env.KARASTUDIO_DEV_BYPASS_PRO === "1";
-  }
-  function verifyLocalLicense(nowMs = Date.now()) {
-    const clock = accountStore.checkAndAdvanceClock(nowMs);
-    if (clock.tampered) {
-      return {
-        valid: false,
-        isPro: false,
-        plan: "free",
-        reason: "CLOCK_ROLLBACK_DETECTED",
-        clockTampered: true,
-        driftMs: clock.driftMs,
-        offlineDaysLeft: 0
-      };
-    }
-    const token = accountStore.getLicenseToken();
-    const pubKeyPem = accountStore.getEd25519PublicKeyPem();
-    if (!token) {
-      return {
-        valid: false,
-        isPro: false,
-        plan: "free",
-        reason: "NO_LICENSE_TOKEN",
-        clockTampered: false,
-        offlineDaysLeft: 0
-      };
-    }
-    const res = verifyEd25519SignedToken(token, pubKeyPem);
-    if (!res.valid || !res.payload) {
-      return {
-        valid: false,
-        isPro: false,
-        plan: "free",
-        reason: res.reason || "INVALID_SIGNATURE",
-        clockTampered: false,
-        offlineDaysLeft: 0
-      };
-    }
-    const p = res.payload;
-    if (p.ver !== 1 || p.typ !== "kmx_license") {
-      return {
-        valid: false,
-        isPro: false,
-        plan: "free",
-        reason: "INVALID_TOKEN_TYPE",
-        clockTampered: false,
-        offlineDaysLeft: 0
-      };
-    }
-    const expectedDevice = accountStore.getDeviceHash();
-    if (!p.deviceHash || String(p.deviceHash) !== String(expectedDevice)) {
-      return {
-        valid: false,
-        isPro: false,
-        plan: "free",
-        reason: "DEVICE_MISMATCH",
-        clockTampered: false,
-        offlineDaysLeft: 0
-      };
-    }
-    const nowSec = Math.floor(nowMs / 1e3);
-    const offlineValidUntil = Number(p.offlineValidUntil || 0);
-    if (!Number.isFinite(offlineValidUntil) || nowSec > offlineValidUntil) {
-      return {
-        valid: false,
-        isPro: false,
-        plan: "free",
-        reason: "OFFLINE_GRACE_EXPIRED",
-        email: p.email || null,
-        planExpiresAt: p.planExpiresAt || null,
-        offlineValidUntil,
-        clockTampered: false,
-        offlineDaysLeft: 0
-      };
-    }
-    const proActive = isProPlanActive(p.plan, p.planExpiresAt, nowMs);
-    const offlineDaysLeft = Math.max(0, Number(((offlineValidUntil - nowSec) / 86400).toFixed(1)));
-    return {
-      valid: true,
-      isPro: proActive,
-      plan: proActive ? String(p.plan).toLowerCase() : "free",
-      email: p.email || null,
-      sub: p.sub || null,
-      planExpiresAt: p.planExpiresAt || null,
-      offlineValidUntil,
-      offlineDaysLeft,
-      reason: proActive ? "OK" : "FREE_PLAN",
-      clockTampered: false
-    };
-  }
-  function verifyAiReceipt(receiptToken) {
-    const pubKeyPem = accountStore.getEd25519PublicKeyPem();
-    const res = verifyEd25519SignedToken(receiptToken, pubKeyPem);
-    if (!res.valid || res.payload?.typ !== "kmx_ai_receipt") {
-      return { valid: false, reason: res.reason || "INVALID_AI_RECEIPT" };
-    }
-    return { valid: true, payload: res.payload };
-  }
-  function evaluateOutputGate({
-    action = "export_video",
-    project = {},
-    subtitleStyle = null,
-    exportConfig = {},
-    allowFreeWatermark = false,
-    mediaKeys = null,
-    nowMs = Date.now()
-  } = {}) {
-    if (isDevBypassEnabled()) {
-      return {
-        allowed: true,
-        isPro: true,
-        plan: "pro",
-        action,
-        gateLabel: getGateDisplayLabel(action),
-        requiresPro: false,
-        canStripToFreeExport: false,
-        forceWatermark: false,
-        features: [],
-        statusCode: 200,
-        code: "OK",
-        license: { valid: true, isPro: true, plan: "pro", reason: "DEV_BYPASS" }
-      };
-    }
-    const license = verifyLocalLicense(nowMs);
-    if (license.isPro) {
-      return {
-        allowed: true,
-        isPro: true,
-        plan: license.plan,
-        action,
-        gateLabel: getGateDisplayLabel(action),
-        requiresPro: false,
-        canStripToFreeExport: false,
-        forceWatermark: false,
-        features: [],
-        statusCode: 200,
-        code: "OK",
-        license
-      };
-    }
-    const lookupKeys = mediaKeys || {
-      projectId: project?.id || "",
-      vocalsPath: project?.vocalsPath || project?.currentVideo?.vocalsPath || "",
-      videoPath: project?.videoPath || project?.currentVideo?.filePath || "",
-      songTitle: project?.songTitle || project?.name || ""
-    };
-    const recordedAi = accountStore.findAiUsage(lookupKeys);
-    const mergedProMeta = {
-      ...project?.proMeta || {},
-      ...recordedAi ? { usedAiSync: true, aiReceipt: recordedAi.aiReceipt || project?.proMeta?.aiReceipt || "local_ai" } : {}
-    };
-    const effectiveProject = {
-      ...project || {},
-      proMeta: mergedProMeta
-    };
-    const report = detectUsedProFeatures({
-      project: effectiveProject,
-      subtitleStyle,
-      exportConfig,
-      action,
-      allowFreeWatermark
-    });
-    const allowed = !report.requiresPro;
-    return {
-      allowed,
-      isPro: false,
-      plan: "free",
-      action,
-      gateLabel: getGateDisplayLabel(action),
-      requiresPro: report.requiresPro,
-      canStripToFreeExport: report.canStripToFreeExport,
-      forceWatermark: action === "export_video" && allowed,
-      features: report.features,
-      statusCode: allowed ? 200 : 402,
-      code: allowed ? "OK" : "PRO_REQUIRED",
-      license
-    };
-  }
-  function enforceOutputGate(res, evaluation) {
-    if (evaluation.allowed) return true;
-    const names = (evaluation.features || []).map((f) => f.label).join(", ");
-    const msg = evaluation.license?.clockTampered ? "Phát hiện đồng hồ hệ thống bị chỉnh lùi. Vui lòng đồng bộ lại giờ Windows và làm mới bản quyền." : `Tính năng yêu cầu gói Karamax Pro (${evaluation.gateLabel}): ${names || "Gói Pro"}.`;
-    res.status(402).json({
-      ok: false,
-      success: false,
-      code: "PRO_REQUIRED",
-      action: evaluation.action,
-      gateLabel: evaluation.gateLabel,
-      requiresPro: true,
-      canStripToFreeExport: Boolean(evaluation.canStripToFreeExport),
-      features: evaluation.features || [],
-      licenseReason: evaluation.license?.reason || "FREE_PLAN",
-      clockTampered: Boolean(evaluation.license?.clockTampered),
-      error: msg,
-      message: msg
-    });
-    return false;
-  }
-  return {
-    verifyLocalLicense,
-    verifyAiReceipt,
-    evaluateOutputGate,
-    enforceOutputGate
-  };
-}
-
 // shared/runtimePaths.mjs
-import fs4 from "fs";
-import path4 from "path";
+import fs5 from "fs";
+import path5 from "path";
 function resolveUnpackedRoot(projectRoot) {
   const envUnpacked = String(process.env.KARASTUDIO_UNPACKED_ROOT || "").trim();
-  if (envUnpacked && fs4.existsSync(envUnpacked)) {
+  if (envUnpacked && fs5.existsSync(envUnpacked)) {
     return envUnpacked;
   }
   const raw = String(projectRoot || "").trim();
   if (/\.asar$/i.test(raw)) {
     const candidate = raw.replace(/\.asar$/i, ".asar.unpacked");
-    if (fs4.existsSync(candidate)) return candidate;
-    return path4.dirname(raw);
+    if (fs5.existsSync(candidate)) return candidate;
+    return path5.dirname(raw);
   }
   return raw;
 }
 function resolveSafeCwd(projectRoot) {
   const unpacked = resolveUnpackedRoot(projectRoot);
-  if (unpacked && fs4.existsSync(unpacked)) {
+  if (unpacked && fs5.existsSync(unpacked)) {
     try {
-      if (fs4.statSync(unpacked).isDirectory()) return unpacked;
+      if (fs5.statSync(unpacked).isDirectory()) return unpacked;
     } catch {
     }
   }
   const raw = String(projectRoot || "").trim();
   if (raw) {
-    const parent = path4.dirname(raw);
-    if (fs4.existsSync(parent)) return parent;
+    const parent = path5.dirname(raw);
+    if (fs5.existsSync(parent)) return parent;
   }
   return process.cwd();
 }
@@ -6342,7 +6426,7 @@ data: ${JSON.stringify(event)}
 // server/local/media.mjs
 import { execFileSync as execFileSync2, spawn as spawn2, spawnSync } from "child_process";
 import crypto22 from "crypto";
-import fs5 from "fs";
+import fs52 from "fs";
 import path6 from "path";
 var ffmpegBootstrapped = false;
 function ensureFfmpegPath() {
@@ -6389,7 +6473,7 @@ function findSiblingLyricFileServer(mediaFilePath, dirFilesCache) {
     const stemLow = path6.basename(mediaFilePath, ext).toLowerCase();
     let entries = dirFilesCache?.get(dir);
     if (!entries) {
-      entries = fs5.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name);
+      entries = fs52.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name);
       if (dirFilesCache) dirFilesCache.set(dir, entries);
     }
     const found = /* @__PURE__ */ new Map();
@@ -6417,7 +6501,7 @@ function inspectBatchMediaFiles(filePaths) {
     const ext = path6.extname(fp).toLowerCase();
     const isVideo = VIDEO_EXTENSIONS.has(ext);
     const isAudio = AUDIO_EXTENSIONS_BATCH.has(ext);
-    const siblingLyricPath = fs5.existsSync(fp) ? findSiblingLyricFileServer(fp, dirCache) : null;
+    const siblingLyricPath = fs52.existsSync(fp) ? findSiblingLyricFileServer(fp, dirCache) : null;
     out.push({
       filePath: fp,
       fileName: path6.basename(fp) || fp,
@@ -6434,7 +6518,7 @@ function scanVideoFilesRecursive(rootFolder, maxDepth = 3, includeAudio = false)
     if (depth > maxDepth) return;
     let entries;
     try {
-      entries = fs5.readdirSync(dir, { withFileTypes: true });
+      entries = fs52.readdirSync(dir, { withFileTypes: true });
     } catch {
       return;
     }
@@ -6486,7 +6570,7 @@ function probeMediaMeta(filePath) {
     }
   })();
   try {
-    const st = fs5.statSync(filePath);
+    const st = fs52.statSync(filePath);
     fileSize = st.size;
     mtimeMs = st.mtimeMs;
   } catch {
@@ -6570,9 +6654,9 @@ function probeMediaMeta(filePath) {
 function hasRiffWaveHeader(filePath) {
   let fd = null;
   try {
-    fd = fs5.openSync(filePath, "r");
+    fd = fs52.openSync(filePath, "r");
     const header = Buffer.allocUnsafe(12);
-    const bytesRead = fs5.readSync(fd, header, 0, 12, 0);
+    const bytesRead = fs52.readSync(fd, header, 0, 12, 0);
     if (bytesRead < 12) return false;
     return header.toString("ascii", 0, 4) === "RIFF" && header.toString("ascii", 8, 12) === "WAVE";
   } catch {
@@ -6580,7 +6664,7 @@ function hasRiffWaveHeader(filePath) {
   } finally {
     if (fd !== null) {
       try {
-        fs5.closeSync(fd);
+        fs52.closeSync(fd);
       } catch {
       }
     }
@@ -6618,8 +6702,8 @@ function parseRiffWave(buf) {
 }
 function tryReadValidPeaksCache(cachePath) {
   try {
-    if (!fs5.existsSync(cachePath)) return { version: 1, entries: {} };
-    const parsed = JSON.parse(fs5.readFileSync(cachePath, "utf8"));
+    if (!fs52.existsSync(cachePath)) return { version: 1, entries: {} };
+    const parsed = JSON.parse(fs52.readFileSync(cachePath, "utf8"));
     if (!parsed || parsed.version !== 1 || !parsed.entries || typeof parsed.entries !== "object" || Array.isArray(parsed.entries)) {
       return { version: 1, entries: {} };
     }
@@ -6636,15 +6720,15 @@ function writePeaksCacheAtomic(cachePath, cache) {
   );
   const json = JSON.stringify(cache);
   try {
-    fs5.writeFileSync(tmpPath, json, "utf8");
+    fs52.writeFileSync(tmpPath, json, "utf8");
     try {
-      fs5.renameSync(tmpPath, cachePath);
+      fs52.renameSync(tmpPath, cachePath);
     } catch {
-      fs5.writeFileSync(cachePath, json, "utf8");
+      fs52.writeFileSync(cachePath, json, "utf8");
     }
   } finally {
     try {
-      if (fs5.existsSync(tmpPath)) fs5.unlinkSync(tmpPath);
+      if (fs52.existsSync(tmpPath)) fs52.unlinkSync(tmpPath);
     } catch {
     }
   }
@@ -6701,8 +6785,8 @@ function decodeAudioToMonoPcm16(filePath, sampleRate) {
 }
 function extractWavPeaks(filePath, numPeaks = 300, cacheTempDir = null) {
   try {
-    if (!filePath || !fs5.existsSync(filePath)) return [];
-    const stat = fs5.statSync(filePath);
+    if (!filePath || !fs52.existsSync(filePath)) return [];
+    const stat = fs52.statSync(filePath);
     if (!stat.isFile()) return [];
     const safeNumPeaks = Math.max(1, Math.min(1e4, Math.floor(Number(numPeaks) || 300)));
     const resolvedFile = path6.resolve(filePath);
@@ -6712,7 +6796,7 @@ function extractWavPeaks(filePath, numPeaks = 300, cacheTempDir = null) {
       const resolvedTemp = path6.resolve(fallbackTempDir).toLowerCase();
       const isInsideTemp = resolvedFile.toLowerCase().startsWith(resolvedTemp + path6.sep) || resolvedFile.toLowerCase().startsWith(resolvedTemp + "/");
       if (!isInsideTemp) {
-        fs5.mkdirSync(fallbackTempDir, { recursive: true });
+        fs52.mkdirSync(fallbackTempDir, { recursive: true });
         const extHash = crypto22.createHash("sha1").update(resolvedFile).digest("hex").slice(0, 16);
         cachePath = path6.join(fallbackTempDir, `ext_peaks_${extHash}.json`);
       }
@@ -6727,7 +6811,7 @@ function extractWavPeaks(filePath, numPeaks = 300, cacheTempDir = null) {
     let riff = null;
     let wavBuf = null;
     if (hasRiffWaveHeader(filePath)) {
-      wavBuf = fs5.readFileSync(filePath);
+      wavBuf = fs52.readFileSync(filePath);
       riff = parseRiffWave(wavBuf);
     }
     if (riff && wavBuf && riff.audioFormat !== 65534) {
@@ -6853,9 +6937,9 @@ function computeVocalActivityFromPcm(buf, audioFormat, numChannels, sampleRate, 
   };
 }
 function extractSingleVocalActivityMap(filePath, frameSec = 0.05, opts = {}) {
-  if (!filePath || !fs5.existsSync(filePath)) return null;
+  if (!filePath || !fs52.existsSync(filePath)) return null;
   if (hasRiffWaveHeader(filePath)) {
-    const buf = fs5.readFileSync(filePath);
+    const buf = fs52.readFileSync(filePath);
     const riff = parseRiffWave(buf);
     if (riff) {
       return computeVocalActivityFromPcm(
@@ -6885,7 +6969,7 @@ function extractVocalActivityMap(filePath, frameSec = 0.05) {
       const ext = path6.extname(filePath);
       for (const candExt of [ext, ".wav", ".flac"]) {
         const sibPath = path6.join(dir, `vocals${candExt}`);
-        if (sibPath !== filePath && fs5.existsSync(sibPath)) {
+        if (sibPath !== filePath && fs52.existsSync(sibPath)) {
           const wetMap = extractSingleVocalActivityMap(sibPath, frameSec);
           if (wetMap && wetMap.activeFlags.length > 0) {
             const len = Math.min(primary.activeFlags.length, wetMap.activeFlags.length);
@@ -6925,7 +7009,7 @@ function extractAudioWav(videoPath, outWavPath) {
     });
     proc.on("error", reject);
     proc.on("close", (code) => {
-      if (code === 0 && fs5.existsSync(outWavPath)) {
+      if (code === 0 && fs52.existsSync(outWavPath)) {
         resolve(outWavPath);
       } else {
         reject(new Error(`FFmpeg audio extract failed (${code}): ${errBuf.slice(-300)}`));
@@ -6935,14 +7019,14 @@ function extractAudioWav(videoPath, outWavPath) {
 }
 function generateVideoThumb(videoPath, outJpgPath) {
   return new Promise((resolve) => {
-    if (fs5.existsSync(outJpgPath)) return resolve(outJpgPath);
+    if (fs52.existsSync(outJpgPath)) return resolve(outJpgPath);
     const proc = spawn2(
       "ffmpeg",
       ["-y", "-ss", "00:00:02", "-i", videoPath, "-frames:v", "1", "-vf", "scale=480:-1", "-q:v", "4", outJpgPath],
       { windowsHide: true }
     );
     proc.on("error", () => resolve(null));
-    proc.on("close", () => resolve(fs5.existsSync(outJpgPath) ? outJpgPath : null));
+    proc.on("close", () => resolve(fs52.existsSync(outJpgPath) ? outJpgPath : null));
   });
 }
 var MIME_BY_EXT = {
@@ -6985,11 +7069,11 @@ var MIME_BY_EXT = {
 };
 function streamLocalMedia(req, res) {
   const filePath = String(req.query.path || "");
-  if (!filePath || !fs5.existsSync(filePath)) {
+  if (!filePath || !fs52.existsSync(filePath)) {
     res.status(404).json({ error: "Media file not found" });
     return;
   }
-  const stat = fs5.statSync(filePath);
+  const stat = fs52.statSync(filePath);
   if (!stat.isFile()) {
     res.status(404).json({ error: "Media file not found" });
     return;
@@ -7071,7 +7155,7 @@ function streamLocalMedia(req, res) {
       "Content-Length": chunkSize,
       "Content-Type": contentType
     });
-    const stream = fs5.createReadStream(filePath, { start, end, highWaterMark: 256 * 1024 });
+    const stream = fs52.createReadStream(filePath, { start, end, highWaterMark: 256 * 1024 });
     res.on("close", () => {
       if (!stream.destroyed) stream.destroy();
     });
@@ -7090,7 +7174,7 @@ function streamLocalMedia(req, res) {
       res.end();
       return;
     }
-    const stream = fs5.createReadStream(filePath, { highWaterMark: 256 * 1024 });
+    const stream = fs52.createReadStream(filePath, { highWaterMark: 256 * 1024 });
     res.on("close", () => {
       if (!stream.destroyed) stream.destroy();
     });
@@ -7426,7 +7510,7 @@ function createAccountRouter(ctx) {
       authProviders: meta?.authProviders || { email: true, google: false },
       plans: Array.isArray(meta?.plans) ? meta.plans : [
         { id: "free", name: "Miễn phí", maxDevices: 1, priceMonthVnd: 0 },
-        { id: "pro", name: "Karamax Pro", maxDevices: 2, priceMonthVnd: 199e3, priceYearVnd: 169e4 }
+        { id: "pro", name: "Karamax Pro", maxDevices: 1, unlimitedSongs: true, priceMonthVnd: 99e3, priceQuarterVnd: 249e3, priceYearVnd: 79e4 }
       ]
     };
   }
@@ -7642,12 +7726,12 @@ import { Router as Router2 } from "express";
 
 // server/local/runtimeBootstrap.mjs
 import fs13 from "fs";
-import path8 from "path";
+import path14 from "path";
 
 // server/local/runtimeProbe.mjs
-import crypto5 from "crypto";
+import crypto4 from "crypto";
 import fs7 from "fs";
-import path5 from "path";
+import path8 from "path";
 import { spawn as spawn4, spawnSync as spawnSync2 } from "child_process";
 var VC_REDIST_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe";
 var DEFAULT_CDN_BASE = "https://cdn.karamax.vn/runtime/v1";
@@ -7756,15 +7840,37 @@ function getFallbackRuntimeManifest() {
             sha256: "21b9d0958e35b8ebfbe2afe69bbd5444e5ffe2f5d80ae0d583b833d2f3c0d139"
           }
         ]
+      },
+      multilingual_turbo: {
+        id: "multilingual_turbo",
+        title: "Gói AI Đa Ngữ Offline (99 Ngôn ngữ — Anh / Trung / Nhật / Hàn / Âu)",
+        subtitle: "Tùy chọn: Faster-Whisper Large-v3-Turbo (MIT) chạy trực tiếp trên máy cho nhạc ngoại",
+        recommendedFor: "optional_multilingual",
+        optional: true,
+        totalSizeMb: 1550,
+        requiresNvidia: false,
+        files: [
+          {
+            id: "faster_whisper_turbo_ct2",
+            label: "Faster-Whisper Large-v3-Turbo CTranslate2 (99 ngôn ngữ)",
+            kind: "zip",
+            targetSubdir: "multilingual_models/faster-whisper-large-v3-turbo",
+            checkRelPath: "multilingual_models/faster-whisper-large-v3-turbo/model.bin",
+            url: `${DEFAULT_CDN_BASE}/faster-whisper-large-v3-turbo-ct2.zip`,
+            sizeBytes: 1614807040,
+            minBytes: 5e8,
+            sha256: null
+          }
+        ]
       }
     }
   };
 }
 function safeResolveUnder(rootDir, relPath) {
-  const base = path5.resolve(rootDir);
+  const base = path8.resolve(rootDir);
   const rel = String(relPath || "").replace(/^[/\\]+/, "");
-  const full = path5.resolve(base, rel);
-  if (full !== base && !full.startsWith(base + path5.sep)) {
+  const full = path8.resolve(base, rel);
+  if (full !== base && !full.startsWith(base + path8.sep)) {
     throw new Error(`Unsafe target path outside runtime directory: ${relPath}`);
   }
   return full;
@@ -7781,14 +7887,14 @@ function checkVcRuntimeInstalled() {
   if (process.platform !== "win32") {
     return { installed: true, missingDlls: [], downloadUrl: VC_REDIST_URL };
   }
-  const sys32 = path5.join(process.env.SystemRoot || "C:\\Windows", "System32");
+  const sys32 = path8.join(process.env.SystemRoot || "C:\\Windows", "System32");
   const required = ["vcruntime140.dll", "vcruntime140_1.dll"];
-  const missingDlls = required.filter((dll) => !fs7.existsSync(path5.join(sys32, dll)));
+  const missingDlls = required.filter((dll) => !fs7.existsSync(path8.join(sys32, dll)));
   return { installed: missingDlls.length === 0, missingDlls, downloadUrl: VC_REDIST_URL };
 }
 function computeFileSha256(filePath) {
   return new Promise((resolve, reject) => {
-    const hash = crypto5.createHash("sha256");
+    const hash = crypto4.createHash("sha256");
     const stream = fs7.createReadStream(filePath);
     stream.on("data", (chunk) => hash.update(chunk));
     stream.on("error", reject);
@@ -7840,7 +7946,7 @@ function extractZipArchive(zipPath, destDir) {
   });
 }
 function moveFileReplacing(src, dst) {
-  fs7.mkdirSync(path5.dirname(dst), { recursive: true });
+  fs7.mkdirSync(path8.dirname(dst), { recursive: true });
   try {
     if (fs7.existsSync(dst)) fs7.unlinkSync(dst);
     fs7.renameSync(src, dst);
@@ -7852,8 +7958,8 @@ function moveFileReplacing(src, dst) {
 function copyTreeMerge(srcDir, dstDir) {
   fs7.mkdirSync(dstDir, { recursive: true });
   for (const ent of fs7.readdirSync(srcDir, { withFileTypes: true })) {
-    const s = path5.join(srcDir, ent.name);
-    const d = path5.join(dstDir, ent.name);
+    const s = path8.join(srcDir, ent.name);
+    const d = path8.join(dstDir, ent.name);
     if (ent.isDirectory()) {
       copyTreeMerge(s, d);
     } else if (ent.isFile()) {
@@ -7862,21 +7968,21 @@ function copyTreeMerge(srcDir, dstDir) {
   }
 }
 function probeInstalledRuntime(ctx, { forceRefresh = false, modelsRootOverride = "" } = {}) {
-  const modelsRoot = modelsRootOverride ? path5.resolve(modelsRootOverride) : getSharedModelsRoot();
+  const modelsRoot = modelsRootOverride ? path8.resolve(modelsRootOverride) : getSharedModelsRoot();
   bootstrapBinPaths();
   if (forceRefresh) {
     invalidateHardwareCache(ctx.tempDir);
   }
   const hw = detectHardwareProfile(ctx.projectRoot, ctx.tempDir, forceRefresh);
   const ffmpegLocalCandidates = [
-    path5.join(modelsRoot, "ffmpeg-btb", "bin", "ffmpeg.exe"),
-    path5.join(modelsRoot, "ffmpeg-btb", "ffmpeg.exe"),
-    path5.join(modelsRoot, "bin", "ffmpeg.exe")
+    path8.join(modelsRoot, "ffmpeg-btb", "bin", "ffmpeg.exe"),
+    path8.join(modelsRoot, "ffmpeg-btb", "ffmpeg.exe"),
+    path8.join(modelsRoot, "bin", "ffmpeg.exe")
   ];
   const ffmpegLocalPath = ffmpegLocalCandidates.find((p) => fileExistsWithMinSize(p, 1024)) || "";
   const ffmpegReady = Boolean(ffmpegLocalPath || !modelsRootOverride && hw.ffmpegAvailable);
   const pyBin = resolvePythonBinary(ctx.projectRoot);
-  const pyLocalPath = path5.join(modelsRoot, "python_runtime", "python.exe");
+  const pyLocalPath = path8.join(modelsRoot, "python_runtime", "python.exe");
   let pythonReady = fileExistsWithMinSize(pyLocalPath, 1024);
   if (!pythonReady && !modelsRootOverride && pyBin) {
     try {
@@ -7888,17 +7994,19 @@ function probeInstalledRuntime(ctx, { forceRefresh = false, modelsRootOverride =
   }
   const findModel = (filename, minBytes) => {
     const cands = [
-      path5.join(modelsRoot, "uvr_models", filename),
-      path5.join(modelsRoot, "models", filename)
+      path8.join(modelsRoot, "uvr_models", filename),
+      path8.join(modelsRoot, "models", filename)
     ];
-    if (!modelsRootOverride) cands.push(path5.join(ctx.projectRoot, "models", filename));
+    if (!modelsRootOverride) cands.push(path8.join(ctx.projectRoot, "models", filename));
     return cands.find((p) => fileExistsWithMinSize(p, minBytes)) || "";
   };
   const uvrInstPath = findModel("UVR-MDX-NET-Inst_HQ_3.onnx", 1e7);
   const uvrVocPath = findModel("UVR-MDX-NET-Voc_FT.onnx", 1e7);
   const uvrReverbPath = findModel("Reverb_HQ_By_FoxJoy.onnx", 1e7);
   const roformerCkptPath = findModel("model_mel_band_roformer_ep_3005_sdr_11.4360.ckpt", 1e8);
-  const torchReady = fs7.existsSync(path5.join(modelsRoot, "omnivoice", "torch", "__init__.py"));
+  const torchReady = fs7.existsSync(path8.join(modelsRoot, "omnivoice", "torch", "__init__.py"));
+  const mlTurboBin = path8.join(modelsRoot, "multilingual_models", "faster-whisper-large-v3-turbo", "model.bin");
+  const multilingualTurboReady = fileExistsWithMinSize(mlTurboBin, 1e8);
   const vcRedist = checkVcRuntimeInstalled();
   const coreReady = Boolean(ffmpegReady && pythonReady && uvrInstPath);
   const defaultCpuReady = Boolean(coreReady && uvrVocPath && uvrReverbPath);
@@ -7925,11 +8033,13 @@ function probeInstalledRuntime(ctx, { forceRefresh = false, modelsRootOverride =
       uvrVocFt: { ready: Boolean(uvrVocPath), path: uvrVocPath },
       uvrReverbHq: { ready: Boolean(uvrReverbPath), path: uvrReverbPath },
       pytorchCuda: { ready: torchReady },
-      roformerCkpt: { ready: Boolean(roformerCkptPath), path: roformerCkptPath }
+      roformerCkpt: { ready: Boolean(roformerCkptPath), path: roformerCkptPath },
+      multilingualTurbo: { ready: multilingualTurboReady, path: multilingualTurboReady ? mlTurboBin : "" }
     },
     coreReady,
     defaultCpuReady,
     rtxRoformerReady,
+    multilingualTurboReady,
     recommendedPackId,
     needsFirstRunSetup: !coreReady
   };
@@ -8026,7 +8136,7 @@ function createRuntimeBootstrapManager(ctx) {
     }
   }
   async function downloadSingleFileResumable({ file, downloadsDir, baseDoneBytes, totalPackBytes, signal }) {
-    const partPath = path8.join(downloadsDir, `${file.id}.part`);
+    const partPath = path14.join(downloadsDir, `${file.id}.part`);
     fs13.mkdirSync(downloadsDir, { recursive: true });
     let existingBytes = 0;
     if (fs13.existsSync(partPath)) {
@@ -8135,7 +8245,7 @@ function createRuntimeBootstrapManager(ctx) {
     if (file.kind === "zip") {
       patchState({ state: "extracting", message: `Đang giải nén ${file.label}...` });
       const targetDir = safeResolveUnder(modelsRoot, file.targetSubdir || "");
-      const stageDir = path8.join(modelsRoot, `_extract_${file.id}_${Date.now()}`);
+      const stageDir = path14.join(modelsRoot, `_extract_${file.id}_${Date.now()}`);
       try {
         await extractZipArchive(partPath, stageDir);
         copyTreeMerge(stageDir, targetDir);
@@ -8152,9 +8262,9 @@ function createRuntimeBootstrapManager(ctx) {
     if (activeRunPromise && ["downloading", "verifying", "extracting"].includes(downloadState.state)) {
       return { ok: true, alreadyRunning: true, download: { ...downloadState } };
     }
-    const modelsRoot = modelsRootOverride ? path8.resolve(modelsRootOverride) : getSharedModelsRoot();
+    const modelsRoot = modelsRootOverride ? path14.resolve(modelsRootOverride) : getSharedModelsRoot();
     fs13.mkdirSync(modelsRoot, { recursive: true });
-    const downloadsDir = path8.join(modelsRoot, "_downloads");
+    const downloadsDir = path14.join(modelsRoot, "_downloads");
     const manifest = await fetchManifest({ manifestOverride });
     const { files } = resolvePackFiles(manifest, packId);
     const pendingFiles = files.filter((f) => !isFileAlreadyInstalled(modelsRoot, f));
@@ -8279,8 +8389,8 @@ function createRuntimeBootstrapManager(ctx) {
     return { ok: true, download: { ...downloadState } };
   }
   function cancelDownload(modelsRootOverride = "") {
-    const modelsRoot = modelsRootOverride ? path8.resolve(modelsRootOverride) : getSharedModelsRoot();
-    const downloadsDir = path8.join(modelsRoot, "_downloads");
+    const modelsRoot = modelsRootOverride ? path14.resolve(modelsRootOverride) : getSharedModelsRoot();
+    const downloadsDir = path14.join(modelsRoot, "_downloads");
     stopIntent = "cancel";
     if (activeController) {
       activeController.abort();
@@ -8394,12 +8504,12 @@ import { Router as Router3 } from "express";
 
 // server/local/autoUpdater.mjs
 import fs15 from "fs";
-import path15 from "path";
+import path16 from "path";
 import { spawn as spawn5 } from "child_process";
 
 // server/local/updateManifest.mjs
 import fs14 from "fs";
-import path14 from "path";
+import path15 from "path";
 var SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
 function parseSemver(raw) {
   const m = String(raw || "").trim().replace(/^v/i, "").match(/^(\d+)\.(\d+)\.(\d+)/);
@@ -8416,7 +8526,7 @@ function compareSemver(a, b) {
   return 0;
 }
 function sanitizeInstallerFileName(raw, fallback = "Karamax_Setup.exe") {
-  const base = path14.basename(String(raw || fallback)).replace(/[^a-zA-Z0-9._-]/g, "_");
+  const base = path15.basename(String(raw || fallback)).replace(/[^a-zA-Z0-9._-]/g, "_");
   return base.toLowerCase().endsWith(".exe") ? base : `${base}.exe`;
 }
 function verifySignedReleaseManifest(signedManifest, publicKeyPem) {
@@ -8511,7 +8621,7 @@ async function downloadResumableToPart({ url, partPath, fallbackSize = 0, userAg
 
 // server/local/autoUpdater.mjs
 function createAutoUpdater(ctx) {
-  const defaultUpdatesDir = path15.join(ctx.dataRoot, "updates");
+  const defaultUpdatesDir = path16.join(ctx.dataRoot, "updates");
   let activeController = null;
   let activeDownloadPromise = null;
   let stopIntent = null;
@@ -8639,10 +8749,10 @@ function createAutoUpdater(ctx) {
         code: updateRequired ? "UPDATE_REQUIRED" : updateAvailable ? "UPDATE_AVAILABLE" : "UP_TO_DATE",
         error: ""
       };
-      const updatesDir = opts.updatesDirOverride ? path15.resolve(opts.updatesDirOverride) : defaultUpdatesDir;
+      const updatesDir = opts.updatesDirOverride ? path16.resolve(opts.updatesDirOverride) : defaultUpdatesDir;
       const expectedSha = String(m.installer?.sha256 || "").toLowerCase();
       if (updateAvailable && m.installer?.fileName && SHA256_HEX_RE.test(expectedSha)) {
-        const candidate = path15.join(updatesDir, sanitizeInstallerFileName(m.installer.fileName));
+        const candidate = path16.join(updatesDir, sanitizeInstallerFileName(m.installer.fileName));
         if (fs15.existsSync(candidate)) {
           try {
             const actualSha = (await computeFileSha256(candidate)).toLowerCase();
@@ -8651,7 +8761,7 @@ function createAutoUpdater(ctx) {
               patchDownload({
                 state: "ready",
                 targetVersion: m.latestVersion,
-                fileName: path15.basename(candidate),
+                fileName: path16.basename(candidate),
                 filePath: candidate,
                 downloadedBytes: sz,
                 totalBytes: sz,
@@ -8708,10 +8818,10 @@ function createAutoUpdater(ctx) {
       patchDownload({ state: "error", code: "INVALID_DOWNLOAD_URL", error: msg, message: msg });
       return { ok: false, code: "INVALID_DOWNLOAD_URL", error: msg, download: { ...downloadState } };
     }
-    const updatesDir = opts.updatesDirOverride ? path15.resolve(opts.updatesDirOverride) : defaultUpdatesDir;
+    const updatesDir = opts.updatesDirOverride ? path16.resolve(opts.updatesDirOverride) : defaultUpdatesDir;
     fs15.mkdirSync(updatesDir, { recursive: true });
     const fileName = sanitizeInstallerFileName(inst.fileName, `Karamax_Setup_${lastCheck.latestVersion}.exe`);
-    const finalPath = path15.join(updatesDir, fileName);
+    const finalPath = path16.join(updatesDir, fileName);
     const partPath = `${finalPath}.part`;
     stopIntent = null;
     activeController = new AbortController();
@@ -8826,13 +8936,13 @@ function createAutoUpdater(ctx) {
     return { ok: true, download: { ...downloadState } };
   }
   function cancelDownload(opts = {}) {
-    const updatesDir = opts.updatesDirOverride ? path15.resolve(opts.updatesDirOverride) : defaultUpdatesDir;
+    const updatesDir = opts.updatesDirOverride ? path16.resolve(opts.updatesDirOverride) : defaultUpdatesDir;
     stopIntent = "cancel";
     if (activeController) {
       activeController.abort();
     } else {
       if (downloadState.fileName) {
-        const part = path15.join(updatesDir, `${downloadState.fileName}.part`);
+        const part = path16.join(updatesDir, `${downloadState.fileName}.part`);
         try {
           if (fs15.existsSync(part)) fs15.unlinkSync(part);
         } catch {
@@ -11775,7 +11885,7 @@ async function exportSeparatedAudio(req, ctx) {
 import { execFile } from "child_process";
 import fs152 from "fs";
 import os4 from "os";
-import path16 from "path";
+import path162 from "path";
 import { promisify } from "util";
 var execFileAsync = promisify(execFile);
 var KARAMAX_RUNNING_COLOR_GUID = "4DF19916-12CA-4d76-869B-D623F2F47D28";
@@ -11806,25 +11916,25 @@ function findKaramaxInstallation(customDir) {
   for (const base of baseDirs) {
     try {
       if (!fs152.existsSync(base)) continue;
-      if (fs152.existsSync(path16.join(base, "Karamaxl.exe"))) {
+      if (fs152.existsSync(path162.join(base, "Karamaxl.exe"))) {
         candidates.push(base);
       }
       const subdirs = fs152.readdirSync(base, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort(compareVersionDesc);
       for (const sub of subdirs) {
-        candidates.push(path16.join(base, sub));
+        candidates.push(path162.join(base, sub));
       }
     } catch {
     }
   }
   for (const dir of candidates) {
-    const toolPath = path16.join(dir, "Karamaxl.exe");
+    const toolPath = path162.join(dir, "Karamaxl.exe");
     if (fs152.existsSync(toolPath)) {
-      const subPath = path16.join(dir, "SayaSub2.exe");
+      const subPath = path162.join(dir, "SayaSub2.exe");
       return {
         installDir: dir,
         karamaxlPath: toolPath,
         sayaSubPath: fs152.existsSync(subPath) ? subPath : null,
-        version: path16.basename(dir)
+        version: path162.basename(dir)
       };
     }
   }
@@ -12248,7 +12358,7 @@ async function convertKasToKaxWithKaramaxl(kasFilePath, outputKaxPath, lineCount
       "Không tìm thấy Karamax SubtitleMaker (Karamaxl.exe) trên máy. Vui lòng cài đặt công cụ hỗ trợ hoặc xuất định dạng .KAS để mở bằng Karamax."
     );
   }
-  fs152.mkdirSync(path16.dirname(outputKaxPath), { recursive: true });
+  fs152.mkdirSync(path162.dirname(outputKaxPath), { recursive: true });
   await execFileAsync(
     install.karamaxlPath,
     ["-i", kasFilePath, "-o", outputKaxPath, "-t", "kax"],
@@ -12277,8 +12387,8 @@ async function convertKasToKaxWithKaramaxl(kasFilePath, outputKaxPath, lineCount
 }
 async function exportKaxFile(outputKaxPath, lines, styleConfig = {}, opts = {}, customKaramaxDir) {
   const kasContent = generateKaramaxKasContent(lines, styleConfig, opts);
-  const tmpDir = fs152.mkdtempSync(path16.join(os4.tmpdir(), "karastudio-kax-"));
-  const tmpKas = path16.join(tmpDir, "export.kas");
+  const tmpDir = fs152.mkdtempSync(path162.join(os4.tmpdir(), "karastudio-kax-"));
+  const tmpKas = path162.join(tmpDir, "export.kas");
   try {
     fs152.writeFileSync(tmpKas, kasContent, "utf8");
     return await convertKasToKaxWithKaramaxl(tmpKas, outputKaxPath, lines.length, customKaramaxDir);
@@ -12299,8 +12409,8 @@ async function importKaxFile(kaxFilePath, customKaramaxDir) {
       "Không tìm thấy Karamaxl.exe để đọc tệp .kax."
     );
   }
-  const tmpDir = fs152.mkdtempSync(path16.join(os4.tmpdir(), "karastudio-kax-in-"));
-  const tmpKas = path16.join(tmpDir, "imported.kas");
+  const tmpDir = fs152.mkdtempSync(path162.join(os4.tmpdir(), "karastudio-kax-in-"));
+  const tmpKas = path162.join(tmpDir, "imported.kas");
   try {
     await execFileAsync(
       install.karamaxlPath,
@@ -13523,63 +13633,450 @@ function createAiLocalRouter(ctx) {
 }
 
 // server/local/cloudAlignClient.mjs
-import { spawn as spawn8 } from "child_process";
-import crypto6 from "crypto";
+import crypto8 from "crypto";
 import { Router as Router7 } from "express";
+import fs23 from "fs";
+import path25 from "path";
+
+// server/local/byokRegionHelper.mjs
+import { spawn as spawn8 } from "child_process";
+import crypto5 from "crypto";
 import fs19 from "fs";
 import path21 from "path";
 import { inferCloudAsrLanguageCode, resolveElevenLabsModel as resolveElevenLabsModel2, transcribeWithElevenLabsScribe } from "./parallelPipeline.mjs";
-var MAX_CLOUD_AUDIO_BYTES = 11 * 1024 * 1024;
-function compressAudioToMp3Base64(audioPath, tempDir, { startTime = null, endTime = null, registerProcess = null, jobId = null } = {}) {
+function resolveBestVocalForWindow(targetAudio, rStart, rEnd) {
+  try {
+    const baseLower = path21.basename(targetAudio || "").toLowerCase();
+    if (!baseLower.startsWith("vocals_dry.")) return targetAudio;
+    const dir = path21.dirname(targetAudio);
+    const ext = path21.extname(targetAudio);
+    for (const candExt of [ext, ".wav", ".flac"]) {
+      const sibWet = path21.join(dir, `vocals${candExt}`);
+      if (sibWet !== targetAudio && fs19.existsSync(sibWet)) {
+        const dryVa = extractSingleVocalActivityMap(targetAudio, 0.05);
+        const wetVa = extractSingleVocalActivityMap(sibWet, 0.05);
+        if (dryVa && wetVa) {
+          const drySec = dryVa.getActiveSeconds(rStart, rEnd);
+          const wetSec = wetVa.getActiveSeconds(rStart, rEnd);
+          const dryRms = typeof dryVa.getMeanRms === "function" ? dryVa.getMeanRms(rStart, rEnd) : 0;
+          const wetRms = typeof wetVa.getMeanRms === "function" ? wetVa.getMeanRms(rStart, rEnd) : 0;
+          if (wetRms >= 0.024 && dryRms < wetRms * 0.48 || wetSec >= 0.3 && drySec < wetSec * 0.55) {
+            return sibWet;
+          }
+        }
+        break;
+      }
+    }
+  } catch {
+  }
+  return targetAudio;
+}
+function sliceWavClip(audioPath, tempDir, clipStart, clipDur, { boostClarity = false } = {}) {
   return new Promise((resolve, reject) => {
-    if (!audioPath || !fs19.existsSync(audioPath)) {
+    const ffmpegBin = ensureFfmpegPath() || "ffmpeg";
+    const outPath = path21.join(tempDir, `byok_clip_${Date.now()}_${crypto5.randomBytes(4).toString("hex")}.wav`);
+    const args = [
+      "-y",
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-ss",
+      Math.max(0, clipStart).toFixed(3),
+      "-i",
+      audioPath,
+      "-t",
+      Math.max(0.4, clipDur).toFixed(3)
+    ];
+    if (boostClarity) {
+      args.push("-af", "highpass=f=85,lowpass=f=9500,dynaudnorm=f=150:g=15:m=8:p=0.9");
+    }
+    args.push("-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", outPath);
+    const proc = spawn8(ffmpegBin, args, { windowsHide: true });
+    proc.on("error", reject);
+    proc.on("close", (code) => {
+      if (code === 0 && fs19.existsSync(outPath) && fs19.statSync(outPath).size > 512) {
+        resolve(outPath);
+      } else {
+        try {
+          if (fs19.existsSync(outPath)) fs19.unlinkSync(outPath);
+        } catch {
+        }
+        reject(new Error(`Không thể cắt đoạn âm thanh BYOK (FFmpeg exit ${code}).`));
+      }
+    });
+  });
+}
+function extractShiftedWords(rawLines, offsetSec, minBound, maxBound, vaCheck, defaultRole) {
+  const words = [];
+  for (const ln of Array.isArray(rawLines) ? rawLines : []) {
+    const txt = String(ln?.text || "").trim();
+    if (!txt) continue;
+    const role = typeof ln?.role === "string" && ln.role.trim() && ln.role.trim() !== "[Default]" ? ln.role.trim() : defaultRole;
+    const rawSylls = Array.isArray(ln.syllables) && ln.syllables.length > 0 ? ln.syllables : tokenizeLyricWords(txt).map((w, idx, arr) => {
+      const lSt = Number(ln.startTime) || 0;
+      const lEt = Math.max(lSt + 0.2, Number(ln.endTime) || lSt + 1.2);
+      const step = (lEt - lSt) / Math.max(1, arr.length);
+      return { text: w, startTime: lSt + idx * step, endTime: lSt + (idx + 1) * step };
+    });
+    for (const s of rawSylls) {
+      const wText = String(s.text || "").trim();
+      if (!wText) continue;
+      const sSt = Number((Number(s.startTime || 0) + offsetSec).toFixed(3));
+      const sEt = Number(Math.max(sSt + 0.05, Number(s.endTime || s.startTime || 0) + offsetSec).toFixed(3));
+      const mid = 0.5 * (sSt + sEt);
+      if (mid < minBound - 0.12 || mid > maxBound + 0.12) continue;
+      const cSt = Number(Math.max(minBound, Math.min(maxBound - 0.05, sSt)).toFixed(3));
+      const cEt = Number(Math.max(cSt + 0.05, Math.min(maxBound, sEt)).toFixed(3));
+      if (vaCheck && vaCheck(cSt, cEt) < 0.12) continue;
+      words.push({ text: wText, startTime: cSt, endTime: cEt, role });
+    }
+  }
+  words.sort((a, b) => a.startTime - b.startTime);
+  return words;
+}
+function findUncoveredVocalSpans(rStart, rEnd, words, getActiveRatio, getActiveSeconds, minHoleSec = 0.55) {
+  if (!getActiveRatio || !getActiveSeconds) return [];
+  const sorted = [...words].sort((a, b) => a.startTime - b.startTime);
+  const gaps = [];
+  if (sorted.length === 0) {
+    gaps.push([rStart, rEnd]);
+  } else {
+    if (sorted[0].startTime - rStart >= minHoleSec) gaps.push([rStart, sorted[0].startTime - 0.03]);
+    for (let i = 0; i < sorted.length - 1; i++) {
+      if (sorted[i + 1].startTime - sorted[i].endTime >= minHoleSec + 0.2) {
+        gaps.push([sorted[i].endTime + 0.03, sorted[i + 1].startTime - 0.03]);
+      }
+    }
+    if (rEnd - sorted[sorted.length - 1].endTime >= minHoleSec) {
+      gaps.push([sorted[sorted.length - 1].endTime + 0.03, rEnd]);
+    }
+  }
+  const holes = [];
+  for (const [gSt, gEt] of gaps) {
+    const actSec = getActiveSeconds(gSt, gEt);
+    const actRat = getActiveRatio(gSt, gEt);
+    if (actSec >= minHoleSec && (actRat >= 0.34 || actSec >= 1.1)) {
+      holes.push({ startTime: Number(gSt.toFixed(3)), endTime: Number(gEt.toFixed(3)) });
+    }
+  }
+  return holes;
+}
+function groupWordsIntoLines(words, defaultRole) {
+  if (!words.length) return [];
+  const sorted = [...words].sort((a, b) => a.startTime - b.startTime);
+  const lines = [];
+  let cur = [];
+  for (const w of sorted) {
+    if (cur.length > 0) {
+      const gap = w.startTime - cur[cur.length - 1].endTime;
+      if (gap >= 0.75 || cur.length >= 7) {
+        lines.push(cur);
+        cur = [];
+      }
+    }
+    cur.push(w);
+  }
+  if (cur.length > 0) lines.push(cur);
+  const built = lines.map((grp, idx) => ({
+    lineIndex: idx + 1,
+    role: grp[0].role || defaultRole,
+    text: grp.map((x) => x.text).join(" "),
+    startTime: grp[0].startTime,
+    endTime: grp[grp.length - 1].endTime,
+    hasTiming: true,
+    syllables: grp.map((x) => ({
+      text: x.text,
+      startTime: x.startTime,
+      endTime: x.endTime,
+      durationCs: Math.max(5, Math.round((x.endTime - x.startTime) * 100))
+    }))
+  }));
+  return normalizeLyricsTimestamps(splitLongLyricLines(built, 7));
+}
+async function runByokRegionWithSelfVerify(ctx, {
+  targetAudio,
+  startTime,
+  endTime,
+  customLyricsText = "",
+  songHint = "",
+  prevLineText = "",
+  nextLineText = "",
+  prevLineEndTime,
+  nextLineStartTime,
+  role = "Nam",
+  useEleven = false,
+  elevenKey = "",
+  elevenModel = "scribe_v2",
+  useGemini = false,
+  geminiKey = "",
+  geminiModel = "gemini-flash-latest",
+  maxRetries = 2
+}) {
+  const rStart = Number(startTime);
+  const rEnd = Number(endTime);
+  const defaultRole = typeof role === "string" && role.trim() && role.trim() !== "[Default]" ? role.trim() : "Nam";
+  const bestAudio = resolveBestVocalForWindow(targetAudio, rStart, rEnd);
+  const isShort = rEnd - rStart < 4.5;
+  const clipStart = Math.max(0, Number((rStart - (isShort ? 2 : 0.35)).toFixed(3)));
+  const clipDur = Number(Math.max(0.6, rEnd - clipStart + (isShort ? 1.2 : 0.35)).toFixed(3));
+  const tempFiles = [];
+  try {
+    const rawClip = await sliceWavClip(bestAudio, ctx.tempDir, clipStart, clipDur, { boostClarity: false });
+    tempFiles.push(rawClip);
+    const localVa = extractSingleVocalActivityMap(rawClip, 0.05, { localClipMode: true });
+    let asrClip = rawClip;
+    if (localVa && localVa.p90 >= 0.018 && localVa.p90 < 0.14) {
+      asrClip = await sliceWavClip(bestAudio, ctx.tempDir, clipStart, clipDur, { boostClarity: true });
+      tempFiles.push(asrClip);
+    }
+    const getRatio = localVa ? (a, b) => localVa.getActiveRatio(Math.max(0, a - clipStart), Math.max(0, b - clipStart)) : null;
+    const getSecs = localVa ? (a, b) => localVa.getActiveSeconds(Math.max(0, a - clipStart), Math.max(0, b - clipStart)) : null;
+    const prevEnd = Number(prevLineEndTime);
+    const nextStart = Number(nextLineStartTime);
+    const minBound = Number.isFinite(prevEnd) && prevEnd > 0 && prevEnd <= rStart + 0.45 ? Math.max(0, Math.max(rStart - 0.08, prevEnd + 0.02)) : Math.max(0, rStart - 0.12);
+    const maxBound = Number.isFinite(nextStart) && nextStart > minBound + 0.25 && nextStart >= rEnd - 0.45 ? Math.min(rEnd + 0.08, nextStart - 0.02) : rEnd + 0.15;
+    const langCode = inferCloudAsrLanguageCode(songHint, `${customLyricsText} ${prevLineText} ${nextLineText}`);
+    const transcribeClip = async (wavPath, ctxPrev, ctxNext) => {
+      if (useEleven && elevenKey) {
+        const el = await transcribeWithElevenLabsScribe({
+          audioPath: wavPath,
+          apiKey: elevenKey,
+          model: resolveElevenLabsModel2(elevenModel),
+          languageCode: langCode,
+          diarize: true,
+          tempDir: ctx.tempDir
+        });
+        return { lines: el?.lines || [], label: `BYOK ElevenLabs (${el?.modelUsed || "scribe_v2"})` };
+      }
+      const gem = await alignVocalsWithGeminiAudio({
+        vocalsPath: wavPath,
+        apiKey: geminiKey,
+        model: resolveActiveGeminiModel(String(geminiModel || "gemini-flash-latest")),
+        referenceLyrics: String(customLyricsText || "").trim() || void 0,
+        pureAcoustic: !String(customLyricsText || "").trim(),
+        songHint,
+        contextHint: ctxPrev || ctxNext ? { prevText: ctxPrev, nextText: ctxNext } : void 0,
+        tempDir: ctx.tempDir
+      });
+      return { lines: gem?.lines || [], label: `BYOK Gemini (${gem?.modelUsed || "gemini"})` };
+    };
+    const firstPass = await transcribeClip(asrClip, prevLineText, nextLineText);
+    let words = extractShiftedWords(firstPass.lines, clipStart, minBound, maxBound, getRatio, defaultRole);
+    let retriesUsed = 0;
+    for (let round = 0; round < maxRetries; round++) {
+      const holes = findUncoveredVocalSpans(rStart, rEnd, words, getRatio, getSecs, 0.55);
+      if (holes.length === 0) break;
+      retriesUsed++;
+      let addedInRound = 0;
+      for (const h of holes.slice(0, 3)) {
+        const hClipSt = Math.max(0, Number((h.startTime - 1.2).toFixed(3)));
+        const hClipDur = Number(Math.max(0.6, h.endTime - hClipSt + 0.9).toFixed(3));
+        const srcForRetry = round >= 1 ? resolveBestVocalForWindow(targetAudio, h.startTime, h.endTime) : bestAudio;
+        const hWav = await sliceWavClip(srcForRetry, ctx.tempDir, hClipSt, hClipDur, { boostClarity: true });
+        tempFiles.push(hWav);
+        const retryRes = await transcribeClip(hWav, prevLineText, nextLineText).catch(() => ({ lines: [] }));
+        const rescued = extractShiftedWords(
+          retryRes.lines,
+          hClipSt,
+          Math.max(minBound, h.startTime - 0.1),
+          Math.min(maxBound, h.endTime + 0.1),
+          getRatio,
+          defaultRole
+        );
+        for (const rw of rescued) {
+          const overlaps = words.some((ew) => Math.min(ew.endTime, rw.endTime) - Math.max(ew.startTime, rw.startTime) > 0.08);
+          if (!overlaps) {
+            words.push(rw);
+            addedInRound++;
+          }
+        }
+      }
+      words.sort((a, b) => a.startTime - b.startTime);
+      if (addedInRound === 0) break;
+    }
+    return {
+      lines: groupWordsIntoLines(words, defaultRole),
+      engine: retriesUsed > 0 ? `${firstPass.label} (+ tự nghe bù ${retriesUsed} vòng)` : firstPass.label,
+      retriesUsed
+    };
+  } finally {
+    for (const f of tempFiles) {
+      try {
+        if (fs19.existsSync(f)) fs19.unlinkSync(f);
+      } catch {
+      }
+    }
+  }
+}
+async function verifyAndRescueFullSongByok(ctx, {
+  audioPath,
+  initialLines = [],
+  customLyricsText = "",
+  songHint = "",
+  useEleven = false,
+  elevenKey = "",
+  elevenModel = "scribe_v2",
+  useGemini = false,
+  geminiKey = "",
+  geminiModel = "gemini-flash-latest"
+}) {
+  if (!Array.isArray(initialLines) || initialLines.length === 0) return { lines: initialLines, rescuedHoles: 0 };
+  const va = extractVocalActivityMap(audioPath, 0.05);
+  if (!va) return { lines: initialLines, rescuedHoles: 0 };
+  const sorted = [...initialLines].sort((a, b) => (Number(a.startTime) || 0) - (Number(b.startTime) || 0));
+  const maxEnd = Math.max(...sorted.map((l) => Number(l.endTime) || 0), 0);
+  const gaps = [];
+  if ((Number(sorted[0]?.startTime) || 0) >= 2) gaps.push([0, Number(sorted[0].startTime) - 0.1, "", sorted[0].text]);
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const g = (Number(sorted[i + 1].startTime) || 0) - (Number(sorted[i].endTime) || 0);
+    if (g >= 2.2) gaps.push([Number(sorted[i].endTime) + 0.08, Number(sorted[i + 1].startTime) - 0.08, sorted[i].text, sorted[i + 1].text]);
+  }
+  const activeHoles = gaps.filter(([st, et]) => va.getActiveSeconds(st, et) >= 1.5 && va.getActiveRatio(st, et) >= 0.38).slice(0, 4).map(([st, et, prevText, nextText]) => ({ start: st, end: et, startTime: st, endTime: et, prevText, nextText }));
+  if (activeHoles.length === 0) return { lines: initialLines, rescuedHoles: 0 };
+  let merged = [...sorted];
+  let rescuedCount = 0;
+  if (useGemini && geminiKey) {
+    const gemRescue = await rescueVocalHolesWithGemini({
+      vocalsPath: audioPath,
+      holes: activeHoles,
+      apiKey: geminiKey,
+      model: resolveActiveGeminiModel(String(geminiModel || "gemini-flash-latest")),
+      referenceLyrics: customLyricsText || void 0,
+      songHint,
+      tempDir: ctx.tempDir
+    }).catch(() => ({ lines: [] }));
+    for (const rl of gemRescue?.lines || []) {
+      const st = Number(rl.startTime) || 0;
+      const et = Number(rl.endTime) || st + 0.5;
+      if (!merged.some((ex) => Math.min(Number(ex.endTime) || 0, et) - Math.max(Number(ex.startTime) || 0, st) > 0.25)) {
+        merged.push(rl);
+        rescuedCount++;
+      }
+    }
+  } else if (useEleven && elevenKey) {
+    for (const h of activeHoles.slice(0, 3)) {
+      const sub = await runByokRegionWithSelfVerify(ctx, {
+        targetAudio: audioPath,
+        startTime: h.startTime,
+        endTime: h.endTime,
+        customLyricsText,
+        songHint,
+        prevLineText: h.prevText,
+        nextLineText: h.nextText,
+        useEleven: true,
+        elevenKey,
+        elevenModel,
+        maxRetries: 1
+      }).catch(() => ({ lines: [] }));
+      for (const rl of sub.lines || []) {
+        if (!merged.some((ex) => Math.min(Number(ex.endTime) || 0, rl.endTime) - Math.max(Number(ex.startTime) || 0, rl.startTime) > 0.25)) {
+          merged.push(rl);
+          rescuedCount++;
+        }
+      }
+    }
+  }
+  merged.sort((a, b) => (Number(a.startTime) || 0) - (Number(b.startTime) || 0));
+  return { lines: merged, rescuedHoles: maxEnd >= 0 ? rescuedCount : 0 };
+}
+
+// server/local/cloudTransport.mjs
+import { spawn as spawn9 } from "child_process";
+import crypto6 from "crypto";
+import fs20 from "fs";
+import path23 from "path";
+var MAX_CLOUD_AUDIO_BYTES = 11 * 1024 * 1024;
+var CLIENT_CACHE_MAX = 64;
+var CLIENT_CACHE_TTL_MS = 30 * 60 * 1e3;
+function createSessionLruCache() {
+  const store = /* @__PURE__ */ new Map();
+  return {
+    get(key) {
+      const hit = store.get(key);
+      if (!hit) return null;
+      if (Date.now() - hit.at > CLIENT_CACHE_TTL_MS) {
+        store.delete(key);
+        return null;
+      }
+      store.delete(key);
+      store.set(key, hit);
+      return hit.value;
+    },
+    set(key, value) {
+      if (store.has(key)) store.delete(key);
+      store.set(key, { at: Date.now(), value });
+      while (store.size > CLIENT_CACHE_MAX) {
+        const oldest = store.keys().next().value;
+        store.delete(oldest);
+      }
+    }
+  };
+}
+function buildAudioStatKey(audioPath) {
+  try {
+    const st = fs20.statSync(audioPath);
+    return `${path23.resolve(audioPath)}:${st.size}:${Math.trunc(st.mtimeMs)}`;
+  } catch {
+    return String(audioPath || "");
+  }
+}
+function compressAudioToMp3Base64(audioPath, tempDir, {
+  startTime = null,
+  endTime = null,
+  padLeadSec = 0.5,
+  padTrailSec = 0.5,
+  registerProcess = null,
+  jobId = null
+} = {}) {
+  return new Promise((resolve, reject) => {
+    if (!audioPath || !fs20.existsSync(audioPath)) {
       return reject(new Error(`Không tìm thấy tệp âm thanh vocal: ${audioPath || "(trống)"}`));
     }
     const ffmpegBin = ensureFfmpegPath() || "ffmpeg";
-    const outPath = path21.join(tempDir, `cloud_vocal_${Date.now()}_${crypto6.randomBytes(4).toString("hex")}.mp3`);
+    const outPath = path23.join(tempDir, `cloud_vocal_${Date.now()}_${crypto6.randomBytes(4).toString("hex")}.mp3`);
     const args = ["-y", "-hide_banner", "-loglevel", "error"];
     const hasWindow = Number.isFinite(Number(startTime)) && Number.isFinite(Number(endTime)) && Number(endTime) > Number(startTime) + 0.1;
+    let clipOffsetSec = 0;
     if (hasWindow) {
-      const clipStart = Math.max(0, Number(startTime) - 0.5);
-      const clipDur = Math.max(0.5, Number(endTime) - clipStart + 0.5);
-      args.push("-ss", clipStart.toFixed(3), "-t", clipDur.toFixed(3));
+      clipOffsetSec = Number(Math.max(0, Number(startTime) - Math.max(0, Number(padLeadSec) || 0)).toFixed(3));
+      const clipDur = Number(Math.max(0.5, Number(endTime) - clipOffsetSec + Math.max(0, Number(padTrailSec) || 0)).toFixed(3));
+      args.push("-ss", clipOffsetSec.toFixed(3), "-t", clipDur.toFixed(3));
     }
     args.push("-i", audioPath, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "64k", "-f", "mp3", outPath);
     let errTail = "";
-    const child = spawn8(ffmpegBin, args, { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+    const child = spawn9(ffmpegBin, args, { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
     const proc = typeof registerProcess === "function" ? registerProcess(child, jobId) : child;
     proc.stderr?.on("data", (chunk) => {
       errTail = (errTail + chunk.toString("utf8")).slice(-800);
     });
     proc.on("error", (err) => {
       try {
-        if (fs19.existsSync(outPath)) fs19.unlinkSync(outPath);
+        if (fs20.existsSync(outPath)) fs20.unlinkSync(outPath);
       } catch {
       }
       reject(err);
     });
     proc.on("close", (code) => {
       try {
-        if (code !== 0 || !fs19.existsSync(outPath)) {
+        if (code !== 0 || !fs20.existsSync(outPath)) {
           throw new Error(`Nén vocal MP3 thất bại (FFmpeg exit ${code}): ${errTail.slice(-260)}`);
         }
-        const buf = fs19.readFileSync(outPath);
-        if (buf.length === 0) {
-          throw new Error("Tệp vocal nén MP3 rỗng.");
-        }
+        const buf = fs20.readFileSync(outPath);
+        if (buf.length === 0) throw new Error("Tệp vocal nén MP3 rỗng.");
         if (buf.length > MAX_CLOUD_AUDIO_BYTES) {
           throw new Error(`Tệp vocal nén (${(buf.length / 1048576).toFixed(1)} MB) vượt quá giới hạn 11 MB.`);
         }
         resolve({
           audioBase64: buf.toString("base64"),
           audioFileName: "vocals.mp3",
-          sizeBytes: buf.length
+          sizeBytes: buf.length,
+          clipOffsetSec
         });
       } catch (err) {
         reject(err);
       } finally {
         try {
-          if (fs19.existsSync(outPath)) fs19.unlinkSync(outPath);
+          if (fs20.existsSync(outPath)) fs20.unlinkSync(outPath);
         } catch {
         }
       }
@@ -13590,6 +14087,7 @@ async function callCloudJson(ctx, endpoint, payload, { timeoutMs = 42e4 } = {}) 
   const accountStore = ctx?.accountStore;
   const baseUrl = accountStore ? accountStore.getCloudApiUrl() : String(process.env.KARASTUDIO_CLOUD_API_URL || ctx?.loadConfig?.()?.cloudApiUrl || "").trim().replace(/\/+$/, "");
   const accessToken = accountStore ? accountStore.getAccessToken() : "";
+  const deviceHash = accountStore?.getDeviceHash?.() || "";
   if (!baseUrl) {
     return {
       ok: false,
@@ -13625,7 +14123,8 @@ async function callCloudJson(ctx, endpoint, payload, { timeoutMs = 42e4 } = {}) 
         "Content-Type": "application/json",
         Accept: "application/json",
         Authorization: `Bearer ${accessToken}`,
-        "X-Karamax-Version": ctx?.appVersion || "1.4.0"
+        "X-Karamax-Version": ctx?.appVersion || "1.5.0",
+        ...deviceHash ? { "X-Karamax-Device": deviceHash } : {}
       },
       body: JSON.stringify(payload),
       signal: controller.signal
@@ -13659,8 +14158,143 @@ async function callCloudJson(ctx, endpoint, payload, { timeoutMs = 42e4 } = {}) 
     clearTimeout(timer);
   }
 }
+
+// server/local/localMultilingualRunner.mjs
+import { spawn as spawn10 } from "child_process";
+import crypto7 from "crypto";
+import fs21 from "fs";
+import path24 from "path";
+var VIETNAMESE_DIACRITIC_RE = /[ăâđêôơưáàảãạắằẳẵặấầẩẫậéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ]/i;
+var CJK_OR_FOREIGN_SCRIPT_RE = /[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\u0400-\u04FF\u0E00-\u0E7F]/;
+function isForeignMultilingualRequest({ language = "auto", whisperModel = "", customLyricsText = "", songHint = "" } = {}) {
+  const lang = String(language || "auto").trim().toLowerCase();
+  if (lang && lang !== "auto" && lang !== "vi" && lang !== "vie" && lang !== "vietnamese") {
+    return true;
+  }
+  if (String(whisperModel || "").trim().toLowerCase() === "large-v3") {
+    return true;
+  }
+  const probe = `${customLyricsText || ""}
+${songHint || ""}`.trim();
+  if (!probe) return false;
+  if (CJK_OR_FOREIGN_SCRIPT_RE.test(probe) && !VIETNAMESE_DIACRITIC_RE.test(probe)) {
+    return true;
+  }
+  return false;
+}
+function isLocalMultilingualPackInstalled() {
+  const sharedRoot = getSharedModelsRoot();
+  const directBin = path24.join(sharedRoot, "multilingual_models", "faster-whisper-large-v3-turbo", "model.bin");
+  if (fs21.existsSync(directBin)) return true;
+  const home = process.env.USERPROFILE || process.env.HOME || "";
+  if (home) {
+    for (const repo of [
+      "models--mobiuslabsgmbh--faster-whisper-large-v3-turbo",
+      "models--deepdml--faster-whisper-large-v3-turbo-ct2"
+    ]) {
+      const snapDir = path24.join(home, ".cache", "huggingface", "hub", repo, "snapshots");
+      if (fs21.existsSync(snapDir)) {
+        try {
+          for (const ent of fs21.readdirSync(snapDir)) {
+            if (fs21.existsSync(path24.join(snapDir, ent, "model.bin"))) return true;
+          }
+        } catch {
+        }
+      }
+    }
+  }
+  return false;
+}
+function runLocalMultilingualScript(ctx, {
+  audioPath,
+  language = "auto",
+  startTime = null,
+  endTime = null,
+  prompt = "",
+  role = "Nam",
+  jobId = null,
+  onProgress = null
+}) {
+  return new Promise((resolve, reject) => {
+    const cfg = ctx.loadConfig?.() || {};
+    const runtimeRoot = ctx.unpackedRoot || ctx.projectRoot;
+    const pyBin = resolvePythonBinary(runtimeRoot, cfg.pythonBinOverride);
+    const scriptPath = path24.join(runtimeRoot, "python_worker", "local_multilingual.py");
+    if (!fs21.existsSync(scriptPath)) {
+      return reject(new Error("Không tìm thấy tệp thực thi local_multilingual.py."));
+    }
+    const outJson = path24.join(ctx.tempDir, `local_ml_${Date.now()}_${crypto7.randomBytes(4).toString("hex")}.json`);
+    const cliArgs = [scriptPath, "--audio", audioPath, "--language", String(language || "auto"), "--role", String(role || "Nam"), "--output", outJson];
+    if (prompt) cliArgs.push("--prompt", String(prompt).slice(0, 220));
+    if (Number.isFinite(Number(startTime)) && Number.isFinite(Number(endTime)) && Number(endTime) > Number(startTime) + 0.2) {
+      cliArgs.push("--start", Number(startTime).toFixed(3), "--end", Number(endTime).toFixed(3));
+    }
+    const child = spawn10(pyBin, cliArgs, {
+      cwd: ctx.safeCwd || runtimeRoot,
+      env: buildPythonWorkerEnv(runtimeRoot),
+      windowsHide: true
+    });
+    const proc = typeof ctx.registerSubprocess === "function" ? ctx.registerSubprocess(child, jobId) : child;
+    let stdoutCarry = "";
+    let stderrTail = "";
+    let lastJson = null;
+    proc.stdout?.on("data", (chunk) => {
+      stdoutCarry += chunk.toString("utf8");
+      const lines = stdoutCarry.split(/\r?\n/);
+      stdoutCarry = lines.pop() || "";
+      for (const ln of lines) {
+        const t = ln.trim();
+        if (!t.startsWith("{")) continue;
+        try {
+          const parsed = JSON.parse(t);
+          if (typeof parsed.progress === "number" && typeof onProgress === "function") {
+            onProgress(parsed.progress, parsed.message || "Đang xử lý AI Đa ngữ Offline...");
+          } else if (parsed.status) {
+            lastJson = parsed;
+          }
+        } catch {
+        }
+      }
+    });
+    proc.stderr?.on("data", (d) => {
+      stderrTail = (stderrTail + d.toString("utf8")).slice(-800);
+    });
+    proc.on("error", (err) => {
+      try {
+        if (fs21.existsSync(outJson)) fs21.unlinkSync(outJson);
+      } catch {
+      }
+      reject(err);
+    });
+    proc.on("close", (code) => {
+      try {
+        if (fs21.existsSync(outJson)) {
+          lastJson = JSON.parse(fs21.readFileSync(outJson, "utf8"));
+        }
+        if (lastJson?.status === "success" && Array.isArray(lastJson.lines)) {
+          return resolve(lastJson);
+        }
+        const err = new Error(lastJson?.error || `AI Đa ngữ Offline thoát với mã ${code}: ${stderrTail.slice(-240)}`);
+        err.code = lastJson?.code || "LOCAL_MULTILINGUAL_FAILED";
+        reject(err);
+      } catch (e) {
+        reject(e);
+      } finally {
+        try {
+          if (fs21.existsSync(outJson)) fs21.unlinkSync(outJson);
+        } catch {
+        }
+      }
+    });
+  });
+}
+
+// server/local/cloudAlignClient.mjs
+import { inferCloudAsrLanguageCode as inferCloudAsrLanguageCode2, resolveElevenLabsModel as resolveElevenLabsModel3, transcribeWithElevenLabsScribe as transcribeWithElevenLabsScribe2 } from "./parallelPipeline.mjs";
+var MAX_CLOUD_REGION_SEC = 45;
 function createCloudAlignRouter(ctx) {
   const router = Router7();
+  const sessionCache = createSessionLruCache();
   router.post("/api/ai/prefetch-start", (_req, res) => {
     return res.json({ success: true, prefetchId: null, cloudMode: true });
   });
@@ -13670,47 +14304,67 @@ function createCloudAlignRouter(ctx) {
     const body = req.body || {};
     const jobId = body.jobId ? String(body.jobId) : void 0;
     const targetAudio = String(body.vocalsPath || body.audioPath || "").trim();
-    if (!targetAudio || !fs19.existsSync(targetAudio)) {
+    if (!targetAudio || !fs23.existsSync(targetAudio)) {
       return res.status(400).json({ success: false, error: `Không tìm thấy file vocal: ${targetAudio}` });
     }
     const cfg = ctx.loadConfig();
     const customLyricsText = sanitizeHomoglyphsAndUnicode(String(body.customLyricsText || ""));
-    const songHint = String(body.videoTitle || body.fileName || body.songTitle || path21.basename(targetAudio)).normalize("NFC").replace(/\.(mp4|wav|flac|mp3|m4a|aac|ogg|mkv|flv|webm)$/i, "").trim();
+    const normLyricsKey = customLyricsText.toLowerCase().replace(/\s+/g, " ").trim();
+    const songHint = String(body.videoTitle || body.fileName || body.songTitle || path25.basename(targetAudio)).normalize("NFC").replace(/\.(mp4|wav|flac|mp3|m4a|aac|ogg|mkv|flv|webm)$/i, "").trim();
     const effectiveKtvLeadMs = body.ktvLeadMs !== void 0 && Number.isFinite(Number(body.ktvLeadMs)) ? Number(body.ktvLeadMs) : cfg.ktvLeadMs ?? 15;
     const useEleven = body.useElevenLabsScribe !== void 0 ? Boolean(body.useElevenLabsScribe) : Boolean(cfg.useElevenLabsScribe);
     const useGemini = useEleven ? false : body.useGeminiAudio !== void 0 ? Boolean(body.useGeminiAudio) : Boolean(cfg.useGeminiAudio);
     const geminiMode = String(body.geminiMode || cfg.geminiMode || "rescue");
     const elevenKey = ctx.resolveEffectiveElevenLabsKey(body.elevenLabsApiKey, cfg.elevenLabsApiKey);
     const geminiKey = ctx.resolveEffectiveGeminiKey(body.geminiApiKey, cfg.geminiApiKey);
+    const cacheKey = crypto8.createHash("sha256").update(`align|${buildAudioStatKey(targetAudio)}|${normLyricsKey}|${effectiveKtvLeadMs}|${useEleven}|${useGemini}|${body.language || "auto"}`).digest("hex");
+    const cachedHit = !body.forceRefresh ? sessionCache.get(cacheKey) : null;
+    if (cachedHit) {
+      ctx.updateJobProgress(jobId, { lyricsProgress: 100, lyricsMsg: "Đã tải ngay kết quả khớp lời từ bộ nhớ đệm!" });
+      return res.json({ ...cachedHit, cached: true, elapsedSeconds: "0.0" });
+    }
     const reqSecrets = [elevenKey, geminiKey].filter(Boolean);
     const sessionRef = ctx.acquireActiveSession(targetAudio);
     ctx.acquireExtraSecrets(reqSecrets.length > 0 ? reqSecrets : void 0);
     const t0 = Date.now();
     try {
-      let byokLines = null;
-      let byokLabel = "";
+      let localOrByokLines = null;
+      let engineLabel = "";
+      let isByokRun = false;
       if (useEleven && elevenKey) {
         ctx.updateJobProgress(jobId, { lyricsProgress: 18, lyricsMsg: "BYOK: Đang chạy ElevenLabs Scribe bằng khóa của bạn..." });
-        const inferredLang = inferCloudAsrLanguageCode(songHint, `${customLyricsText} ${body.mashupTitlesText || ""}`);
-        const elRes = await transcribeWithElevenLabsScribe({
+        const inferredLang = inferCloudAsrLanguageCode2(songHint, `${customLyricsText} ${body.mashupTitlesText || ""}`);
+        const elModel = resolveElevenLabsModel3(body.elevenLabsModel || cfg.elevenLabsModel || "scribe_v2");
+        const elRes = await transcribeWithElevenLabsScribe2({
           audioPath: targetAudio,
           apiKey: elevenKey,
-          model: resolveElevenLabsModel2(body.elevenLabsModel || cfg.elevenLabsModel || "scribe_v2"),
+          model: elModel,
           languageCode: inferredLang,
           diarize: true,
           tempDir: ctx.tempDir,
           onProgress: (pct, msg) => ctx.updateJobProgress(jobId, { lyricsProgress: pct, lyricsMsg: msg })
         });
         if (Array.isArray(elRes?.lines) && elRes.lines.length > 0) {
-          byokLines = elRes.lines;
-          byokLabel = `BYOK ElevenLabs (${elRes.modelUsed || "scribe_v2"}) + Karamax #3`;
+          const verified = await verifyAndRescueFullSongByok(ctx, {
+            audioPath: targetAudio,
+            initialLines: elRes.lines,
+            customLyricsText,
+            songHint,
+            useEleven: true,
+            elevenKey,
+            elevenModel: elModel
+          });
+          localOrByokLines = verified.lines;
+          isByokRun = true;
+          engineLabel = `BYOK ElevenLabs (${elRes.modelUsed || "scribe_v2"})${verified.rescuedHoles > 0 ? ` + bù ${verified.rescuedHoles} đoạn` : ""} + Karamax #3`;
         }
       } else if (useGemini && geminiKey && geminiMode === "full") {
         ctx.updateJobProgress(jobId, { lyricsProgress: 18, lyricsMsg: "BYOK: Đang chạy Gemini Audio bằng khóa của bạn..." });
+        const gemModel = resolveActiveGeminiModel(String(body.geminiModel || cfg.geminiModel || "gemini-flash-latest"));
         const gemRes = await alignVocalsWithGeminiAudio({
           vocalsPath: targetAudio,
           apiKey: geminiKey,
-          model: resolveActiveGeminiModel(String(body.geminiModel || cfg.geminiModel || "gemini-flash-latest")),
+          model: gemModel,
           referenceLyrics: customLyricsText.trim() || void 0,
           pureAcoustic: !customLyricsText.trim(),
           songHint,
@@ -13718,30 +14372,73 @@ function createCloudAlignRouter(ctx) {
           onProgress: (pct, msg) => ctx.updateJobProgress(jobId, { lyricsProgress: pct, lyricsMsg: msg })
         });
         if (Array.isArray(gemRes?.lines) && gemRes.lines.length > 0) {
-          byokLines = gemRes.lines;
-          byokLabel = `BYOK Gemini (${gemRes.modelUsed || "gemini"}) + Karamax #3`;
+          const verified = await verifyAndRescueFullSongByok(ctx, {
+            audioPath: targetAudio,
+            initialLines: gemRes.lines,
+            customLyricsText,
+            songHint,
+            useGemini: true,
+            geminiKey,
+            geminiModel: gemModel
+          });
+          localOrByokLines = verified.lines;
+          isByokRun = true;
+          engineLabel = `BYOK Gemini (${gemRes.modelUsed || "gemini"})${verified.rescuedHoles > 0 ? ` + bù ${verified.rescuedHoles} đoạn` : ""} + Karamax #3`;
         }
       }
-      if (byokLines) {
-        ctx.updateJobProgress(jobId, { lyricsProgress: 84, lyricsMsg: "Đang chuẩn hóa nhịp từ qua Karamax Cloud (#3)..." });
+      if (!localOrByokLines && isForeignMultilingualRequest({
+        language: body.language,
+        whisperModel: body.whisperModel || cfg.whisperModel,
+        customLyricsText,
+        songHint
+      }) && isLocalMultilingualPackInstalled()) {
+        const mlRes = await runLocalMultilingualScript(ctx, {
+          audioPath: targetAudio,
+          language: body.language || "auto",
+          prompt: songHint,
+          jobId,
+          onProgress: (pct, msg) => ctx.updateJobProgress(jobId, { lyricsProgress: pct, lyricsMsg: msg })
+        });
+        if (Array.isArray(mlRes?.lines) && mlRes.lines.length > 0) {
+          localOrByokLines = mlRes.lines;
+          engineLabel = `${mlRes.engine} + Karamax #3`;
+        }
+      }
+      if (localOrByokLines) {
+        ctx.updateJobProgress(jobId, { lyricsProgress: 86, lyricsMsg: "Đang chuẩn hóa nhịp từ qua Karamax Cloud (#3)..." });
         const ppRes = await callCloudJson(ctx, "/v1/align/postprocess", {
-          lines: byokLines,
+          rawLines: localOrByokLines,
+          lines: localOrByokLines,
           customLyricsText,
           ktvLeadMs: effectiveKtvLeadMs,
           songTitle: songHint
-        }, { timeoutMs: 6e4 });
-        const finalLines = ppRes.ok && Array.isArray(ppRes.data?.lyricsLines) && ppRes.data.lyricsLines.length > 0 ? ppRes.data.lyricsLines : normalizeLyricsTimestamps(splitLongLyricLines(byokLines, 7));
-        ctx.updateJobProgress(jobId, { lyricsProgress: 100, lyricsMsg: "Hoàn tất canh lời BYOK + Karamax Cloud!" });
-        return res.json({
+        }, { timeoutMs: 3e4 });
+        const finalLines = ppRes.ok && Array.isArray(ppRes.data?.lyricsLines) && ppRes.data.lyricsLines.length > 0 ? ppRes.data.lyricsLines : normalizeLyricsTimestamps(splitLongLyricLines(localOrByokLines, 7));
+        const aiReceipt = ppRes.data?.aiReceipt || "";
+        if (ctx.accountStore && finalLines.length > 0) {
+          ctx.accountStore.recordAiUsage({
+            projectId: body.projectId || "",
+            vocalsPath: targetAudio,
+            videoPath: body.videoPath || "",
+            songTitle: songHint,
+            aiReceipt,
+            source: isByokRun ? "karamax_byok_ai" : "karamax_local_multilingual"
+          });
+        }
+        ctx.updateJobProgress(jobId, { lyricsProgress: 100, lyricsMsg: "Hoàn tất đồng bộ phụ đề!" });
+        const outPayload2 = {
           success: true,
           ok: true,
           cloudMode: true,
-          byok: true,
-          engine: byokLabel,
+          byok: isByokRun,
+          engine: engineLabel,
           lines: finalLines,
           lyricsLines: finalLines,
+          aiReceipt,
           elapsedSeconds: ((Date.now() - t0) / 1e3).toFixed(1)
-        });
+        };
+        sessionCache.set(cacheKey, outPayload2);
+        return res.json(outPayload2);
       }
       ctx.updateJobProgress(jobId, { lyricsProgress: 12, lyricsMsg: "Đang nén vocal chuẩn 16kHz MP3 gửi Karamax Cloud..." });
       const compressed = await compressAudioToMp3Base64(targetAudio, ctx.tempDir, {
@@ -13751,7 +14448,7 @@ function createCloudAlignRouter(ctx) {
       const kbLabel = Math.max(1, Math.round(compressed.sizeBytes / 1024));
       ctx.updateJobProgress(jobId, {
         lyricsProgress: 28,
-        lyricsMsg: `Đang đồng bộ AI trên Karamax Cloud GPU (${kbLabel} KB)...`
+        lyricsMsg: `Đang đồng bộ AI [NT 30K] trên Karamax Cloud (${kbLabel} KB)...`
       });
       const cloudRes = await callCloudJson(ctx, "/v1/align/submit", {
         audioBase64: compressed.audioBase64,
@@ -13760,7 +14457,7 @@ function createCloudAlignRouter(ctx) {
         options: {
           songTitle: songHint,
           videoTitle: body.videoTitle || songHint,
-          fileName: body.fileName || path21.basename(targetAudio),
+          fileName: body.fileName || path25.basename(targetAudio),
           lyricSource: body.lyricSource || (customLyricsText ? "custom" : "auto"),
           mashupTitlesText: String(body.mashupTitlesText || ""),
           enableForcedAlign: body.enableForcedAlign !== false,
@@ -13787,10 +14484,11 @@ function createCloudAlignRouter(ctx) {
         });
       }
       ctx.updateJobProgress(jobId, { lyricsProgress: 100, lyricsMsg: "Hoàn tất đồng bộ AI từ Karamax Cloud!" });
-      return res.json({
+      const outPayload = {
         success: true,
         ok: true,
         cloudMode: true,
+        cached: Boolean(d.cached),
         jobId: d.jobId || jobId,
         lines,
         lyricsLines: lines,
@@ -13800,7 +14498,9 @@ function createCloudAlignRouter(ctx) {
         isPro: Boolean(d.isPro),
         creditsRemaining: d.creditsRemaining,
         elapsedSeconds: ((Date.now() - t0) / 1e3).toFixed(1)
-      });
+      };
+      sessionCache.set(cacheKey, outPayload);
+      return res.json(outPayload);
     } catch (err) {
       const safeErr = ctx.redactSecretText(err instanceof Error ? err.message : String(err), reqSecrets);
       return res.status(500).json({ success: false, ok: false, error: safeErr, message: safeErr });
@@ -13815,17 +14515,136 @@ function createCloudAlignRouter(ctx) {
       res.setTimeout(3e5);
       const body = req.body || {};
       const targetAudio = String(body.vocalsPath || body.audioPath || "").trim();
+      const cfg = ctx.loadConfig();
+      const rStart = Number(body.startTime);
+      const rEnd = Number(body.endTime);
+      const hasBoundedWindow = Number.isFinite(rStart) && Number.isFinite(rEnd) && rEnd > rStart + 0.1;
+      const useEleven = body.useElevenLabsScribe !== void 0 ? Boolean(body.useElevenLabsScribe) : Boolean(cfg.useElevenLabsScribe);
+      const useGemini = useEleven ? false : body.useGeminiAudio !== void 0 ? Boolean(body.useGeminiAudio) : Boolean(cfg.useGeminiAudio);
+      const elevenKey = ctx.resolveEffectiveElevenLabsKey(body.elevenLabsApiKey, cfg.elevenLabsApiKey);
+      const geminiKey = ctx.resolveEffectiveGeminiKey(body.geminiApiKey, cfg.geminiApiKey);
+      const hasActiveByok = Boolean(useEleven && elevenKey || useGemini && geminiKey);
+      if ((actionName === "transcribe-region" || actionName === "realign-region") && hasBoundedWindow && rEnd - rStart > MAX_CLOUD_REGION_SEC && !hasActiveByok) {
+        return res.status(400).json({
+          success: false,
+          ok: false,
+          code: "REGION_TOO_LONG",
+          error: `Vùng chọn dài ${(rEnd - rStart).toFixed(1)}s (vượt quá giới hạn ${MAX_CLOUD_REGION_SEC}s cho 1 lần quét đoạn). Vui lòng bấm nút "Tự động khớp phụ đề" nguyên bài hoặc quét đoạn ngắn dưới ${MAX_CLOUD_REGION_SEC} giây.`,
+          message: `Vùng chọn vượt quá ${MAX_CLOUD_REGION_SEC} giây. Vui lòng dùng Khớp phụ đề nguyên bài hoặc chọn đoạn ngắn hơn.`
+        });
+      }
+      const reqSecrets = [elevenKey, geminiKey].filter(Boolean);
       const sessionRef = targetAudio ? ctx.acquireActiveSession(targetAudio) : null;
+      ctx.acquireExtraSecrets(reqSecrets.length > 0 ? reqSecrets : void 0);
       const t0 = Date.now();
       try {
-        let compressed = { audioBase64: "", audioFileName: "vocals.mp3" };
-        if (targetAudio && fs19.existsSync(targetAudio)) {
+        if (actionName === "transcribe-region" && hasBoundedWindow && hasActiveByok && targetAudio && fs23.existsSync(targetAudio)) {
+          const songHint = String(body.videoTitle || body.fileName || body.songTitle || path25.basename(targetAudio)).replace(/\.[^.]+$/, "");
+          const byokOut = await runByokRegionWithSelfVerify(ctx, {
+            targetAudio,
+            startTime: rStart,
+            endTime: rEnd,
+            customLyricsText: String(body.customLyricsText || ""),
+            songHint,
+            prevLineText: String(body.prevLineText || ""),
+            nextLineText: String(body.nextLineText || ""),
+            prevLineEndTime: body.prevLineEndTime,
+            nextLineStartTime: body.nextLineStartTime,
+            role: body.role || "Nam",
+            useEleven,
+            elevenKey,
+            elevenModel: body.elevenLabsModel || cfg.elevenLabsModel || "scribe_v2",
+            useGemini,
+            geminiKey,
+            geminiModel: body.geminiModel || cfg.geminiModel || "gemini-flash-latest"
+          });
+          let finalLines = byokOut.lines || [];
+          let engineTag = byokOut.engine;
+          const skipCtc = Boolean(body.cloudFastSkipCtc ?? cfg.cloudFastSkipCtc);
+          if (finalLines.length > 0 && body.enableForcedAlign !== false && !skipCtc && rEnd - rStart <= MAX_CLOUD_REGION_SEC) {
+            const clip40k = await compressAudioToMp3Base64(targetAudio, ctx.tempDir, {
+              startTime: rStart,
+              endTime: rEnd,
+              padLeadSec: 0.5,
+              padTrailSec: 0.5,
+              registerProcess: ctx.registerSubprocess,
+              jobId: body.jobId || null
+            });
+            const ctcRes = await callCloudJson(ctx, "/v1/align/region", {
+              audioBase64: clip40k.audioBase64,
+              audioFileName: clip40k.audioFileName,
+              options: {
+                action: "realign-region",
+                startTime: rStart,
+                endTime: rEnd,
+                clipOffsetSec: clip40k.clipOffsetSec,
+                linesText: finalLines.map((l) => l.text),
+                role: body.role || "Nam",
+                ktvLeadMs: body.ktvLeadMs ?? cfg.ktvLeadMs ?? 15
+              }
+            }, { timeoutMs: 45e3 });
+            const snapped = ctcRes.ok ? ctcRes.data?.lines || ctcRes.data?.lyricsLines : null;
+            if (Array.isArray(snapped) && snapped.length > 0) {
+              finalLines = snapped;
+              engineTag = `${engineTag} + CTC ±20ms`;
+            }
+          }
+          return res.json({
+            success: true,
+            ok: true,
+            cloudMode: true,
+            byok: true,
+            engine: engineTag,
+            lines: finalLines,
+            lyricsLines: finalLines,
+            elapsedSeconds: ((Date.now() - t0) / 1e3).toFixed(1)
+          });
+        }
+        if (actionName === "transcribe-region" && hasBoundedWindow && targetAudio && fs23.existsSync(targetAudio) && isForeignMultilingualRequest({
+          language: body.language,
+          whisperModel: body.whisperModel || cfg.whisperModel,
+          customLyricsText: body.customLyricsText,
+          songHint: body.songTitle || body.fileName
+        }) && isLocalMultilingualPackInstalled()) {
+          const mlOut = await runLocalMultilingualScript(ctx, {
+            audioPath: targetAudio,
+            language: body.language || "auto",
+            startTime: rStart,
+            endTime: rEnd,
+            prompt: String(body.prevLineText || body.songTitle || ""),
+            role: body.role || "Nam",
+            jobId: body.jobId || null
+          });
+          return res.json({
+            success: true,
+            ok: true,
+            cloudMode: true,
+            engine: mlOut.engine,
+            lines: mlOut.lines || [],
+            lyricsLines: mlOut.lines || [],
+            elapsedSeconds: ((Date.now() - t0) / 1e3).toFixed(1)
+          });
+        }
+        const shouldSliceWindow = hasBoundedWindow && (actionName === "realign-region" || actionName === "transcribe-region");
+        const isShortClip = shouldSliceWindow && rEnd - rStart < 4.5;
+        let compressed = { audioBase64: "", audioFileName: "vocals.mp3", clipOffsetSec: 0 };
+        if (targetAudio && fs23.existsSync(targetAudio)) {
           compressed = await compressAudioToMp3Base64(targetAudio, ctx.tempDir, {
+            ...shouldSliceWindow ? {
+              startTime: rStart,
+              endTime: rEnd,
+              padLeadSec: actionName === "transcribe-region" ? isShortClip ? 2 : 0.45 : 0.5,
+              padTrailSec: actionName === "transcribe-region" ? isShortClip ? 1.2 : 0.45 : 0.5
+            } : {},
             registerProcess: ctx.registerSubprocess,
             jobId: body.jobId || null
           });
         }
-        const safeOpts = { ...body, action: actionName };
+        const safeOpts = {
+          ...body,
+          action: actionName,
+          ...compressed.clipOffsetSec > 0 ? { clipOffsetSec: compressed.clipOffsetSec } : {}
+        };
         delete safeOpts.vocalsPath;
         delete safeOpts.audioPath;
         delete safeOpts.geminiApiKey;
@@ -13850,9 +14669,10 @@ function createCloudAlignRouter(ctx) {
           elapsedSeconds: d.elapsedSeconds || ((Date.now() - t0) / 1e3).toFixed(1)
         });
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = ctx.redactSecretText(err instanceof Error ? err.message : String(err), reqSecrets);
         return res.status(500).json({ success: false, ok: false, error: msg, message: msg });
       } finally {
+        ctx.releaseExtraSecrets(reqSecrets.length > 0 ? reqSecrets : void 0);
         ctx.releaseActiveSession(sessionRef);
       }
     });
@@ -13862,9 +14682,7 @@ function createCloudAlignRouter(ctx) {
   registerRegionProxy("/api/ai/align-stanza-anchors", "align-stanza-anchors");
   registerRegionProxy("/api/ai/forced-align", "forced-align");
   registerRegionProxy("/api/ai/detect-section-map", "detect-section-map", "/v1/align/section-map");
-  router.get("/api/ai/learning/status", (_req, res) => {
-    return res.json({ ok: true, cloudManaged: true, songsLearned: 0 });
-  });
+  router.get("/api/ai/learning/status", (_req, res) => res.json({ ok: true, cloudManaged: true, songsLearned: 0 }));
   router.post("/api/ai/learning/record", (_req, res) => res.json({ ok: true, cloudManaged: true }));
   router.post("/api/ai/learning/distill-cloud", (_req, res) => res.json({ ok: true, cloudManaged: true }));
   router.post("/api/ai/learning/lexicon", (_req, res) => res.json({ ok: true, cloudManaged: true }));
@@ -15633,14 +16451,14 @@ function findBestRepeatedOfficialBlock(officialWords, seg, opts = {}) {
 }
 
 // server/brain/lyricsCache.mjs
-import crypto7 from "crypto";
+import crypto9 from "crypto";
 import fs32 from "fs";
 import path32 from "path";
 var DEFAULT_LYRICS_CACHE_TTL_MS = 24 * 60 * 60 * 1e3;
 var MAX_LYRICS_CACHE_ENTRIES = 2e3;
 var BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36";
 function hashLyricsCacheKey(namespace, normalizedInput) {
-  return crypto7.createHash("sha256").update(`${namespace}:${normalizedInput}`).digest("hex").slice(0, 32);
+  return crypto9.createHash("sha256").update(`${namespace}:${normalizedInput}`).digest("hex").slice(0, 32);
 }
 function writeJsonAtomic(filePath, payload) {
   const dir = path32.dirname(filePath);
@@ -19054,7 +19872,7 @@ function applyRegionAntiHallucinationAndBoundaryShield(lines, opts = {}) {
 }
 
 // server/brain/routes/aiRegionRoutes.mjs
-import { inferCloudAsrLanguageCode as inferCloudAsrLanguageCode2, resolveElevenLabsModel as resolveElevenLabsModel3, transcribeWithElevenLabsScribe as transcribeWithElevenLabsScribe2 } from "./parallelPipeline.mjs";
+import { inferCloudAsrLanguageCode as inferCloudAsrLanguageCode3, resolveElevenLabsModel as resolveElevenLabsModel4, transcribeWithElevenLabsScribe as transcribeWithElevenLabsScribe3 } from "./parallelPipeline.mjs";
 import { spawn as spawn45 } from "child_process";
 import fs75 from "fs";
 import path84 from "path";
@@ -19074,7 +19892,7 @@ function registerAiRegionRoutes(router, ctx, runners) {
       const rawUseGemini = body.useGeminiAudio !== void 0 ? Boolean(body.useGeminiAudio) : Boolean(cfg.useGeminiAudio);
       const effectiveUseEleven = rawUseEleven;
       const effectiveElevenKey = ctx.resolveEffectiveElevenLabsKey(body.elevenLabsApiKey, cfg.elevenLabsApiKey);
-      const effectiveElevenModel = resolveElevenLabsModel3(body.elevenLabsModel || cfg.elevenLabsModel || "scribe_v2");
+      const effectiveElevenModel = resolveElevenLabsModel4(body.elevenLabsModel || cfg.elevenLabsModel || "scribe_v2");
       const effectiveUseGemini = effectiveUseEleven ? false : rawUseGemini;
       const effectiveGeminiMode = String(body.geminiMode || cfg.geminiMode || "rescue");
       const effectiveGeminiKey = ctx.resolveEffectiveGeminiKey(body.geminiApiKey, cfg.geminiApiKey);
@@ -19085,10 +19903,10 @@ function registerAiRegionRoutes(router, ctx, runners) {
       let cloudPromiseFactory = null;
       if (hasAudio && effectiveUseEleven && effectiveElevenKey) {
         cloudProvider = "elevenlabs";
-        const inferredLang = inferCloudAsrLanguageCode2(songHint, mashupTitlesText);
+        const inferredLang = inferCloudAsrLanguageCode3(songHint, mashupTitlesText);
         cloudPromiseFactory = (signal) => {
           ctx.acquireExtraSecrets([effectiveElevenKey]);
-          return transcribeWithElevenLabsScribe2({
+          return transcribeWithElevenLabsScribe3({
             audioPath: rawAudioPath,
             apiKey: effectiveElevenKey,
             model: effectiveElevenModel,
@@ -19281,7 +20099,7 @@ function registerAiRegionRoutes(router, ctx, runners) {
       const rawUseEleven = useElevenLabsScribe !== void 0 ? Boolean(useElevenLabsScribe) : Boolean(cfg.useElevenLabsScribe);
       const rawUseGemini = useGeminiAudio !== void 0 ? Boolean(useGeminiAudio) : Boolean(cfg.useGeminiAudio);
       const effectiveUseEleven = rawUseEleven;
-      const effectiveElevenModel = resolveElevenLabsModel3(elevenLabsModel || cfg.elevenLabsModel || "scribe_v2");
+      const effectiveElevenModel = resolveElevenLabsModel4(elevenLabsModel || cfg.elevenLabsModel || "scribe_v2");
       const effectiveUseGemini = effectiveUseEleven ? false : rawUseGemini;
       const effectiveGeminiModel = resolveActiveGeminiModel(String(geminiModel || cfg.geminiModel || "gemini-flash-latest"));
       const effectiveCloudFastSkipCtc = cloudFastSkipCtc !== void 0 ? Boolean(cloudFastSkipCtc) : Boolean(cfg.cloudFastSkipCtc);
@@ -19414,10 +20232,10 @@ function registerAiRegionRoutes(router, ctx, runners) {
       let clipTimeOffset = clipStart;
       let engineUsed = formatOfflineAsrLabel(selectedModel);
       let usedCloudAsr = false;
-      const inferredLang = inferCloudAsrLanguageCode2(songHint, `${customLyricsText || ""} ${prevLineText || ""} ${nextLineText || ""}`);
+      const inferredLang = inferCloudAsrLanguageCode3(songHint, `${customLyricsText || ""} ${prevLineText || ""} ${nextLineText || ""}`);
       if (effectiveUseEleven && effectiveElevenKey) {
         try {
-          const elRes = await transcribeWithElevenLabsScribe2({
+          const elRes = await transcribeWithElevenLabsScribe3({
             audioPath: effectiveAsrClipPath,
             apiKey: effectiveElevenKey,
             model: effectiveElevenModel,
@@ -22067,7 +22885,7 @@ function mergeHoleWordsIntoWhisperLines(baseWhisperLines, holeResults, defaultRo
 
 // server/brain/routes/aiLyricsRoute.mjs
 import { buildLearningPriors, learnFromCloudTeacherRun, runPass2SelfCorrection } from "./aiSelfLearning.mjs";
-import { inferCloudAsrLanguageCode as inferCloudAsrLanguageCode3, resolveElevenLabsModel as resolveElevenLabsModel4, transcribeWithElevenLabsScribe as transcribeWithElevenLabsScribe3 } from "./parallelPipeline.mjs";
+import { inferCloudAsrLanguageCode as inferCloudAsrLanguageCode4, resolveElevenLabsModel as resolveElevenLabsModel5, transcribeWithElevenLabsScribe as transcribeWithElevenLabsScribe4 } from "./parallelPipeline.mjs";
 import fs76 from "fs";
 import path85 from "path";
 function registerAiLyricsRoute(router, ctx, runners) {
@@ -22129,7 +22947,7 @@ function registerAiLyricsRoute(router, ctx, runners) {
     const effectiveUseEleven = rawUseEleven;
     const effectiveUseGemini = effectiveUseEleven ? false : rawUseGemini;
     const effectiveElevenKey = ctx.resolveEffectiveElevenLabsKey(elevenLabsApiKey, cfg.elevenLabsApiKey);
-    const effectiveElevenModel = resolveElevenLabsModel4(elevenLabsModel || cfg.elevenLabsModel || "scribe_v2");
+    const effectiveElevenModel = resolveElevenLabsModel5(elevenLabsModel || cfg.elevenLabsModel || "scribe_v2");
     const effectiveCloudFastSkipCtc = cloudFastSkipCtc !== void 0 ? Boolean(cloudFastSkipCtc) : Boolean(cfg.cloudFastSkipCtc);
     const effectiveSmartFuseCustom = smartFuseCustomLyrics !== void 0 ? Boolean(smartFuseCustomLyrics) : cfg.smartFuseCustomLyrics !== false;
     const effectiveEnableSelfCorrection = enableSelfCorrection !== void 0 ? Boolean(enableSelfCorrection) : cfg.enableSelfCorrection !== false;
@@ -22197,10 +23015,10 @@ function registerAiLyricsRoute(router, ctx, runners) {
       }
       if (!usedGeminiAsr && effectiveUseEleven && effectiveElevenKey) {
         try {
-          const inferredLang = inferCloudAsrLanguageCode3(songHint, `${customLyricsText || ""} ${mashupTitlesText || ""}`);
+          const inferredLang = inferCloudAsrLanguageCode4(songHint, `${customLyricsText || ""} ${mashupTitlesText || ""}`);
           const [poolRes, elRes] = await Promise.all([
             candidateFetchPromise,
-            transcribeWithElevenLabsScribe3({
+            transcribeWithElevenLabsScribe4({
               audioPath: aiAudioPath,
               apiKey: effectiveElevenKey,
               model: effectiveElevenModel,
@@ -23407,8 +24225,9 @@ function isAllowedLocalOrigin(origin) {
   return /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(origin);
 }
 function createAppTokenAuthMiddleware(expectedToken) {
+  const isCommercial = Boolean(false);
   const tokenStr = String(expectedToken || "").trim();
-  const skipAuth = process.env.KARASTUDIO_DEV_NO_AUTH === "1" || !tokenStr;
+  const skipAuth = !isCommercial && (process.env.KARASTUDIO_DEV_NO_AUTH === "1" || !tokenStr);
   const expectedBuf = tokenStr ? Buffer.from(tokenStr, "utf8") : null;
   return (req, res, next) => {
     if (skipAuth || req.method === "OPTIONS") return next();
@@ -23418,14 +24237,25 @@ function createAppTokenAuthMiddleware(expectedToken) {
       return res.status(401).json({ ok: false, error: "Unauthorized: missing X-App-Token" });
     }
     const providedBuf = Buffer.from(provided, "utf8");
-    if (providedBuf.length !== expectedBuf.length || !crypto8.timingSafeEqual(providedBuf, expectedBuf)) {
+    if (providedBuf.length !== expectedBuf.length || !crypto10.timingSafeEqual(providedBuf, expectedBuf)) {
       return res.status(401).json({ ok: false, error: "Unauthorized: invalid X-App-Token" });
     }
     return next();
   };
 }
 function createServerApp(options) {
-  const projectRoot = options?.projectRoot || process.env.KARASTUDIO_PROJECT_ROOT || path23.resolve(path23.dirname(fileURLToPath2(import.meta.url)), "..");
+  const isCommercial = Boolean(false);
+  const projectRoot = options?.projectRoot || process.env.KARASTUDIO_PROJECT_ROOT || path26.resolve(path26.dirname(fileURLToPath2(import.meta.url)), "..");
+  if (isCommercial) {
+    const parentDir = path26.dirname(projectRoot);
+    if (path26.basename(projectRoot).toLowerCase() === "app.asar" && fs24.existsSync(path26.join(parentDir, "app.asar.unpacked"))) {
+      const check = verifyUnpackedIntegrity(parentDir);
+      if (!check.valid) {
+        console.error(`[SECURITY] Unpacked resource integrity failure (${check.reason}). Terminating.`);
+        process.exit(87);
+      }
+    }
+  }
   const apiToken = options?.apiToken !== void 0 ? options.apiToken : process.env.KARASTUDIO_API_TOKEN || "";
   const ctx = createServerContext({
     projectRoot,
@@ -23448,10 +24278,10 @@ function createServerApp(options) {
     if (req.method !== "GET" || !req.headers.range) return next();
     const rel = decodeURIComponent(String(req.path || "").replace(/^\/+/, ""));
     if (!rel || !/\.(wav|mp3|flac|m4a|ogg|aac|opus|mp4|mov|mkv|webm)$/i.test(rel)) return next();
-    const roots = [path23.resolve(ctx.tempDir), path23.resolve(path23.join(ctx.projectRoot, "temp"))];
+    const roots = [path26.resolve(ctx.tempDir), path26.resolve(path26.join(ctx.projectRoot, "temp"))];
     for (const rootDir of roots) {
-      const full = path23.resolve(rootDir, rel);
-      if ((full === rootDir || full.startsWith(rootDir + path23.sep)) && fs20.existsSync(full)) {
+      const full = path26.resolve(rootDir, rel);
+      if ((full === rootDir || full.startsWith(rootDir + path26.sep)) && fs24.existsSync(full)) {
         req.query = { ...req.query, path: full };
         return streamLocalMedia(req, res);
       }
@@ -23459,7 +24289,7 @@ function createServerApp(options) {
     return next();
   });
   app.use("/temp", express.static(ctx.tempDir));
-  app.use("/temp", express.static(path23.join(ctx.projectRoot, "temp")));
+  app.use("/temp", express.static(path26.join(ctx.projectRoot, "temp")));
   app.use("/output", express.static(ctx.outputDir));
   app.use(createSystemRouter(ctx));
   app.use(createAccountRouter(ctx));
@@ -23571,7 +24401,7 @@ function startBackendServerFromUtility() {
   }
   return { server, instance };
 }
-var isDirectRun = process.argv[1] && path23.resolve(process.argv[1]).toLowerCase() === path23.resolve(fileURLToPath2(import.meta.url)).toLowerCase();
+var isDirectRun = process.argv[1] && path26.resolve(process.argv[1]).toLowerCase() === path26.resolve(fileURLToPath2(import.meta.url)).toLowerCase();
 if (isDirectRun) {
   startBackendServerFromUtility();
 }

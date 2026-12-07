@@ -2287,7 +2287,8 @@ def run_ctc_spot(
                         shifted_holes.append(hc)
                     req_payload["holes"] = shifted_holes
 
-        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        force_cpu = os.environ.get("KARAMAX_FORCE_CPU", "0").strip().lower() in ("1", "true", "yes")
+        device = torch.device("cpu" if force_cpu else ("cuda" if torch.cuda.is_available() else "cpu"))
         seed_lines = [{"text": "tiếng việt giọng hát"}]
         engine_tag, model, vocab, blank_id, tokenizer_fn = load_ctc_backend(ctc_engine, seed_lines, device)
 

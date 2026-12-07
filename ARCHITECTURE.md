@@ -1,7 +1,7 @@
 # Karamax — Tài Liệu Kiến Trúc Hệ Thống (`ARCHITECTURE.md`)
 
 > Tên sản phẩm chính thức: **Karamax** *(thư mục dữ liệu nội bộ `%APPDATA%\KaraStudioAI_Data` và tiền tố biến môi trường `KARASTUDIO_*` được giữ nguyên để tương thích ngược 100% với dự án & bộ học sẵn có)*
-> Phiên bản tài liệu: `1.0` (2026-12-06)
+> Phiên bản tài liệu: `1.5` (2026-12-07 — Desktop `v1.5.0` · CloudServer `v1.4.0`)
 > Thư mục gốc ứng dụng: `J:\AITUDONGHOA.VN\Bypass\KARAOKE MARK\resources\app`
 > Dữ liệu người dùng bền vững: `%APPDATA%\KaraStudioAI_Data`
 
@@ -10,20 +10,20 @@
 ## 1. Tổng Quan Kiến Trúc 2 Tầng (`Client Local` vs `Cloud Server`)
 
 **Karamax** được thiết kế theo mô hình **Hybrid Commercial Architecture** nhằm:
-- Bảo vệ tuyệt đối tài sản trí tuệ lõi: bộ model tự huấn luyện **`[NT 30K]`** (`#5`) và toàn bộ bộ não căn chữ/hậu xử lý (`#3`) trên Server riêng.
-- Giữ bộ cài trên máy khách Windows siêu gọn (~150–220 MB bộ cài, ~1 GB khi chạy tách nhạc Local ONNX), preview 60fps và render video 1080p/4K hoàn toàn trên máy khách (không tốn băng thông video lên Server).
+- Bảo vệ tuyệt đối tài sản trí tuệ lõi: bộ model tự huấn luyện **`[NT 30K]`** (`#5`) và toàn bộ bộ não căn chữ/hậu xử lý (`#3`) trên cụm VPS CPU riêng (**0đ GPU biến đổi**).
+- Đẩy toàn bộ tác vụ nặng có mã nguồn mở công khai (tách nhạc UVR/RoFormer `#6`, mô hình đa ngữ 99 ngôn ngữ `faster-whisper-large-v3-turbo` MIT, preview 60fps & render 1080p/4K `#7–#10`) về chạy trực tiếp trên GPU/CPU máy khách (`0%` tải VPS).
 
 ### Phân định ranh giới thành phần
 
 | Mã | Thành phần | Vị trí chạy | Ghi chú triển khai |
 |---|---|---|---|
-| **#1** | Tài khoản, Bản quyền (`Ed25519`, offline 7 ngày), Device Lock, Credit/Quota, Webhook VietQR | **Cloud Server** (`control_api`) | Xác thực chữ ký Public Key cục bộ ở Client (`licenseGuard.mjs`) |
-| **#2** | Gemini / ElevenLabs ASR (**BYOK — Bring Your Own Key**) | **Client Local** (`server/local/`) | Khách tự nhập key; mã hóa DPAPI (`safeStorage` + AES-256-GCM) |
-| **#3** | Bộ não căn chữ & hậu xử lý (`joint_scorer.py`, `joint_weights.json`, `mashupAligner`, `lyricsAligner`, `sectionMapParser`, `aiSelfLearning` / `teacher_priors`, `acoustic_onsets.py`, `acoustic_repeat_match.py`, `beat_grid.py`) | **Cloud Server** (`server/brain/` + GPU Worker) | Trong bản dev máy nhà chạy cục bộ (`--target=dev`); bản thương mại gửi khách bị **loại bỏ 100%** (`--target=client-commercial`) |
+| **#1** | Tài khoản, Bản quyền (`Ed25519`, offline 7 ngày, `PRO_MAX_DEVICES=1`), Khiên chống spam 4 lớp, Gói Pro `99k/tháng` Không giới hạn, Webhook VietQR | **Cloud Server** (`control_api`) | Xác thực chữ ký Public Key ghim cứng trong V8 bytecode `licenseGuard.jsc` + thu hồi thiết bị tức thì qua `X-Karamax-Device` |
+| **#2** | Gemini / ElevenLabs ASR (**BYOK**) + Tự kiểm định lỗ hổng âm thanh (tối đa 2 lượt re-listen + `dynaudnorm` + cứu vocal wet) | **Client Local** (`server/local/`) | Khách tự nhập key (DPAPI + AES-256-GCM); chỉ gửi JSON text (~20 KB) lên `/v1/align/postprocess` |
+| **#3** | Bộ não căn chữ & hậu xử lý (`joint_scorer.py`, `joint_weights.json`, `mashupAligner`, `lyricsAligner`, `sectionMapParser`, `aiSelfLearning` / `teacher_priors`, `acoustic_onsets.py`, `acoustic_repeat_match.py`, `beat_grid.py`) | **Cloud Server** (`control_api` in-process + VPS CPU Worker) | Nhánh `#3 postprocess` chạy trực tiếp in-process trong `control_api` (`0ms` HTTP nội bộ); bản thương mại gửi khách bị **loại bỏ 100%** (`brain=0`) |
 | **#4** | Kho Template Karaoke VIP & Intro Presets | **Cloud Server** (Cloudflare R2) | Cấp Signed URL thời hạn 5 phút |
-| **#5** | Bộ model AI tự huấn luyện **`[NT 30K]`** (`NT_whisper_singing_30k_ct2` 1.51 GB + `NT_wav2vec2_vn_30k_ctc` 1.18 GB) + nhánh ngoại ngữ sạch bản quyền (`facebook/wav2vec2-base-960h`, `Qwen/Qwen3-ForcedAligner-0.6B`) | **Cloud Server** (GPU Serverless — RunPod / Modal) | Không đóng gói trong bản Client phát hành cho khách |
-| **#6** | Tách nhạc Local (`local_runtime_utils.py`, `separate.py`, `mel_band_roformer.py`, `onnx_patcher.py`) | **Client Local** (`python_worker/`) | Bản mặc định gọn nhẹ dùng ONNX (~480 MB, tải 1 lần qua First-Run Setup Wizard); bản tùy chọn GPU RTX dùng RoFormer (MIT) |
-| **#7–#10** | Xuất phụ đề (`.ASS`/`.KMX`/`.LRC`/`.SRT`), Render 1080p/4K (Skia/NVENC/FFmpeg/WebCodecs), UI đóng băng (`out/renderer/assets/index-BMfrwukX.js`), Plugin Adobe Premiere (`.prm` + Frame Server) | **Client Local** | Khóa xuất sạch 4K & Batch Auto-Pilot bằng License Ed25519 ở GĐ 4 |
+| **#5** | Bộ model AI độc quyền **`[NT 30K]`**: `NT_whisper_singing_30k_ct2` (`CTranslate2 INT8`) + `NT_wav2vec2_vn_30k_ctc` (`ONNX Selective INT8` `340.5 MB`, sai lệch `0.45ms` so với FP32) | **Cloud Server** (Cụm **Multi-VPS CPU** 4–8 Core / 8 GB RAM, ~1.2 GB RAM) | Điều phối `WORKER_URLS` Least-Busy + Failover 0-downtime + 2 làn hàng đợi (`regionQueue` ~0.5–1s & `gpuQueue` `Pro > Free`) |
+| **#6** | Tách nhạc Local (`separate.py`, `mel_band_roformer.py`) + **Gói Đa Ngữ Công Khai Tùy Chọn** (`local_multilingual.py` — MIT `faster-whisper-large-v3-turbo`, 99 ngôn ngữ) | **Client Local** (`python_worker/`) | Tải theo nhu cầu qua Setup Wizard (`default_cpu`, `rtx_roformer`, `multilingual_turbo`); chỉ gửi ~20 KB JSON lên `#3` |
+| **#7–#10** | Xuất phụ đề (`.ASS`/`.KMX`/`.LRC`/`.SRT`), Render 1080p/4K (Skia/NVENC/FFmpeg/WebCodecs), UI đóng băng (`out/renderer/assets/index-BMfrwukX.js`), Plugin Adobe Premiere (`.prm` + Frame Server) | **Client Local** | Khóa xuất sạch 4K & Batch Auto-Pilot bằng License Ed25519 tại 5 cửa xuất |
 
 ---
 
@@ -235,16 +235,18 @@ Mọi thay đổi ở cả bản Dev máy nhà lẫn GPU Cloud Server **BẮT BU
 
 ---
 
-## 6. Đóng Gói Chống Dịch Ngược & Phát Hành Thương Mại (GĐ 5)
+## 6. Đóng Gói Chống Dịch Ngược & Phát Hành Thương Mại (GĐ 5 & GĐ 8 `v1.5.0`)
 
 1. **`electron.utilityProcess.fork()` thay cho `ELECTRON_RUN_AS_NODE=1`**:
    - `electron/main.js` khởi chạy Backend qua `electron.utilityProcess.fork(out/server/utilityBootstrap.cjs)` với `cwd = unpackedRoot` và giao tiếp tắt sạch qua `parentPort`, cho phép khóa cứng Fuse `RunAsNode: false`.
-   - `shared/runtimePaths.mjs` tự chuyển đổi đường dẫn `app.asar` → `app.asar.unpacked` cho mọi tiến trình ngoài (`python_worker/separate.py`, `ffmpeg`, `public/fonts`, `nle_bridge/KaramaxImporter.prm`, `@napi-rs/canvas`).
-2. **Bảo vệ `licenseGuard` bằng V8 Bytecode (`licenseGuard.jsc`)**:
-   - `scripts/build_release.mjs` biên dịch `server/local/licenseGuard.mjs` + `shared/entitlementPolicy.mjs` bằng chính runtime V8 của `Karamax.exe` (Electron `33.4.11`, trước khi khóa Fuse) thành tệp nhị phân `KMXB` `out/server/licenseGuard.jsc` (`~17.8 KB`), nạp lúc chạy qua `server/local/bytecodeLoader.mjs`.
-3. **Đóng gói `app.asar`, PE Integrity & Electron Fuses**:
-   - Bản thương mại (`npm run build:release` → `J:\AITUDONGHOA.VN\Karamax_Release_Staging`) chỉ giữ `vi.pak` + `en-US.pak`, 3 script tách nhạc Local (`separate.py`, `mel_band_roformer.py`, `onnx_patcher.py`), `KaramaxImporter.prm` đã biên dịch và `node_modules` chỉ gồm runtime của `express`/`cors`/`multer`.
-   - Nhúng tài nguyên Windows PE `INTEGRITY / ELECTRONASAR` chứa SHA-256 phần header của `resources\app.asar` qua `resedit` và khóa bộ Fuses: `RunAsNode=false`, `EnableNodeOptionsEnvironmentVariable=false`, `EnableNodeCliInspectArguments=false`, `EnableEmbeddedAsarIntegrityValidation=true`, `OnlyLoadAppFromAsar=true`.
+   - `shared/runtimePaths.mjs` tự chuyển đổi đường dẫn `app.asar` → `app.asar.unpacked` cho mọi tiến trình ngoài (`python_worker/separate.py`, `python_worker/local_multilingual.py`, `ffmpeg`, `public/fonts`, `nle_bridge/KaramaxImporter.prm`, `@napi-rs/canvas`).
+2. **Bảo vệ `licenseGuard` bằng V8 Bytecode (`licenseGuard.jsc`) & Ghim Khóa Thương Mại**:
+   - Ở chế độ `--target=client-commercial`, `esbuild` bật `minifySyntax: true` + hằng biên dịch `__KARAMAX_COMMERCIAL__ = true`, **cắt bỏ hoàn toàn (Dead-Code Elimination)** mọi cổng dev (`KARASTUDIO_DEV_BYPASS_PRO`, `KARASTUDIO_DEV_NO_AUTH`) khỏi cả `index.mjs` lẫn `licenseGuard.jsc`.
+   - `scripts/build_release.mjs` nhúng cứng `ED25519_PUBLIC_KEY_PEM` sản xuất và danh sách `PINNED_CLOUD_ORIGINS` trực tiếp vào tệp nhị phân `KMXB` `out/server/licenseGuard.jsc` (`~22.2 KB`), chặn hoàn toàn trò trỏ `cloudApiBaseUrl` sang server giả mạo hoặc thay khóa công khai qua biến môi trường.
+3. **Đóng gói `app.asar`, Ký Số Ed25519 `resources/integrity.json`, PE Integrity & Electron Fuses**:
+   - Bản thương mại (`npm run build:release` → `J:\AITUDONGHOA.VN\Karamax_Release_Staging`) chỉ giữ `vi.pak` + `en-US.pak`, 5 script Python Local (`local_runtime_utils.py`, `separate.py`, `mel_band_roformer.py`, `onnx_patcher.py`, `local_multilingual.py`), `KaramaxImporter.prm` và `node_modules` tối giản.
+   - Mọi tệp nằm ngoài `app.asar` (`app.asar.unpacked/**` — Python scripts, `.prm`, native `.node`) đều được băm SHA-256 và ký **Ed25519** vào `resources/integrity.json`; `server/index.mjs` kiểm tra chữ ký + SHA-256 ngay lúc khởi động và từ chối chạy nếu bất kỳ tệp unpacked nào bị sửa 1 dòng.
+   - Nhúng tài nguyên Windows PE `INTEGRITY / ELECTRONASAR` chứa SHA-256 phần header của `resources\app.asar` qua `resedit` và khóa bộ Fuses: `RunAsNode=false`, `EnableCookieEncryption=true`, `EnableNodeOptionsEnvironmentVariable=false`, `EnableNodeCliInspectArguments=false`, `EnableEmbeddedAsarIntegrityValidation=true`, `OnlyLoadAppFromAsar=true`.
 
 ---
 
