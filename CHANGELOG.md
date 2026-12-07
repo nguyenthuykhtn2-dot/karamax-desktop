@@ -4,6 +4,14 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.5.4] - 2026-12-07 (Chuẩn Gửi Vocal 16kHz Lossless FLAC & Vá Toàn Diện Độ Chính Xác Mashup Remix)
+
+### Cải tiến & Sửa lỗi
+- **Nâng cấp đường truyền giọng hát lên chuẩn 16kHz Lossless FLAC không mất dữ liệu**: loại bỏ hoàn toàn méo tiếng MP3 64kbps trên giọng nữ cao nhạc remix/EDM (tự động giữ nguyên chất lượng như chạy WAV trực tiếp trên máy, tự fallback MP3 cho liên khúc dài >10 phút).
+- **Chặn triệt để lỗi tự bịa tiếng Anh & rớt/nuốt câu trên Mashup Remix**: đồng bộ bộ tách lời chuẩn và bộ dò âm vị CTC ±20ms, chống ghi đè câu chuẩn khi câu sát nhịp và chống câu dài nuốt câu kế tiếp.
+
+---
+
 ## [1.5.3] - 2026-12-07 (Khôi Phục Độ Mượt 60fps Khi Quét Chữ Karaoke)
 
 ### Sửa lỗi hiệu năng
