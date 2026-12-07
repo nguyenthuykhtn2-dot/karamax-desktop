@@ -1,4 +1,5 @@
 import { stripChordNotationFromText } from "../../../shared/chordCleaner.mjs";
+import { isWhisperHyphenOrVocalizationGibberish } from "../../../shared/textGuards.mjs";
 import { alignVocalsWithGeminiAudio, resolveActiveGeminiModel } from "../../local/geminiAudioAligner.mjs";
 import { ensureFfmpegPath, extractSingleVocalActivityMap, extractVocalActivityMap } from "../../local/media.mjs";
 import { normalizeLyricsTimestamps, parseImportedSubtitleContent, splitLongLyricLines, tokenizeLyricWords } from "../../local/subtitles.mjs";
@@ -499,6 +500,7 @@ export function registerAiRegionRoutes(router, ctx, runners) {
               start: Number(cur.toFixed(3)),
               end: Number(nextEnd.toFixed(3)),
               hotwords,
+              ...(inferredLang ? { language: inferredLang } : {}),
               ...(regionContextPrompt ? { prompt: regionContextPrompt } : {})
             });
             if (nextEnd >= rEnd - 0.05) break;
@@ -778,15 +780,83 @@ export function registerAiRegionRoutes(router, ctx, runners) {
               : `${srcTag} + ${engineUsed}`;
           engineUsed = uncoveredAsrAdded > 0 ? `${baseEng} (+ ngo\xE0i l\u1EDDi)` : baseEng;
         } else {
-          // Neither ASR-to-Official nor CTC Phrase-Spotter matched any lyric line in pool:
-          // Strictly filter raw ASR to genuinely active vocal spans so silence/noise never produces invented words!
-          candidateLines = shiftedLines.filter((ln) => {
-            if (!vocalActivity) return true;
-            return vocalActivity.getActiveRatio(ln.startTime, ln.endTime) >= 0.35 && vocalActivity.getActiveSeconds(ln.startTime, ln.endTime) >= 0.25;
-          });
-          if (candidateLines.length > 0) {
-            engineUsed = `${engineUsed} (ngo\xE0i l\u1EDDi)`;
+          candidateLines = shiftedLines;
+        }
+      }
+
+      // Whenever region fell back to unverified raw ASR (either 0 official matches OR no lyric pool):
+      // Strictly filter against active vocal spans AND Vietnamese-track English/profanity/loop hallucinations
+      // so distorted FX / beat drops never invent fake phrases (e.g. "Fuckin' lit" x4)!
+      if (!usedOfficialLyrics && candidateLines.length > 0) {
+        const poolIsVi = inferredLang === "vi" || (regionPool.length > 0 && regionPool.every((c) => isVietnameseText(String(c.plainLyrics || c.syncedLyrics || ""))));
+        const poolAsciiWords = new Set();
+        if (poolIsVi) {
+          const refCorpus = [
+            songHint,
+            customLyricsText,
+            ...regionPool.map((c) => `${c.plainLyrics || ""} ${c.syncedLyrics || ""}`)
+          ].join(" ");
+          for (const m of refCorpus.toLowerCase().match(/[a-z]+(?:'[a-z]+)?/g) || []) {
+            poolAsciiWords.add(m);
           }
+        }
+        const VI_DIAC_REG_RE = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
+        const EN_NON_VI_PHON_RE = /[fjzw]|['’][a-z]*|(?:ck|sh|wh|ll|ss|tt|rr)/i;
+        const EN_HALLUC_REG_WORDS = new Set([
+          "fuck", "fuckin", "fuckin'", "fucking", "fuckin'd", "fucked", "lit", "shit", "bitch", "damn",
+          "you", "can", "have", "i'm", "don't", "we're", "it's", "thank", "thanks", "okay", "sorry",
+          "funny", "really", "here", "there", "know", "case", "bad", "good", "this", "that", "in", "out",
+          "watching", "subscribe", "please", "what", "just", "with", "from", "all", "night"
+        ]);
+        const isInventedEnRegionLine = (txt) => {
+          if (!poolIsVi || usedCloudAsr) return false;
+          const s = String(txt || "").trim();
+          if (!s) return true;
+          const toks = s.split(/\s+/).map((w) => w.replace(/^[^a-zA-Z\u00C0-\u1EF9'’]+|[^a-zA-Z\u00C0-\u1EF9'’]+$/g, "")).filter(Boolean);
+          if (toks.length === 0) return true;
+          if (toks.some((t) => VI_DIAC_REG_RE.test(t))) {
+            let enStrong = 0;
+            for (const t of toks) {
+              if (VI_DIAC_REG_RE.test(t)) continue;
+              const low = t.toLowerCase().replace(/’/g, "'");
+              if (!poolAsciiWords.has(low) && (EN_HALLUC_REG_WORDS.has(low) || EN_NON_VI_PHON_RE.test(low))) enStrong++;
+            }
+            return enStrong >= 2 && enStrong / toks.length >= 0.4;
+          }
+          let unseenEn = 0;
+          for (const t of toks) {
+            const low = t.toLowerCase().replace(/’/g, "'");
+            const bare = low.replace(/'[a-z]*$/g, "");
+            if (poolAsciiWords.has(low) || (bare && poolAsciiWords.has(bare))) continue;
+            if (EN_HALLUC_REG_WORDS.has(low) || EN_HALLUC_REG_WORDS.has(bare) || EN_NON_VI_PHON_RE.test(low)) {
+              unseenEn++;
+            }
+          }
+          return unseenEn >= 1 && (unseenEn / toks.length >= 0.5 || unseenEn >= 2);
+        };
+        const filteredRaw = candidateLines.filter((ln) => {
+          if (isInventedEnRegionLine(ln.text)) return false;
+          if (isWhisperHyphenOrVocalizationGibberish(ln.syllables || tokenizeLyricWords(ln.text).map((text) => ({ text })))) return false;
+          if (!vocalActivity) return true;
+          return vocalActivity.getActiveRatio(ln.startTime, ln.endTime) >= 0.35 && vocalActivity.getActiveSeconds(ln.startTime, ln.endTime) >= 0.25;
+        });
+        if (filteredRaw.length >= 3 && !usedCloudAsr && poolIsVi) {
+          const loopCounts = new Map();
+          for (const ln of filteredRaw) {
+            if (VI_DIAC_REG_RE.test(ln.text || "")) continue;
+            const k = normalizeVi(ln.text || "").replace(/[^a-z0-9]+/g, "").slice(0, 12);
+            if (k) loopCounts.set(k, (loopCounts.get(k) || 0) + 1);
+          }
+          candidateLines = filteredRaw.filter((ln) => {
+            if (VI_DIAC_REG_RE.test(ln.text || "")) return true;
+            const k = normalizeVi(ln.text || "").replace(/[^a-z0-9]+/g, "").slice(0, 12);
+            return !k || (loopCounts.get(k) || 0) < 3;
+          });
+        } else {
+          candidateLines = filteredRaw;
+        }
+        if (candidateLines.length > 0 && regionPool.length > 0) {
+          engineUsed = `${engineUsed} (ngo\xE0i l\u1EDDi)`;
         }
       }
 
@@ -827,6 +897,28 @@ export function registerAiRegionRoutes(router, ctx, runners) {
               ...ln,
               _officialMatched: Boolean(candidateLines[idx]?._officialMatched)
             }));
+            // Post-CTC Acoustic Reality Check on unverified raw offline ASR fallback lines:
+            // Drop invented lines whose CTC alignment fails completely on distorted FX / noise!
+            if (!usedOfficialLyrics && !usedCloudAsr) {
+              const verifiedRaw = finalRegionLines.filter((ln) => {
+                const syls = Array.isArray(ln?.syllables) ? ln.syllables : [];
+                if (syls.length < 2) return true;
+                let lpSum = 0;
+                let lpCnt = 0;
+                let uncCnt = 0;
+                let confSum = 0;
+                for (const s of syls) {
+                  if (typeof s.logProb === "number") { lpSum += s.logProb; lpCnt++; }
+                  if (typeof s.confidence === "number") confSum += s.confidence;
+                  if (s.unc) uncCnt++;
+                }
+                const meanLp = lpCnt > 0 ? lpSum / lpCnt : -2;
+                const conf = typeof ln.lineConfidence === "number" ? ln.lineConfidence : confSum / syls.length;
+                const uncRatio = (typeof ln.uncCount === "number" ? ln.uncCount : uncCnt) / syls.length;
+                return !(meanLp < -4.6 && conf < 0.42 && uncRatio >= 0.7);
+              });
+              finalRegionLines = verifiedRaw;
+            }
             // Post-CTC Acoustic Verification Gate:
             // Only active for Multi-song Mashups (regionPool.length >= 2) or high-accuracy Cloud ASR (Scribe/Gemini).
             // Never let noisy Offline Whisper overwrite an official lyric on a single-song track!

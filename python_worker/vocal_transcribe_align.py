@@ -699,6 +699,8 @@ _EN_HALLUCINATION_WORDS = {
     "we're", "you're", "can't", "won't", "didn't", "isn't", "aren't", "that's", "there's",
     "really", "case", "bad", "if", "not", "been", "because", "something", "nothing",
     "going", "actually", "probably", "alright", "when", "where", "their", "so", "no", "we",
+    "fuck", "fuckin", "fuckin'", "fucking", "fuckin'd", "fucked", "lit", "shit", "bitch",
+    "damn", "hell", "in", "out", "up", "down", "get", "got", "let", "let's", "it", "is",
 }
 _EN_STRONG_HALLUCINATION_WORDS = {
     "don't", "i'm", "we're", "it's", "you're", "can't", "won't", "didn't", "isn't", "aren't",
@@ -708,9 +710,16 @@ _EN_STRONG_HALLUCINATION_WORDS = {
     "thanks", "this", "that", "they", "them", "their", "were", "been", "just", "if", "not",
     "very", "much", "about", "think", "bad", "good", "you", "can", "what", "when", "where",
     "with", "from", "into", "your", "sorry", "please", "actually", "probably", "alright", "going",
+    "fuck", "fuckin", "fuckin'", "fucking", "fuckin'd", "fucked", "lit",
 }
+_EN_SAFE_VI_POP_LOANWORDS = {
+    "baby", "love", "chill", "rap", "beat", "remix", "ok", "lady", "dream", "hiphop",
+    "flow", "show", "life", "star", "party", "crazy", "sorry", "lonely", "honey", "money",
+    "yeah", "oh", "hey", "yo", "air", "force", "one", "cap", "under", "combat", "crow",
+}
+_EN_STRICT_NON_VI_PHONOTACTICS_RE = re.compile(r"[fjzw]|['’][a-z]+|(?:ck|sh|wh|ll|ss|tt|rr)", re.IGNORECASE)
 _EN_PHANTOM_PHRASES_RE = re.compile(
-    r"\b(?:thank\s+you|you\s+can\s+have|i['’]?m\s+(?:okay|ok|sorry|good|fine)|i\s+don['’]?t\s+think|don['’]?t\s+\S*\s*know\s+if|know\s+if\s+(?:you|i['’]?m)|have\s+no\s+case|we['’]?re\s+really\s+here|it['’]?s\s+funny|all\s+night\s+with\s+me|thanks\s+for)\b",
+    r"\b(?:thank\s+you|you\s+can\s+have|i['’]?m\s+(?:okay|ok|sorry|good|fine)|i\s+don['’]?t\s+think|don['’]?t\s+\S*\s*know\s+if|know\s+if\s+(?:you|i['’]?m)|have\s+no\s+case|we['’]?re\s+really\s+here|it['’]?s\s+funny|all\s+night\s+with\s+me|thanks\s+for|fuck\S*\s+(?:in\s+)?lit)\b",
     re.IGNORECASE,
 )
 _VI_DIACRITIC_RE = re.compile(r"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]", re.IGNORECASE)
@@ -746,11 +755,20 @@ def is_english_hallucination_on_vi(seg_text: str, language: Optional[str]) -> bo
         return False
     if not all(ord(ch) < 128 or ch in "’‘“”–—…" for ch in txt):
         return False
-    toks = re.findall(r"[a-zA-Z]+(?:['’][a-zA-Z]+)?", txt.lower())
+    toks = re.findall(r"[a-zA-Z]+(?:['’][a-zA-Z]*)?", txt.lower())
     if len(toks) < 2:
         return False
     hits = sum(1 for t in toks if t.replace("’", "'") in _EN_HALLUCINATION_WORDS)
-    return (hits / float(len(toks))) >= 0.60
+    if (hits / float(len(toks))) >= 0.60:
+        return True
+    # Catch pure-ASCII non-Vietnamese phonotactic gibberish on distorted/growl FX (e.g. "fuckin'd lit")
+    non_vi_hits = sum(
+        1
+        for t in toks
+        if t.replace("’", "'").rstrip("'") not in _EN_SAFE_VI_POP_LOANWORDS
+        and _EN_STRICT_NON_VI_PHONOTACTICS_RE.search(t)
+    )
+    return non_vi_hits >= 1 and (hits + non_vi_hits) >= len(toks)
 
 
 def is_hallucinated_segment(seg_text: str, language: Optional[str] = None) -> bool:
@@ -1851,7 +1869,11 @@ def transcribe_targeted_holes(
                 language=lang,
                 is_custom_singing=bool(getattr(model, "_karastudio_is_custom_singing", False)),
             )
-            if recovered and (is_vocalization_or_hyphen_gibberish(recovered) or _has_timestamp_pileup(recovered)):
+            if recovered and (
+                is_vocalization_or_hyphen_gibberish(recovered)
+                or _has_timestamp_pileup(recovered)
+                or is_english_hallucination_on_vi(" ".join(w["text"] for w in recovered), lang)
+            ):
                 recovered = []
             # Score recovered hypothesis (prefer non-pileup natural pacing)
             if recovered:

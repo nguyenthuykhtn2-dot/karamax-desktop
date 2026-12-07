@@ -1017,7 +1017,7 @@ def run_spot_holes_mode(
         # filtered breakdown), solve them jointly in one 20ms CTC Viterbi pass so line 1 cannot
         # stretch across and swallow lines 2..N!
         best_seq: Optional[List[Dict[str, Any]]] = None
-        max_sandwich_n = 4 if is_region_spot else 8
+        max_sandwich_n = 8
         for sid_p, lp in prev_anchors:
             for sid_n, ln_idx in next_anchors:
                 n_mid = ln_idx - lp - 1
@@ -1025,7 +1025,7 @@ def run_spot_holes_mode(
                     seq_cands = [full_parent_by_key.get((sid_p, li)) for li in range(lp + 1, ln_idx)]
                     if all(c is not None and len(c.get("words") or []) >= 2 for c in seq_cands):
                         total_mid_words = sum(len(c["words"]) for c in seq_cands)  # type: ignore[index]
-                        min_span_req = n_mid * 1.45 if is_region_spot else max(1.15, total_mid_words * 0.072)
+                        min_span_req = max(1.15, total_mid_words * 0.072)
                         if (h_et - h_st) >= min_span_req:
                             if best_seq is None or len(seq_cands) < len(best_seq):
                                 best_seq = seq_cands  # type: ignore[assignment]
@@ -1083,7 +1083,7 @@ def run_spot_holes_mode(
                             lr0 = max(0, min(len(rms_10ms) - 1, int(float(l_spans[0][0]) / rms_hop_sec)))
                             lr1 = max(lr0 + 1, min(len(rms_10ms), int(float(l_spans[-1][1]) / rms_hop_sec)))
                             l_p85 = float(np.percentile(rms_10ms[lr0:lr1], 85)) if lr1 > lr0 else 0.0
-                            min_l_dur = max(0.55, wc * 0.11) if is_region_spot else max(0.28, wc * 0.060)
+                            min_l_dur = max(0.28, wc * 0.060)
                             if l_dur < min_l_dur or l_dur > max(6.8, wc * 1.20) or l_p85 < track_rms_p98 * 0.08:
                                 seq_ok = False
                                 break
