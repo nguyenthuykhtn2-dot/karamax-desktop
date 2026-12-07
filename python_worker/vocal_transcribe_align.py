@@ -55,14 +55,18 @@ def compute_vocal_band_rms(y: np.ndarray, sr: int, hop_length: int) -> Tuple[np.
     low = max(0.005, min(0.95, 220.0 / nyq))
     high = max(low + 0.01, min(0.98, 3800.0 / nyq))
     sos = butter(4, [low, high], btype="bandpass", output="sos")
-    filtered = sosfiltfilt(sos, y.astype(np.float32)).astype(np.float32)
+    filtered = np.ascontiguousarray(sosfiltfilt(sos, y.astype(np.float32)), dtype=np.float32)
 
     frame_len = max(hop_length * 2, int(sr * 0.025))
     n_frames = max(1, 1 + (len(filtered) - frame_len) // hop_length)
-    rms = np.zeros(n_frames, dtype=np.float32)
-    for i in range(n_frames):
-        seg = filtered[i * hop_length : i * hop_length + frame_len]
-        rms[i] = float(np.sqrt(np.mean(seg * seg) + 1e-12))
+    if len(filtered) >= frame_len and n_frames > 0:
+        stride = filtered.strides[0]
+        frames = np.lib.stride_tricks.as_strided(
+            filtered, shape=(n_frames, frame_len), strides=(stride * hop_length, stride)
+        )
+        rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-12).astype(np.float32)
+    else:
+        rms = np.array([float(np.sqrt(np.mean(filtered * filtered) + 1e-12))], dtype=np.float32)
 
     # Smooth over ~50ms
     kernel = np.ones(5, dtype=np.float32) / 5.0
@@ -838,6 +842,40 @@ def _distribute_words_across_energy(
     return out
 
 
+def _can_keep_whisper_with_ctc(model: Any) -> bool:
+    """Keep Faster-Whisper resident alongside Wav2Vec2-VN CTC on CPU workers or >=10GB VRAM GPUs."""
+    if bool(getattr(model, "_karastudio_is_cpu_int8", False)):
+        return True
+    if os.environ.get("KARAMAX_KEEP_MODELS_WARM", "0").strip().lower() in ("1", "true", "yes"):
+        return not isinstance(model, (PhoWhisperModelAdapter, Qwen3ASRModelAdapter))
+    if isinstance(model, (PhoWhisperModelAdapter, Qwen3ASRModelAdapter)):
+        return False
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            _, total_b = torch.cuda.mem_get_info(0)
+            return (total_b // (1024 * 1024)) >= 10240
+    except Exception:
+        pass
+    return False
+
+
+def _use_fast_gpu_ctc_timing(model: Any) -> bool:
+    """
+    On GPU [NT 30K] custom singing Whisper, skip slow 32-layer CPU cross-attention DTW
+    (`word_timestamps=True` adds ~13s/song) and snap word boundaries directly via cached
+    FP16 GPU Wav2Vec2-VN CTC (~0.9s, reused in 0ms by downstream spotter & forced aligner).
+    """
+    if bool(getattr(model, "_karastudio_is_cpu_int8", False)):
+        return False
+    if not bool(getattr(model, "_karastudio_is_custom_singing", False)):
+        return False
+    if os.environ.get("KARAMAX_WHISPER_SLOW_WORD_TS", "0").strip().lower() in ("1", "true", "yes"):
+        return False
+    return True
+
+
 def _align_non_timestamped_regions_with_ctc(
     vocals_path: Path,
     audio: np.ndarray,
@@ -864,9 +902,10 @@ def _align_non_timestamped_regions_with_ctc(
         import torch
         import ctc_common
 
-        # Release Qwen3-ASR / PhoWhisper from GPU VRAM before loading CTC so peak VRAM stays lean
-        # (On pure CPU INT8 workers, keep Whisper warm in RAM so subsequent jobs pay 0s load cost!)
-        if not bool(getattr(model, "_karastudio_is_cpu_int8", False)):
+        # Release Qwen3-ASR / PhoWhisper (or Whisper on low-VRAM <=8GB GPUs) before loading CTC.
+        # On pure CPU INT8 workers and >=10GB VRAM GPUs (RTX 3060 12GB / RTX A4500 20GB),
+        # keep Faster-Whisper [NT 30K] warm alongside Wav2Vec2-VN CTC (~2.9GB total) for 0s reload!
+        if not _can_keep_whisper_with_ctc(model):
             if model_cache is not None:
                 for k in list(model_cache.keys()):
                     old_m, _ = model_cache.pop(k)
@@ -886,7 +925,7 @@ def _align_non_timestamped_regions_with_ctc(
         )
         total_frames = int(full_emission.shape[0])
         total_dur = len(audio) / float(sr)
-        rms_10ms, rms_hop = ctc_common.compute_vocal_rms_10ms(audio, sr)
+        rms_10ms, rms_hop = ctc_common.get_or_compute_vocal_rms_10ms(vocals_path, audio, sr)
         peak_global = float(np.percentile(rms_10ms, 95)) if len(rms_10ms) > 0 else 0.0
         sil_th = max(1e-4, peak_global * 0.13)
 
@@ -1419,6 +1458,7 @@ def _run_whisper_transcribe(
 
     is_custom_singing = bool(getattr(model, "_karastudio_is_custom_singing", False))
     is_cpu_fast = bool(getattr(model, "_karastudio_is_cpu_int8", False))
+    is_gpu_fast_ctc = _use_fast_gpu_ctc_timing(model)
     # Custom fine-tuned Singing Whisper models are trained without <|startofprev|> prompt/hotword
     # conditioning. Passing a long lyric hotword list via <|startofprev|> degrades decoding into
     # hotword-soup repetition and early EOS truncation, so disable hotwords/initial_prompt for them.
@@ -1429,9 +1469,10 @@ def _run_whisper_transcribe(
     )
     eff_hotwords = None if is_custom_singing else hotwords
 
-    # On CPU INT8, skip slow 32-layer Python cross-attention DTW (`word_timestamps=True` takes 3x longer!)
-    # and distribute words across 10ms vocal energy inside each segment, then snap ±20ms via cached ONNX CTC!
-    use_word_ts = not is_cpu_fast
+    # Skip slow 32-layer Python cross-attention DTW (`word_timestamps=True` takes 3x longer!) on CPU INT8
+    # and on GPU [NT 30K] (where cached FP16 Wav2Vec2-VN CTC snaps every word to ±14ms in <1s!).
+    use_word_ts = not (is_cpu_fast or is_gpu_fast_ctc)
+    eff_beam = 1 if is_cpu_fast else (min(2, int(beam_size or 2)) if is_gpu_fast_ctc else beam_size)
     base_kwargs: Dict[str, Any] = {
         "language": language,
         "word_timestamps": use_word_ts,
@@ -1439,7 +1480,7 @@ def _run_whisper_transcribe(
         "vad_filter": False,
         "condition_on_previous_text": False,
         "no_speech_threshold": no_speech_threshold,
-        "beam_size": 1 if is_cpu_fast else beam_size,
+        "beam_size": eff_beam,
         "temperature": temperature,
         "log_prob_threshold": log_prob_threshold,
         "compression_ratio_threshold": compression_ratio_threshold,
@@ -1493,7 +1534,8 @@ def transcribe_chunk_with_recovery(
         return [], detected_language
 
     is_cpu_fast = bool(getattr(model, "_karastudio_is_cpu_int8", False))
-    eff_beam = (2 if depth == 0 else 1) if is_cpu_fast else 5
+    is_gpu_fast_ctc = _use_fast_gpu_ctc_timing(model)
+    eff_beam = (2 if depth == 0 else 1) if (is_cpu_fast or is_gpu_fast_ctc) else 5
     eff_temp = ((0.0,) if depth == 0 else (0.0, 0.2)) if is_cpu_fast else ((0.0, 0.2) if depth == 0 else (0.0, 0.2, 0.4))
 
     segments, info = _run_whisper_transcribe(
@@ -1562,7 +1604,7 @@ def transcribe_chunk_with_recovery(
         valid_words.extend(cleaned_seg)
 
     dur = reg_end - reg_start
-    max_bisect_depth = 1 if is_cpu_fast else 3
+    max_bisect_depth = 1 if is_cpu_fast else (2 if is_gpu_fast_ctc else 3)
     sparse_word_floor = max(1, int(dur * 0.28)) if is_cpu_fast else max(2, int(dur * 0.55))
     # If hallucination/loop occurred or a >= 4s singing region yielded sparse words, bisect and retry
     if (had_hallucination or len(valid_words) < sparse_word_floor) and dur >= 4.0 and depth < max_bisect_depth:
@@ -1812,8 +1854,11 @@ def transcribe_and_align(
     )
     detected_language: Optional[str] = infer_hint_language(hint_corpus)
     all_words: List[Dict[str, Any]] = []
-    needs_ctc_word_timing = isinstance(model, (Qwen3ASRModelAdapter, PhoWhisperModelAdapter)) or bool(
-        getattr(model, "_karastudio_is_cpu_int8", False)
+    is_gpu_fast_ctc = _use_fast_gpu_ctc_timing(model)
+    needs_ctc_word_timing = (
+        isinstance(model, (Qwen3ASRModelAdapter, PhoWhisperModelAdapter))
+        or bool(getattr(model, "_karastudio_is_cpu_int8", False))
+        or is_gpu_fast_ctc
     )
     ctc_region_groups: List[Tuple[float, float, List[Dict[str, Any]]]] = []
 
@@ -1822,7 +1867,143 @@ def transcribe_and_align(
     is_cpu_par = bool(getattr(model, "_karastudio_is_cpu_int8", False)) and par_workers >= 2 and len(regions) >= 2
 
     region_results: List[List[Dict[str, Any]]] = [[] for _ in range(len(regions))]
-    if is_cpu_par:
+    used_gpu_batch = False
+    if is_gpu_fast_ctc and len(regions) >= 2:
+        try:
+            from faster_whisper import BatchedInferencePipeline
+
+            batched = getattr(model, "_karastudio_batched_pipe", None)
+            if batched is None:
+                batched = BatchedInferencePipeline(model=model)
+                setattr(model, "_karastudio_batched_pipe", batched)
+
+            total_dur_sec = len(audio) / float(sr)
+            clip_ts: List[Dict[str, float]] = []
+            clip_reg_map: List[int] = []
+            prev_ce = 0.0
+            for r_idx, (rs, re_t) in enumerate(regions):
+                cs = max(prev_ce, float(rs))
+                ce = min(total_dur_sec, float(re_t))
+                if ce - cs >= 0.35:
+                    clip_ts.append({"start": round(cs, 3), "end": round(ce, 3)})
+                    clip_reg_map.append(r_idx)
+                    prev_ce = ce
+
+            if clip_ts:
+                emit_progress(38, f"Đang chép lời song song {len(clip_ts)} phân đoạn trên GPU...")
+                batch_sz = max(4, min(16, int(os.environ.get("KARAMAX_WHISPER_BATCH_SIZE", "16"))))
+                b_segs_iter, b_info = batched.transcribe(
+                    audio,
+                    language=detected_language,
+                    batch_size=batch_sz,
+                    clip_timestamps=clip_ts,
+                    word_timestamps=False,
+                    vad_filter=False,
+                    beam_size=2,
+                    temperature=(0.0, 0.2),
+                    log_prob_threshold=-1.0,
+                    compression_ratio_threshold=2.2,
+                    repetition_penalty=1.15,
+                    no_repeat_ngram_size=3,
+                )
+                b_segs = list(b_segs_iter)
+                if detected_language is None and getattr(b_info, "language_probability", 0.0) >= 0.7:
+                    detected_language = b_info.language
+
+                # Group batched segments back into their corresponding singing regions
+                segs_by_reg: List[List[Any]] = [[] for _ in range(len(regions))]
+                for seg in b_segs:
+                    s_st = float(getattr(seg, "start", 0.0) or 0.0)
+                    s_et = float(getattr(seg, "end", s_st) or s_st)
+                    s_mid = 0.5 * (s_st + s_et)
+                    best_r = -1
+                    for ci, c_obj in enumerate(clip_ts):
+                        if c_obj["start"] - 0.15 <= s_mid <= c_obj["end"] + 0.15:
+                            best_r = clip_reg_map[ci]
+                            break
+                    if best_r < 0:
+                        best_r = min(
+                            range(len(regions)),
+                            key=lambda ri: abs(0.5 * (regions[ri][0] + regions[ri][1]) - s_mid),
+                        )
+                    segs_by_reg[best_r].append(seg)
+
+                is_custom_s = bool(getattr(model, "_karastudio_is_custom_singing", False))
+                for r_idx, (reg_start, reg_end) in enumerate(regions):
+                    r_segs = segs_by_reg[r_idx]
+                    had_hall = any(is_hallucinated_segment(getattr(s, "text", "")) for s in r_segs)
+                    valid_words: List[Dict[str, Any]] = []
+                    for seg in r_segs:
+                        seg_txt = (getattr(seg, "text", "") or "").strip()
+                        if not seg_txt:
+                            continue
+                        if HALLUCINATION_RE.search(seg_txt) or is_latin_ext_b_ipa_hallucination(seg_txt):
+                            had_hall = True
+                            continue
+                        toks = [w for w in seg_txt.split() if w]
+                        if not toks:
+                            continue
+                        st_v = max(reg_start, min(reg_end, float(getattr(seg, "start", reg_start) or reg_start)))
+                        et_v = max(st_v + 0.12, min(reg_end, float(getattr(seg, "end", reg_end) or reg_end)))
+                        sub_audio = audio[int(st_v * sr) : max(int(st_v * sr) + 160, int(et_v * sr))]
+                        dist_words = _distribute_words_across_energy(toks, sub_audio, sr, 0.0, et_v - st_v)
+                        seg_words: List[Dict[str, Any]] = []
+                        for dw in dist_words:
+                            txt = (dw.word or "").strip()
+                            if not txt:
+                                continue
+                            w_st = round(st_v + float(dw.start), 3)
+                            w_et = round(
+                                min(w_st + _max_whisper_word_cap_sec(txt), max(w_st + 0.06, st_v + float(dw.end))),
+                                3,
+                            )
+                            seg_words.append(
+                                {
+                                    "text": txt,
+                                    "startTime": w_st,
+                                    "endTime": w_et,
+                                    "durationCs": max(6, int(round((w_et - w_st) * 100))),
+                                }
+                            )
+                        seg_words, did_san = sanitize_whisper_words(seg_words)
+                        if did_san:
+                            had_hall = True
+                        seg_words, _ = strip_singing_breath_fillers(
+                            seg_words, language=detected_language, is_custom_singing=is_custom_s
+                        )
+                        if not seg_words:
+                            continue
+                        if is_repetitive_loop_segment(seg_txt):
+                            cleaned_seg, did_strip = strip_word_repetition_runs(seg_words, min_run=3)
+                            rem_toks = _tokenize_alpha_lower(" ".join(w["text"] for w in cleaned_seg))
+                            if did_strip and len(rem_toks) >= 3 and (len(set(rem_toks)) / len(rem_toks)) >= 0.65:
+                                valid_words.extend(cleaned_seg)
+                            had_hall = True
+                            continue
+                        cleaned_seg, did_strip = strip_word_repetition_runs(seg_words, min_run=4)
+                        if did_strip:
+                            had_hall = True
+                        valid_words.extend(cleaned_seg)
+
+                    dur = reg_end - reg_start
+                    sparse_floor = max(2, int(dur * 0.40))
+                    if (had_hall or len(valid_words) < sparse_floor) and dur >= 4.0:
+                        rec_words, detected_language = transcribe_chunk_with_recovery(
+                            model, audio, sr, reg_start, reg_end, detected_language, hotwords=hotwords_text, depth=1
+                        )
+                        if len(rec_words) >= len(valid_words):
+                            valid_words = rec_words
+                    region_results[r_idx] = valid_words
+                used_gpu_batch = True
+                emit_progress(82, f"Hoàn tất chép lời GPU ({len(regions)} phân đoạn)...")
+        except Exception as _batch_exc:
+            used_gpu_batch = False
+            sys.stderr.write(f"[vocal_transcribe_align] Batched GPU fallback -> sequential ({_batch_exc})\n")
+            sys.stderr.flush()
+
+    if used_gpu_batch:
+        pass
+    elif is_cpu_par:
         from concurrent.futures import ThreadPoolExecutor
 
         start_idx = 0
@@ -1909,7 +2090,11 @@ def transcribe_and_align(
                     hole_retries = (
                         ((1, (0.0,)),)
                         if (isinstance(model, Qwen3ASRModelAdapter) or is_cpu_hole)
-                        else ((5, (0.0, 0.2, 0.4)), (3, (0.2, 0.4, 0.6)))
+                        else (
+                            ((2, (0.0, 0.2)),)
+                            if is_gpu_fast_ctc
+                            else ((5, (0.0, 0.2, 0.4)), (3, (0.2, 0.4, 0.6)))
+                        )
                     )
                     for retry_beam, retry_temp in hole_retries:
                         segs_list, _ = _run_whisper_transcribe(

@@ -187,6 +187,28 @@ class VramLifecycleManager:
         self.idle_timer: Optional[threading.Timer] = None
         self.idle_timeout_sec: float = max(0.0, float(idle_timeout_sec))
         self.roformer_max_cache: int = self._compute_roformer_max_cache()
+        self.can_coexist_whisper_ctc: bool = self._compute_can_coexist_whisper_ctc()
+
+    @staticmethod
+    def _should_keep_warm() -> bool:
+        for key in ("KARAMAX_KEEP_MODELS_WARM", "KARAMAX_FORCE_CPU"):
+            if os.environ.get(key, "0").strip().lower() in ("1", "true", "yes"):
+                return True
+        return False
+
+    @classmethod
+    def _compute_can_coexist_whisper_ctc(cls) -> bool:
+        if cls._should_keep_warm():
+            return True
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                _, total_b = torch.cuda.mem_get_info(0)
+                return (total_b // (1024 * 1024)) >= 10240
+        except Exception:
+            pass
+        return False
 
     @staticmethod
     def _compute_roformer_max_cache() -> int:
@@ -221,7 +243,7 @@ class VramLifecycleManager:
         self.idle_timer = timer
 
     def _on_idle_timeout(self, expected_gen: int) -> None:
-        if os.environ.get("KARAMAX_FORCE_CPU", "0").strip().lower() in ("1", "true", "yes"):
+        if self._should_keep_warm():
             return
         with self._lock:
             if self.is_busy or expected_gen != self.idle_generation or self.active_group is None:
@@ -278,27 +300,31 @@ class VramLifecycleManager:
         return prev
 
     def begin_stage(self, target_group: str, target_model_key: Optional[str] = None) -> None:
-        keep_cpu_warm = os.environ.get("KARAMAX_FORCE_CPU", "0").strip().lower() in ("1", "true", "yes")
+        keep_warm = self._should_keep_warm()
+        coexist_wc = (
+            self.can_coexist_whisper_ctc
+            and self.active_group in ("whisper", "ctc")
+            and target_group in ("whisper", "ctc")
+        )
         with self._lock:
             self._cancel_timer_locked()
             self.is_busy = True
-            if not keep_cpu_warm and self.active_group is not None and self.active_group != target_group:
+            if not keep_warm and not coexist_wc and self.active_group is not None and self.active_group != target_group:
                 prev = self._unload_locked()
                 sys.stderr.write(
                     f"[ai_daemon] Stage switch '{prev}' -> '{target_group}': VRAM released\n"
                 )
                 sys.stderr.flush()
-            elif target_group == "whisper" and self.active_group == "whisper":
-                if target_model_key:
-                    evict_keys = [k for k in self.whisper_cache.keys() if k != target_model_key]
-                    if evict_keys:
-                        for k in evict_keys:
-                            m, _tag = self.whisper_cache.pop(k)
-                            vocal_transcribe_align.unload_asr_model(m)
-                            del m
-                        gc.collect()
-                    if target_model_key not in self.whisper_cache:
-                        self.active_model_key = None
+            elif target_group == "whisper" and target_model_key:
+                evict_keys = [k for k in self.whisper_cache.keys() if k != target_model_key]
+                if evict_keys:
+                    for k in evict_keys:
+                        m, _tag = self.whisper_cache.pop(k)
+                        vocal_transcribe_align.unload_asr_model(m)
+                        del m
+                    gc.collect()
+                if target_model_key not in self.whisper_cache:
+                    self.active_model_key = None
             self.active_group = target_group
             if target_model_key is not None:
                 self.active_cache_key = target_model_key
@@ -408,6 +434,9 @@ class VramLifecycleManager:
                 "loadedGroup": self.active_group,
                 "loadedModel": self.active_model_key,
                 "loadedCacheKey": self.active_cache_key,
+                "whisperWarm": bool(self.whisper_cache),
+                "ctcWarm": ctc_common.get_ctc_cache_info() is not None,
+                "coexistWhisperCtc": bool(self.can_coexist_whisper_ctc),
                 "cacheCount": cache_count,
                 "idleTimeoutSec": self.idle_timeout_sec,
             }
@@ -686,6 +715,57 @@ def _handle_acoustic_repeat(params: Dict[str, Any], vram: VramLifecycleManager) 
         vram.end_stage(cpu_only=True)
 
 
+def _handle_prewarm(params: Dict[str, Any], vram: VramLifecycleManager) -> Dict[str, Any]:
+    """Pre-load Whisper [NT 30K] + Wav2Vec2-VN CTC [NT 30K] into warm VRAM so job #1 pays 0s load time."""
+    import time as _time
+    import torch
+
+    t0 = _time.perf_counter()
+    model_name = str(_param_get(params, "model", "model_name", "modelName", default="large-v3-turbo"))
+    cpu_threads = max(1, int(_param_get(params, "cpu_threads", "cpuThreads", default=4)))
+    ctc_engine = str(_param_get(params, "ctc_engine", "ctcEngine", default="wav2vec2_vi"))
+    load_whisper = bool(_param_get(params, "whisper", default=True))
+    load_ctc = bool(_param_get(params, "ctc", default=True))
+
+    loaded: Dict[str, Any] = {}
+    if load_whisper:
+        tw0 = _time.perf_counter()
+        cc = ctc_common.get_custom_trained_models_cfg()
+        eff_m = "custom_trained_whisper" if cc.get("enabled") else model_name.strip().lower()
+        cache_key = f"{eff_m}:{cpu_threads}"
+        vram.begin_stage("whisper", target_model_key=cache_key)
+        try:
+            if cache_key not in vram.whisper_cache:
+                m, tag = vocal_transcribe_align.load_asr_model(model_name, cpu_threads)
+                vram.whisper_cache[cache_key] = (m, tag)
+            else:
+                tag = vram.whisper_cache[cache_key][1]
+            loaded["whisper"] = tag
+            loaded["whisperSec"] = round(_time.perf_counter() - tw0, 2)
+        finally:
+            vram.end_stage(cpu_only=False)
+
+    if load_ctc:
+        tc0 = _time.perf_counter()
+        force_cpu = os.environ.get("KARAMAX_FORCE_CPU", "0").strip().lower() in ("1", "true", "yes")
+        device = torch.device("cpu" if force_cpu else ("cuda" if torch.cuda.is_available() else "cpu"))
+        vram.begin_stage("ctc")
+        try:
+            eng, _m, _v, _b, _tf = ctc_common.load_ctc_backend(ctc_engine, [{"text": "xin chào"}], device, use_cache=True)
+            loaded["ctc"] = f"{eng}:{device.type}"
+            loaded["ctcSec"] = round(_time.perf_counter() - tc0, 2)
+        finally:
+            vram.end_stage(cpu_only=False)
+
+    return {
+        "status": "success",
+        "ok": True,
+        "elapsedSec": round(_time.perf_counter() - t0, 2),
+        **loaded,
+        "daemon": vram.get_status(),
+    }
+
+
 def run_daemon_loop(idle_timeout_sec: float) -> int:
     vram = VramLifecycleManager(idle_timeout_sec=idle_timeout_sec)
     sys.stderr.write(
@@ -727,6 +807,10 @@ def run_daemon_loop(idle_timeout_sec: float) -> int:
                     new_idle = _param_get(params, "idle_timeout_sec", "idleTimeoutSec")
                     vram.set_idle_timeout(float(new_idle))
                 _send_rpc_result(req_id, vram.get_status())
+                continue
+
+            if method == "prewarm":
+                _send_rpc_result(req_id, _handle_prewarm(params, vram))
                 continue
 
             if method == "unload":

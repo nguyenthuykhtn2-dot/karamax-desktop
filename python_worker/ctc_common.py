@@ -82,17 +82,43 @@ def is_vi_ctc_engine(engine_tag: str) -> bool:
     return str(engine_tag or "").strip().lower() in VI_CTC_ENGINES
 
 
+_AUDIO_CACHE_LOCK = threading.RLock()
+_AUDIO_CACHE: Optional[Dict[str, Any]] = None
+_RMS_CACHE: Optional[Dict[str, Any]] = None
+_ACOUSTIC_FEATS_CACHE: Optional[Dict[str, Any]] = None
+
+
+def _file_sig_key(audio_path: Optional[Union[Path, str]]) -> Optional[Tuple[str, int, int]]:
+    if audio_path is None:
+        return None
+    try:
+        p = Path(audio_path).resolve()
+        st = p.stat()
+        return (str(p), int(st.st_mtime_ns), int(st.st_size))
+    except Exception:
+        return None
+
+
 def load_audio_mono_16k(audio_path: Union[Path, str], rescue_sibling_wet: bool = True) -> np.ndarray:
     """
-    Load any WAV/FLAC audio file as mono 16kHz float32.
+    Load any WAV/FLAC/MP3 audio file as mono 16kHz float32 (with 1-entry mtime/size cache so
+    transcribe -> acoustic_repeat -> ctc_spot -> ctc_align -> Pass-2 regions never re-decode the same song).
     When loading `vocals_dry.*` and a sibling `vocals.*` exists, automatically applies
     wet-erased vocal rescue on-the-fly so pre-existing sessions with de-reverb-erased
     heavily-reverbed intros/bridges still transcribe and CTC-align accurately.
     """
+    global _AUDIO_CACHE
     import soundfile as sf
     from scipy.signal import resample_poly
 
     p = Path(audio_path)
+    sig = _file_sig_key(p)
+    cache_key = (sig, bool(rescue_sibling_wet)) if sig is not None else None
+    if cache_key is not None:
+        with _AUDIO_CACHE_LOCK:
+            if _AUDIO_CACHE is not None and _AUDIO_CACHE.get("key") == cache_key:
+                return _AUDIO_CACHE["audio"]
+
     audio, sr = sf.read(str(p), dtype="float32")
     if audio.ndim > 1:
         audio = np.mean(audio, axis=1).astype(np.float32)
@@ -112,6 +138,10 @@ def load_audio_mono_16k(audio_path: Union[Path, str], rescue_sibling_wet: bool =
                 except Exception:
                     pass
                 break
+
+    if cache_key is not None:
+        with _AUDIO_CACHE_LOCK:
+            _AUDIO_CACHE = {"key": cache_key, "audio": audio}
     return audio
 
 
@@ -286,7 +316,7 @@ def encode_token_for_wav2vec2_en(token: str, vocab: Dict[str, int]) -> List[int]
 
 
 def compute_vocal_rms_10ms(audio_16k: np.ndarray, sr: int = 16000) -> Tuple[np.ndarray, float]:
-    """Compute 10ms vocal-band (220Hz-3800Hz) RMS envelope for onset snapping & reverb-tail trimming."""
+    """Compute 10ms vocal-band (220Hz-3800Hz) RMS envelope for onset snapping & reverb-tail trimming (vectorized)."""
     from scipy.signal import butter, sosfiltfilt
 
     hop = max(80, int(sr * 0.01))
@@ -296,17 +326,61 @@ def compute_vocal_rms_10ms(audio_16k: np.ndarray, sr: int = 16000) -> Tuple[np.n
 
     nyq = 0.5 * float(sr)
     sos = butter(4, [220.0 / nyq, 3800.0 / nyq], btype="bandpass", output="sos")
-    filt = sosfiltfilt(sos, audio_16k.astype(np.float32)).astype(np.float32)
+    filt = np.ascontiguousarray(sosfiltfilt(sos, audio_16k.astype(np.float32)), dtype=np.float32)
 
     win = max(hop * 2, int(sr * 0.025))
     n_frames = max(1, 1 + (len(filt) - win) // hop)
-    rms = np.zeros(n_frames, dtype=np.float32)
-    for i in range(n_frames):
-        seg = filt[i * hop : i * hop + win]
-        rms[i] = float(np.sqrt(np.mean(seg * seg) + 1e-12))
+    if len(filt) >= win and n_frames > 0:
+        stride = filt.strides[0]
+        frames = np.lib.stride_tricks.as_strided(filt, shape=(n_frames, win), strides=(stride * hop, stride))
+        rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-12).astype(np.float32)
+    else:
+        rms = np.array([float(np.sqrt(np.mean(filt * filt) + 1e-12))], dtype=np.float32)
     kernel = np.ones(3, dtype=np.float32) / 3.0
     rms = np.convolve(rms, kernel, mode="same").astype(np.float32)
     return rms, hop_sec
+
+
+def get_or_compute_vocal_rms_10ms(
+    audio_path: Optional[Union[Path, str]],
+    audio_16k: np.ndarray,
+    sr: int = 16000,
+) -> Tuple[np.ndarray, float]:
+    """Cached 10ms vocal RMS keyed by (resolved_path, mtime_ns, size, len, sr)."""
+    global _RMS_CACHE
+    sig = _file_sig_key(audio_path)
+    cache_key = (sig, int(len(audio_16k)), int(sr)) if sig is not None else None
+    if cache_key is not None:
+        with _AUDIO_CACHE_LOCK:
+            if _RMS_CACHE is not None and _RMS_CACHE.get("key") == cache_key:
+                return _RMS_CACHE["rms"], float(_RMS_CACHE["hop_sec"])
+    rms, hop_sec = compute_vocal_rms_10ms(audio_16k, sr=sr)
+    if cache_key is not None:
+        with _AUDIO_CACHE_LOCK:
+            _RMS_CACHE = {"key": cache_key, "rms": rms, "hop_sec": float(hop_sec)}
+    return rms, hop_sec
+
+
+def get_or_compute_acoustic_features(
+    audio_path: Optional[Union[Path, str]],
+    audio_16k: np.ndarray,
+    sr: int = 16000,
+) -> Optional[Dict[str, Any]]:
+    """Cached 100fps YIN/Mel/HF acoustic vocal features keyed by (resolved_path, mtime_ns, size, len, sr)."""
+    global _ACOUSTIC_FEATS_CACHE
+    sig = _file_sig_key(audio_path)
+    cache_key = (sig, int(len(audio_16k)), int(sr)) if sig is not None else None
+    if cache_key is not None:
+        with _AUDIO_CACHE_LOCK:
+            if _ACOUSTIC_FEATS_CACHE is not None and _ACOUSTIC_FEATS_CACHE.get("key") == cache_key:
+                return _ACOUSTIC_FEATS_CACHE["feats"]
+    from acoustic_onsets import extract_vocal_acoustic_features
+
+    feats = extract_vocal_acoustic_features(audio_16k, sr=sr)
+    if cache_key is not None and feats is not None:
+        with _AUDIO_CACHE_LOCK:
+            _ACOUSTIC_FEATS_CACHE = {"key": cache_key, "feats": feats}
+    return feats
 
 
 def compute_wav2vec2_emissions_chunked(
@@ -324,6 +398,11 @@ def compute_wav2vec2_emissions_chunked(
     overlap_samples = max(0, int(overlap_sec * sr))
     total_samples = len(waveform_16k)
     emissions_list = []
+
+    use_cuda_fp16 = (
+        getattr(device, "type", str(device)) == "cuda"
+        and os.environ.get("KARAMAX_CTC_FP32", "0").strip().lower() not in ("1", "true", "yes")
+    )
 
     with torch.inference_mode():
         pos = 0
@@ -344,7 +423,11 @@ def compute_wav2vec2_emissions_chunked(
                 log_probs = torch.log_softmax(logits, dim=-1)
             else:
                 wav_t = torch.from_numpy(seg_norm).unsqueeze(0).to(device)
-                logits = model(wav_t).logits[0].float()
+                if use_cuda_fp16:
+                    with torch.autocast("cuda", dtype=torch.float16):
+                        logits = model(wav_t).logits[0].float()
+                else:
+                    logits = model(wav_t).logits[0].float()
                 log_probs = torch.log_softmax(logits, dim=-1).cpu()
             t_pad = int(log_probs.shape[0])
             pad_len = float(max(1, pad_hi - pad_lo))
@@ -402,6 +485,37 @@ def get_or_compute_ctc_emissions(
     return full_emission, frame_sec
 
 
+def get_cached_ctc_emission_slice(
+    audio_path: Optional[Union[Path, str]],
+    total_samples: int,
+    engine_tag: str,
+    pad_lo_sec: float,
+    pad_hi_sec: float,
+) -> Optional[Tuple[Any, float, float]]:
+    """
+    If full-song CTC emissions for this exact audio file are already cached (e.g. during
+    Pass-2 Self-Correction region repairs), slice directly in 0ms instead of re-running GPU inference!
+    Returns (emission_slice, actual_offset_sec, frame_sec) or None on cache miss.
+    """
+    if audio_path is None:
+        return None
+    sig = _file_sig_key(audio_path)
+    if sig is None:
+        return None
+    full_key = (sig[0], sig[1], sig[2], int(total_samples), str(engine_tag))
+    with _CTC_LOCK:
+        if _EMISSION_CACHE is None or _EMISSION_CACHE.get("key") != full_key:
+            return None
+        full_em = _EMISSION_CACHE["emission"]
+        fsec = float(_EMISSION_CACHE["frame_sec"])
+    n_f = int(full_em.shape[0])
+    if n_f < 4 or fsec <= 0.0:
+        return None
+    f0 = max(0, min(n_f - 1, int(pad_lo_sec / fsec)))
+    f1 = max(f0 + 1, min(n_f, int(pad_hi_sec / fsec) + 1))
+    return full_em[f0:f1], float(f0 * fsec), fsec
+
+
 def get_ctc_cache_info() -> Optional[Dict[str, str]]:
     """Return metadata for the currently cached CTC model, or None if empty."""
     with _CTC_LOCK:
@@ -415,8 +529,12 @@ def get_ctc_cache_info() -> Optional[Dict[str, str]]:
 
 def unload_ctc_backend(include_qwen3: bool = True) -> bool:
     """Release any cached CTC (and optionally Qwen3-ForcedAligner) model from RAM/VRAM."""
-    global _CTC_CACHE, _EMISSION_CACHE
+    global _CTC_CACHE, _EMISSION_CACHE, _AUDIO_CACHE, _RMS_CACHE, _ACOUSTIC_FEATS_CACHE
     unloaded_any = False
+    with _AUDIO_CACHE_LOCK:
+        _AUDIO_CACHE = None
+        _RMS_CACHE = None
+        _ACOUSTIC_FEATS_CACHE = None
     if include_qwen3:
         try:
             import sys as _sys

@@ -11,6 +11,7 @@ Uses native tonal Vietnamese Wav2Vec2-VN 20ms log-posterior emissions directly t
 """
 
 import argparse
+from functools import lru_cache
 import json
 import os
 import re
@@ -31,6 +32,7 @@ from ctc_common import (  # noqa: E402
     compute_wav2vec2_emissions_chunked,
     emit_progress,
     get_or_compute_ctc_emissions,
+    get_or_compute_vocal_rms_10ms,
     load_audio_mono_16k,
     load_ctc_backend,
     load_teacher_priors,
@@ -61,6 +63,7 @@ def strip_vi_tones(text: str) -> str:
     return " ".join(s.split())
 
 
+@lru_cache(maxsize=8192)
 def vi_phonetic_key(word: str, neutralize_pronoun: bool = True) -> str:
     """Compact Vietnamese phonetic skeleton collapsing common singing/reverb onset confusions."""
     w = strip_vi_tones(word).strip()
@@ -99,6 +102,7 @@ def vi_phonetic_key(word: str, neutralize_pronoun: bool = True) -> str:
     return w
 
 
+@lru_cache(maxsize=32768)
 def char_edit_sim(a: str, b: str) -> float:
     if not a or not b:
         return 0.0
@@ -181,34 +185,52 @@ def score_phonetic_subsequence(cand_words: List[str], heard_words: List[str]) ->
     n = len(heard_words)
     if m == 0 or n == 0:
         return 0.0
+    if m == n and cand_words == heard_words:
+        return 1.0
 
     priors = load_teacher_priors()
-    ck = [vi_phonetic_key(w, neutralize_pronoun=True) for w in cand_words]
-    hk = [vi_phonetic_key(w, neutralize_pronoun=True) for w in heard_words]
+    has_aliases = bool(isinstance(priors.get("phoneticAliases"), dict) and priors.get("phoneticAliases"))
+    ck = [vi_phonetic_key(w, True) for w in cand_words]
+    hk = [vi_phonetic_key(w, True) for w in heard_words]
+    if m == n and ck == hk and any(ck):
+        return 1.0
 
-    # Local subsequence alignment: free start anywhere in heard_words, small skip penalty
-    dp = np.zeros((m + 1, n + 1), dtype=np.float32)
+    # Local subsequence alignment using pure-Python lists (avoids slow NumPy scalar indexing in tight loops)
+    prev_row = [0.0] * (n + 1)
     best_full = 0.0
+    best_near = 0.0
     for i in range(1, m + 1):
         ci = ck[i - 1]
         cw_raw = cand_words[i - 1]
+        cur_row = [0.0] * (n + 1)
+        row_max = 0.0
         for j in range(1, n + 1):
             hj = hk[j - 1]
             if ci == hj and ci:
                 sim = 1.0
             else:
                 sim = char_edit_sim(ci, hj)
-                if sim < 0.90 and match_teacher_phonetic_alias(cw_raw, heard_words[j - 1], priors):
+                if has_aliases and sim < 0.90 and match_teacher_phonetic_alias(cw_raw, heard_words[j - 1], priors):
                     sim = 0.90
-            match_val = dp[i - 1, j - 1] + (sim if sim >= 0.55 else -0.35)
-            skip_heard = dp[i, j - 1] - 0.10
-            skip_cand = dp[i - 1, j] - 0.25
-            dp[i, j] = max(0.0, match_val, skip_heard, skip_cand)
-            if i == m and dp[i, j] > best_full:
-                best_full = float(dp[i, j])
+            match_val = prev_row[j - 1] + (sim if sim >= 0.55 else -0.35)
+            skip_heard = cur_row[j - 1] - 0.10
+            skip_cand = prev_row[j] - 0.25
+            v = match_val
+            if skip_heard > v:
+                v = skip_heard
+            if skip_cand > v:
+                v = skip_cand
+            if v < 0.0:
+                v = 0.0
+            cur_row[j] = v
+            if v > row_max:
+                row_max = v
+        if i == m:
+            best_full = row_max
+        elif i == m - 1 and m >= 3:
+            best_near = row_max
+        prev_row = cur_row
 
-    # Also allow matching m-1 words if first/last word clipped at boundary
-    best_near = float(np.max(dp[m - 1, :])) if m >= 3 else 0.0
     word_score = max(0.0, min(1.0, max(best_full, best_near * 0.92) / float(m)))
     spaceless = score_spaceless_phonetic_match(ck, hk)
     return float(max(word_score, spaceless * 0.92))
@@ -359,28 +381,33 @@ def score_subsequence_ctc_llr(
     last_nb = S - 2  # last non-blank token state (prevents blank padding inflation!)
 
     # Pre-index emission table for states -> shape (T, S)
-    em_states = rel_em[:, state_toks]  # (T, S) float32
+    em_states = np.ascontiguousarray(rel_em[:, state_toks], dtype=np.float32)  # (T, S) float32
+    new_dp = np.empty(S, dtype=np.float32)
+    new_sf = np.empty(S, dtype=np.int32)
+    skip_idx = np.flatnonzero(can_skip) if S >= 4 else np.empty(0, dtype=np.int32)
+    has_skip = len(skip_idx) > 0
+    skip_src = skip_idx - 2 if has_skip else skip_idx
 
     for t in range(T):
         em_t = em_states[t]
-        prev_dp = dp
-        prev_sf = sf
-
-        new_dp = prev_dp.copy()
-        new_sf = prev_sf.copy()
+        np.copyto(new_dp, dp)
+        np.copyto(new_sf, sf)
 
         # Transition from s - 1 -> s
-        cand1 = prev_dp[:-1]
+        cand1 = dp[:-1]
         better1 = cand1 > new_dp[1:]
-        new_dp[1:] = np.where(better1, cand1, new_dp[1:])
-        new_sf[1:] = np.where(better1, prev_sf[:-1], new_sf[1:])
+        new_dp[1:][better1] = cand1[better1]
+        new_sf[1:][better1] = sf[:-1][better1]
 
-        # Skip-blank transition s - 2 -> s (only where can_skip[s] is True)
-        if S >= 4:
-            cand2 = prev_dp[:-2]
-            mask2 = can_skip[2:] & (cand2 > new_dp[2:])
-            new_dp[2:] = np.where(mask2, cand2, new_dp[2:])
-            new_sf[2:] = np.where(mask2, prev_sf[:-2], new_sf[2:])
+        # Skip-blank transition s - 2 -> s (only at precomputed skip_idx positions!)
+        if has_skip:
+            cand2 = dp[skip_src]
+            cur2 = new_dp[skip_idx]
+            better2 = cand2 > cur2
+            if np.any(better2):
+                hit_dst = skip_idx[better2]
+                new_dp[hit_dst] = cand2[better2]
+                new_sf[hit_dst] = sf[skip_src[better2]]
 
         # Add per-frame relative emission score
         new_dp += em_t
@@ -392,11 +419,11 @@ def score_subsequence_ctc_llr(
         if fresh_s1 > new_dp[1]:
             new_dp[1] = fresh_s1
             new_sf[1] = t
-        elif new_sf[1] == 0 and prev_dp[1] <= NEG_INF * 0.5:
+        elif new_sf[1] == 0 and dp[1] <= NEG_INF * 0.5:
             new_sf[1] = t
 
-        dp = new_dp
-        sf = new_sf
+        dp, new_dp = new_dp, dp
+        sf, new_sf = new_sf, sf
 
         end_score = float(dp[last_nb])
         if end_score > NEG_INF * 0.5:
@@ -650,22 +677,44 @@ def run_spot_holes_mode(
 
     # Pre-map each existing official line to its best-matching official candidate (songId, allLineIndices).
     # Unverified _isWhisperFallback lines keep None so Pre-Pass 2A / Pass 2 always audit and snap them!
+    exact_cand_by_norm: Dict[str, Dict[str, Any]] = {}
+    for ce in cand_entries:
+        ce_norm = strip_vi_tones(ce["text"])
+        ce["normText"] = ce_norm
+        ce["pkeys"] = [vi_phonetic_key(w, True) for w in ce["words"]]
+        ce["pkeySet"] = {k for k in ce["pkeys"] if k}
+        prev_c = exact_cand_by_norm.get(ce_norm)
+        if ce_norm and (prev_c is None or len(ce["allLineIndices"]) > len(prev_c["allLineIndices"])):
+            exact_cand_by_norm[ce_norm] = ce
+
     line_song_map: List[Optional[Tuple[Any, List[int]]]] = []
     if existing_lines and cand_entries:
         for ex in existing_lines:
             if ex.get("_isWhisperFallback"):
                 line_song_map.append(None)
                 continue
-            etoks = tokenize_lyric_words(str(ex.get("text") or ""))
+            ex_txt = str(ex.get("text") or "")
+            ex_norm = strip_vi_tones(ex_txt)
+            exact_ce = exact_cand_by_norm.get(ex_norm)
+            if exact_ce is not None:
+                line_song_map.append((exact_ce["songId"], exact_ce["allLineIndices"]))
+                continue
+            etoks = tokenize_lyric_words(ex_txt)
             best_m: Optional[Tuple[float, Any, List[int]]] = None
             if len(etoks) >= 2:
+                e_pkeys = [vi_phonetic_key(w, True) for w in etoks]
+                e_pset = {k for k in e_pkeys if k}
                 for ce in cand_entries:
+                    if e_pset and ce["pkeySet"] and not (e_pset & ce["pkeySet"]):
+                        continue
                     sim = max(
                         score_phonetic_subsequence(etoks, ce["words"]),
                         score_phonetic_subsequence(ce["words"], etoks),
                     )
                     if sim >= 0.72 and (best_m is None or sim > best_m[0]):
                         best_m = (sim, ce["songId"], ce["allLineIndices"])
+                        if sim >= 0.995:
+                            break
             line_song_map.append((best_m[1], best_m[2]) if best_m else None)
 
     # Pre-Pass 0: Acoustic De-Bloat of Stretched Existing Lines
@@ -2251,7 +2300,7 @@ def run_ctc_spot(
         emit_progress(10, "Đang đọc sóng vocal 16kHz cho Wav2Vec2-VN...")
         waveform_16k = load_audio_mono_16k(resolved_audio)
         total_dur = len(waveform_16k) / 16000.0
-        rms_10ms, rms_hop_sec = compute_vocal_rms_10ms(waveform_16k, sr=16000)
+        rms_10ms, rms_hop_sec = get_or_compute_vocal_rms_10ms(resolved_audio, waveform_16k, sr=16000)
 
         # Fast sub-slice optimization for region spot-holes: compute global RMS p95/p98 over the
         # full track (~20ms numpy) so silence thresholds stay globally calibrated, while running

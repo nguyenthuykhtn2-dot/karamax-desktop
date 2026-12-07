@@ -34,8 +34,11 @@ from ctc_common import (  # noqa: E402
     detect_leading_dead_silence_onset,
     emit_progress,
     encode_token_for_wav2vec2_vi,
+    get_cached_ctc_emission_slice,
     get_ctc_cache_info,
+    get_or_compute_acoustic_features,
     get_or_compute_ctc_emissions,
+    get_or_compute_vocal_rms_10ms,
     is_predominantly_vietnamese,
     load_audio_mono_16k,
     load_ctc_backend,
@@ -1537,26 +1540,33 @@ def run_ctc_forced_alignment(
     engine_tag, model, vocab, blank_id, tokenizer_fn = load_ctc_backend(ctc_engine, lang_probe_lines, device)
     lp_floor = -8.4 if engine_tag in ("wav2vec2_vi", "lyric_align_vi") else -7.2
 
-    # Fast sub-slice optimization for --mode region (only runs neural inference on the target region!)
+    # Fast sub-slice optimization for --mode region (reuse cached full-song emissions in 0ms when available,
+    # otherwise only run neural inference on the target region!)
     emission_offset_sec = 0.0
     infer_audio = audio
+    cached_region_em: Optional[Tuple[Any, float, float]] = None
     if mode == "region" and region_start is not None and region_end is not None and region_end > region_start:
         pad_lo = max(0.0, float(region_start) - 1.5)
         pad_hi = min(total_dur, float(region_end) + 1.5)
-        infer_audio = audio[int(pad_lo * sr) : int(pad_hi * sr)]
-        emission_offset_sec = pad_lo
+        cached_region_em = get_cached_ctc_emission_slice(vocals_path, len(audio), engine_tag, pad_lo, pad_hi)
+        if cached_region_em is None:
+            infer_audio = audio[int(pad_lo * sr) : int(pad_hi * sr)]
+            emission_offset_sec = pad_lo
 
     emit_progress(82, f"Computing 20ms vocal phoneme posteriors ({engine_tag})...")
-    full_emission, frame_sec = get_or_compute_ctc_emissions(
-        vocals_path if (emission_offset_sec == 0.0 and len(infer_audio) == len(audio)) else None,
-        infer_audio,
-        engine_tag,
-        model,
-        device,
-    )
+    if cached_region_em is not None:
+        full_emission, emission_offset_sec, frame_sec = cached_region_em
+    else:
+        full_emission, frame_sec = get_or_compute_ctc_emissions(
+            vocals_path if (emission_offset_sec == 0.0 and len(infer_audio) == len(audio)) else None,
+            infer_audio,
+            engine_tag,
+            model,
+            device,
+        )
     total_frames = full_emission.shape[0]
 
-    rms_10ms, rms_hop_sec = compute_vocal_rms_10ms(audio, sr)
+    rms_10ms, rms_hop_sec = get_or_compute_vocal_rms_10ms(vocals_path, audio, sr)
     effective_scorer = "rules"
     try:
         from joint_scorer import resolve_scorer_mode
@@ -1572,9 +1582,7 @@ def run_ctc_forced_alignment(
     full_acoustic_feats: Optional[Dict[str, Any]] = None
     if (not disable_acoustic_onset) and effective_scorer in ("joint", "rules"):
         try:
-            from acoustic_onsets import extract_vocal_acoustic_features
-
-            full_acoustic_feats = extract_vocal_acoustic_features(audio, sr=sr)
+            full_acoustic_feats = get_or_compute_acoustic_features(vocals_path, audio, sr=sr)
         except Exception:
             full_acoustic_feats = None
 
