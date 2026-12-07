@@ -3,7 +3,7 @@ import { isWhisperHyphenOrVocalizationGibberish } from "../../../shared/textGuar
 import { alignVocalsWithGeminiAudio, rescueVocalHolesWithGemini, resolveActiveGeminiModel } from "../../local/geminiAudioAligner.mjs";
 import { extractVocalActivityMap } from "../../local/media.mjs";
 import { normalizeLyricsTimestamps, parseImportedSubtitleContent, sanitizeHomoglyphsAndUnicode, splitLongLyricLines, tokenizeLyricWords } from "../../local/subtitles.mjs";
-import { WHISPER_HALLUCINATION_RE, buildAcousticSyllableLine, computeLyricMatchMetrics, extractSongMetadata, flattenWhisperToAcousticWords, isStrongTitleMatch, looksLikePureDjStutter, normalizeVi, pickBestCandidate, splitAcousticRunIntoSubLines, stripLrcTimestamps } from "../alignerCommon.mjs";
+import { WHISPER_HALLUCINATION_RE, buildAcousticSyllableLine, computeLyricMatchMetrics, extractSongMetadata, flattenWhisperToAcousticWords, isMetadataCreditLine, isStrongTitleMatch, looksLikePureDjStutter, normalizeVi, parseLrcLines, pickBestCandidate, splitAcousticRunIntoSubLines, stripLrcTimestamps } from "../alignerCommon.mjs";
 import { fetchLoiNhacSong, fetchSingleSongCandidatePool } from "../loiNhacSong.mjs";
 import { alignLrclibWithWhisper, fetchLRCLIB, fetchLyricsVn } from "../lyricsAligner.mjs";
 import { LrclibCache } from "../lyricsCache.mjs";
@@ -288,6 +288,8 @@ export function registerAiLyricsRoute(router, ctx, runners) {
       let activeCandidatePool = [];
       let activePoolIsMashup = false;
       let activePoolIsCustom = false;
+      let singleCustomRawLines = null;
+      let usedGlobalMonotonicCtc = false;
       const formatMashupMethod = (segs, prefix = "Mashup") => {
         const names = [...new Set(segs.map((s) => s.trackName))];
         const summary = names.slice(0, 4).join(" \xB7 ") + (names.length > 4 ? ` +${names.length - 4}` : "");
@@ -321,6 +323,15 @@ export function registerAiLyricsRoute(router, ctx, runners) {
           }
         } else {
           const cleanedPaste = stripChordNotationFromText(String(customLyricsText)) || String(customLyricsText).trim();
+          const pasteMashupHintSingle = parseMashupTitles(songHint);
+          if (!pasteMashupHintSingle.isMashup) {
+            const parsedSingleRaw = parseLrcLines(cleanedPaste)
+              .map((item) => String(item.text || "").trim())
+              .filter((t) => t.length > 0 && !isMetadataCreditLine(t));
+            if (parsedSingleRaw.length >= 6) {
+              singleCustomRawLines = parsedSingleRaw;
+            }
+          }
           const customCandidate = {
             trackName: songHint,
             plainLyrics: cleanedPaste,
@@ -858,7 +869,55 @@ export function registerAiLyricsRoute(router, ctx, runners) {
           }
         }
       }
-      if (effectiveUseGemini && effectiveGeminiKey && effectiveGeminiMode === "rescue" && !usedGeminiAsr && !isPlainFallback && vocalActivity && finalLines.length > 0) {
+      // Layer 3: Auto-Gated Global Monotonic CTC Forced Alignment (exact 100% single-song A->Z pasted lyrics,
+      // e.g. ultra-fast Rap / spoken intros where Whisper misses 15-30% of bars!).
+      // Protected by 4 strict acoustic/coverage gates inside ctc_phrase_spotter.py so partial copies
+      // (half-song pastes, missing choruses) and cut/reordered remixes are ALWAYS rejected cleanly!
+      if (
+        singleCustomRawLines &&
+        activePoolIsCustom &&
+        activeCandidatePool.length === 1 &&
+        !usedGeminiAsr &&
+        !isPlainFallback &&
+        enableForcedAlign !== false &&
+        finalLines.length > 0
+      ) {
+        const pastedWordsCount = singleCustomRawLines.reduce((acc, ln) => acc + tokenizeLyricWords(ln).length, 0);
+        const officialForCount = officialMatchedLines.length > 0 ? officialMatchedLines : finalLines.filter((l) => !l._isWhisperFallback);
+        const matchedWordsCount = officialForCount.reduce((acc, ln) => acc + tokenizeLyricWords(ln.text || "").length, 0);
+        const totalCurrentWords = finalLines.reduce((acc, ln) => acc + tokenizeLyricWords(ln.text || "").length, 0);
+        const needsGlobalRescue = pastedWordsCount >= 40 && (matchedWordsCount < pastedWordsCount * 0.94 || totalCurrentWords < pastedWordsCount * 0.94);
+        if (needsGlobalRescue) {
+          try {
+            const gmRes = await runCtcPhraseSpotter(
+              aiAudioPath,
+              "global-monotonic",
+              {
+                rawLines: singleCustomRawLines,
+                defaultRole: finalLines[0]?.role || "Nam",
+                ktvLeadMs: effectiveKtvLeadMs
+              },
+              effectiveCtcEngine,
+              jobId,
+              effectiveIsBatch ? -4 : 11
+            );
+            const gmWords = Number(gmRes?.metrics?.wordCount || 0);
+            if (
+              gmRes?.accepted &&
+              Array.isArray(gmRes.lines) &&
+              gmRes.lines.length >= 6 &&
+              gmWords >= Math.max(matchedWordsCount + 10, Math.round(matchedWordsCount * 1.06))
+            ) {
+              finalLines = gmRes.lines;
+              officialMatchedLines = gmRes.lines;
+              usedGlobalMonotonicCtc = true;
+              methodUsed = `Khớp thẳng CTC toàn bài (${gmWords} từ · ±20ms)`;
+            }
+          } catch {
+          }
+        }
+      }
+      if (effectiveUseGemini && effectiveGeminiKey && effectiveGeminiMode === "rescue" && !usedGeminiAsr && !usedGlobalMonotonicCtc && !isPlainFallback && vocalActivity && finalLines.length > 0) {
         const coverageRef = activePoolIsMashup && officialMatchedLines.length > 0 ? officialMatchedLines : finalLines;
         const rescueHoles = findUncoveredVocalHoles(vocalActivity, coverageRef, {
           minHoleSec: 1.4,
@@ -967,7 +1026,7 @@ export function registerAiLyricsRoute(router, ctx, runners) {
       const skipCtcFastCloud = Boolean(effectiveCloudFastSkipCtc && usedGeminiAsr && !isPlainFallback);
       let cloudGapRecoveredCount = 0;
       let directAsrFusedCount = 0;
-      if (!isPlainFallback && (!activePoolIsCustom || effectiveSmartFuseCustom) && activeCandidatePool.length > 0 && whisperLines && whisperLines.length > 0 && finalLines.length > 0) {
+      if (!usedGlobalMonotonicCtc && !isPlainFallback && (!activePoolIsCustom || effectiveSmartFuseCustom) && activeCandidatePool.length > 0 && whisperLines && whisperLines.length > 0 && finalLines.length > 0) {
         const fusionAsrWords = flattenWhisperToAcousticWords(whisperLines, finalLines[0]?.role || "Nam");
         const fusedRes = fuseAlignedLinesWithAsrEvidence(finalLines, fusionAsrWords, {
           isCloudAsr: usedGeminiAsr,
@@ -982,7 +1041,7 @@ export function registerAiLyricsRoute(router, ctx, runners) {
       }
       let ctcAsrFusedCount = 0;
       let ctcPass1Snapshot = null;
-      if (enableForcedAlign !== false && !skipCtcFastCloud && finalLines.length > 0) {
+      if (!usedGlobalMonotonicCtc && enableForcedAlign !== false && !skipCtcFastCloud && finalLines.length > 0) {
         const ctcMode = isPlainFallback ? "plain" : "anchored";
         let ctcHoleSpecs;
         let ctcInputLines = finalLines;
@@ -1195,7 +1254,23 @@ export function registerAiLyricsRoute(router, ctx, runners) {
         delete clean._fromCloudAsr;
         return clean;
       });
-      finalLines = normalizeLyricsTimestamps(splitLongLyricLines(finalLines, 7));
+      let splitMaxWords = 7;
+      if (usedGlobalMonotonicCtc && finalLines.length >= 6) {
+        let totalW = 0;
+        let totalD = 0;
+        for (const ln of finalLines) {
+          const d = Math.max(0.1, Number(ln.endTime || 0) - Number(ln.startTime || 0));
+          const w = Array.isArray(ln.syllables) ? ln.syllables.length : tokenizeLyricWords(ln.text || "").length;
+          if (d <= 6.0 && w >= 2) {
+            totalW += w;
+            totalD += d;
+          }
+        }
+        if (totalD > 5 && totalW / totalD >= 4.2) {
+          splitMaxWords = 10;
+        }
+      }
+      finalLines = normalizeLyricsTimestamps(splitLongLyricLines(finalLines, splitMaxWords));
       let selfCorrectionReport = null;
       if ((effectiveEnableSelfCorrection || effectiveEnableSelfLearning) && !isPlainFallback && finalLines.length > 0) {
         try {

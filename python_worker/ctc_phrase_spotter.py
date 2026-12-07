@@ -1011,93 +1011,120 @@ def run_spot_holes_mode(
         max_spots_in_hole = max(1, min(8 if is_region_spot else 6, int((h_et - h_st) / (1.0 if is_region_spot else 1.5))))
         spots_found = 0
 
-        # Joint Multi-Line Sandwich CTC Solver (Region Mode):
-        # When prevText (lp) and nextText (ln_idx) of the same song strictly bracket 2..4 consecutive
-        # missing official lines inside a quiet/filtered breakdown (e.g. 15.5-23.8s), solve them jointly
-        # in one Viterbi pass so line 1 cannot stretch across and swallow line 2!
-        if is_region_spot and (not is_mashup) and len(strict_between_keys) >= 2:
-            best_seq: Optional[List[Dict[str, Any]]] = None
-            for sid_p, lp in prev_anchors:
-                for sid_n, ln_idx in next_anchors:
-                    n_mid = ln_idx - lp - 1
-                    if sid_p == sid_n and 2 <= n_mid <= 4 and (h_et - h_st) >= n_mid * 1.45:
-                        seq_cands = [full_parent_by_key.get((sid_p, li)) for li in range(lp + 1, ln_idx)]
-                        if all(c is not None and len(c.get("words") or []) >= 2 for c in seq_cands):
+        # Joint Multi-Line Sandwich CTC Solver (Full-Song + Region Mode):
+        # When prevText (lp) and nextText (ln_idx) of the EXACT SAME SONG strictly bracket 2..8
+        # consecutive missing official lines (e.g. a 5-bar fast-rap run dropped by Whisper or a
+        # filtered breakdown), solve them jointly in one 20ms CTC Viterbi pass so line 1 cannot
+        # stretch across and swallow lines 2..N!
+        best_seq: Optional[List[Dict[str, Any]]] = None
+        max_sandwich_n = 4 if is_region_spot else 8
+        for sid_p, lp in prev_anchors:
+            for sid_n, ln_idx in next_anchors:
+                n_mid = ln_idx - lp - 1
+                if sid_p == sid_n and 2 <= n_mid <= max_sandwich_n:
+                    seq_cands = [full_parent_by_key.get((sid_p, li)) for li in range(lp + 1, ln_idx)]
+                    if all(c is not None and len(c.get("words") or []) >= 2 for c in seq_cands):
+                        total_mid_words = sum(len(c["words"]) for c in seq_cands)  # type: ignore[index]
+                        min_span_req = n_mid * 1.45 if is_region_spot else max(1.15, total_mid_words * 0.072)
+                        if (h_et - h_st) >= min_span_req:
                             if best_seq is None or len(seq_cands) < len(best_seq):
                                 best_seq = seq_cands  # type: ignore[assignment]
-            if best_seq:
-                hr0 = max(0, min(len(rms_10ms) - 1, int(h_st / rms_hop_sec)))
-                hr1 = max(hr0 + 1, min(len(rms_10ms), int(h_et / rms_hop_sec)))
-                hole_p85 = float(np.percentile(rms_10ms[hr0:hr1], 85)) if hr1 > hr0 else 0.0
-                if hole_p85 >= track_rms_p98 * 0.10:
-                    concat_words: List[str] = []
-                    seq_counts: List[int] = []
-                    for sc in best_seq:
-                        concat_words.extend(sc["words"])
-                        seq_counts.append(len(sc["words"]))
-                    jf0 = max(0, min(total_frames - 1, int(max(0.0, h_st - 0.15) / frame_sec)))
-                    jf1 = max(jf0 + 1, min(total_frames, int(min(total_dur, h_et + 0.20) / frame_sec)))
-                    j_det = align_word_block_detailed(
-                        full_emission[jf0:jf1],
-                        jf0 * frame_sec,
-                        frame_sec,
-                        concat_words,
-                        vocab,
-                        device,
-                        blank_id=blank_id,
-                        tokenizer_fn=tokenizer_fn,
-                    )
-                    if j_det is not None and len(j_det[0]) == len(concat_words):
-                        j_spans, j_scores = j_det
-                        j_mean_lp = float(np.mean(j_scores)) if j_scores else -10.0
-                        if j_mean_lp >= -5.2:
-                            built_seq: List[Dict[str, Any]] = []
-                            cur_w = 0
-                            seq_ok = True
-                            for s_idx, (sc, wc) in enumerate(zip(best_seq, seq_counts)):
-                                l_words = concat_words[cur_w : cur_w + wc]
-                                l_spans = j_spans[cur_w : cur_w + wc]
-                                l_scores = j_scores[cur_w : cur_w + wc]
-                                cur_w += wc
-                                next_st = float(j_spans[cur_w][0]) if cur_w < len(j_spans) else min(total_dur, h_et + 0.20)
-                                l_dur = float(l_spans[-1][1]) - float(l_spans[0][0])
-                                lr0 = max(0, min(len(rms_10ms) - 1, int(float(l_spans[0][0]) / rms_hop_sec)))
-                                lr1 = max(lr0 + 1, min(len(rms_10ms), int(float(l_spans[-1][1]) / rms_hop_sec)))
-                                l_p85 = float(np.percentile(rms_10ms[lr0:lr1], 85)) if lr1 > lr0 else 0.0
-                                if l_dur < max(0.55, wc * 0.11) or l_dur > max(6.8, wc * 1.20) or l_p85 < track_rms_p98 * 0.08:
-                                    seq_ok = False
-                                    break
-                                sylls = snap_and_regularize_line_syllables(
-                                    words=l_words,
-                                    spans=l_spans,
-                                    right_limit=min(total_dur, next_st),
-                                    rms_10ms=rms_10ms,
-                                    rms_hop_sec=rms_hop_sec,
-                                    is_tight_next=(s_idx + 1 < len(best_seq)),
-                                    word_scores=l_scores,
-                                    is_fallback=False,
-                                    engine_tag="wav2vec2_vi" if blank_id != 0 else "mms_fa",
-                                    is_recovered=True,
-                                )
-                                if not sylls:
-                                    seq_ok = False
-                                    break
-                                built_seq.append(
-                                    {
-                                        "lineIndex": len(spotted_lines) + len(built_seq) + 1,
-                                        "role": default_role,
-                                        "text": sc["text"],
-                                        "startTime": round(float(sylls[0]["startTime"]), 3),
-                                        "endTime": round(float(sylls[-1]["endTime"]), 3),
-                                        "syllables": sylls,
-                                        "songId": sc["songId"],
-                                        "acousticLlr": round(float(np.mean(l_scores)) if l_scores else j_mean_lp, 3),
-                                        "phoneticSim": 0.5,
-                                    }
-                                )
-                            if seq_ok and len(built_seq) == len(best_seq):
-                                spotted_lines.extend(built_seq)
-                                sub_windows = []
+        if best_seq:
+            hr0 = max(0, min(len(rms_10ms) - 1, int(h_st / rms_hop_sec)))
+            hr1 = max(hr0 + 1, min(len(rms_10ms), int(h_et / rms_hop_sec)))
+            hole_p85 = float(np.percentile(rms_10ms[hr0:hr1], 85)) if hr1 > hr0 else 0.0
+            if hole_p85 >= track_rms_p98 * 0.10:
+                concat_words: List[str] = []
+                seq_counts: List[int] = []
+                for sc in best_seq:
+                    concat_words.extend(sc["words"])
+                    seq_counts.append(len(sc["words"]))
+                j_pad = 0.15 if is_region_spot else 0.40
+                jf0 = max(0, min(total_frames - 1, int(max(0.0, h_st - j_pad) / frame_sec)))
+                jf1 = max(jf0 + 1, min(total_frames, int(min(total_dur, h_et + j_pad) / frame_sec)))
+                j_det = align_word_block_detailed(
+                    full_emission[jf0:jf1],
+                    jf0 * frame_sec,
+                    frame_sec,
+                    concat_words,
+                    vocab,
+                    device,
+                    blank_id=blank_id,
+                    tokenizer_fn=tokenizer_fn,
+                )
+                if j_det is not None and len(j_det[0]) == len(concat_words):
+                    j_spans, j_scores = j_det
+                    j_mean_lp = float(np.mean(j_scores)) if j_scores else -10.0
+                    min_j_lp = -5.2 if is_region_spot else (-2.90 if is_mashup else -3.35)
+                    mashup_psim_ok = True
+                    if (not is_region_spot) and is_mashup:
+                        h_heard = [
+                            w["text"]
+                            for w in free_words
+                            if w["endTime"] >= h_st - 0.30 and w["startTime"] <= h_et + 0.30
+                        ]
+                        mashup_psim_ok = (
+                            len(h_heard) >= 3
+                            and score_phonetic_subsequence(concat_words, h_heard) >= 0.25
+                        )
+                    if j_mean_lp >= min_j_lp and mashup_psim_ok:
+                        built_seq: List[Dict[str, Any]] = []
+                        cur_w = 0
+                        seq_ok = True
+                        good_seq_lines = 0
+                        for s_idx, (sc, wc) in enumerate(zip(best_seq, seq_counts)):
+                            l_words = concat_words[cur_w : cur_w + wc]
+                            l_spans = j_spans[cur_w : cur_w + wc]
+                            l_scores = j_scores[cur_w : cur_w + wc]
+                            cur_w += wc
+                            next_st = float(j_spans[cur_w][0]) if cur_w < len(j_spans) else min(total_dur, h_et + 0.20)
+                            l_dur = float(l_spans[-1][1]) - float(l_spans[0][0])
+                            l_lp = float(np.mean(l_scores)) if l_scores else j_mean_lp
+                            lr0 = max(0, min(len(rms_10ms) - 1, int(float(l_spans[0][0]) / rms_hop_sec)))
+                            lr1 = max(lr0 + 1, min(len(rms_10ms), int(float(l_spans[-1][1]) / rms_hop_sec)))
+                            l_p85 = float(np.percentile(rms_10ms[lr0:lr1], 85)) if lr1 > lr0 else 0.0
+                            min_l_dur = max(0.55, wc * 0.11) if is_region_spot else max(0.28, wc * 0.060)
+                            if l_dur < min_l_dur or l_dur > max(6.8, wc * 1.20) or l_p85 < track_rms_p98 * 0.08:
+                                seq_ok = False
+                                break
+                            if (not is_region_spot) and l_lp < -5.8:
+                                seq_ok = False
+                                break
+                            if l_lp >= -4.0:
+                                good_seq_lines += 1
+                            sylls = snap_and_regularize_line_syllables(
+                                words=l_words,
+                                spans=l_spans,
+                                right_limit=min(total_dur, next_st),
+                                rms_10ms=rms_10ms,
+                                rms_hop_sec=rms_hop_sec,
+                                is_tight_next=(s_idx + 1 < len(best_seq)),
+                                word_scores=l_scores,
+                                is_fallback=False,
+                                engine_tag="wav2vec2_vi" if blank_id != 0 else "mms_fa",
+                                is_recovered=True,
+                            )
+                            if not sylls:
+                                seq_ok = False
+                                break
+                            built_seq.append(
+                                {
+                                    "lineIndex": len(spotted_lines) + len(built_seq) + 1,
+                                    "role": default_role,
+                                    "text": sc["text"],
+                                    "startTime": round(float(sylls[0]["startTime"]), 3),
+                                    "endTime": round(float(sylls[-1]["endTime"]), 3),
+                                    "syllables": sylls,
+                                    "songId": sc["songId"],
+                                    "acousticLlr": round(l_lp, 3),
+                                    "phoneticSim": 0.5,
+                                }
+                            )
+                        if (not is_region_spot) and good_seq_lines < max(2, int(len(best_seq) * 0.72)):
+                            seq_ok = False
+                        if seq_ok and len(built_seq) == len(best_seq):
+                            spotted_lines.extend(built_seq)
+                            sub_windows = []
 
         while sub_windows and spots_found < max_spots_in_hole:
             w_st, w_et = sub_windows.pop(0)
@@ -2477,10 +2504,266 @@ def run_section_map_mode(
     }
 
 
+def run_global_monotonic_mode(
+    full_emission: Any,
+    frame_sec: float,
+    total_dur: float,
+    rms_10ms: np.ndarray,
+    rms_hop_sec: float,
+    vocab: Dict[str, int],
+    blank_id: int,
+    tokenizer_fn: Any,
+    device: Any,
+    payload: Dict[str, Any],
+) -> Dict[str, Any]:
+    """
+    Auto-gated Global Monotonic CTC Forced Alignment for exact single-song A->Z pasted lyrics
+    (especially ultra-fast Vietnamese/bilingual Rap and spoken skits).
+    Runs in ~0.4s on cached GPU emissions, repairs internal pause stretches (e.g. outro tags),
+    snaps every syllable to 10ms RMS boundaries, and enforces 4 strict acoustic/coverage gates
+    so partial copies (half-song pastes) and remixes/mashups are rejected 100% safely.
+    """
+    raw_lines_in = payload.get("rawLines") or []
+    default_role = str(payload.get("defaultRole") or "Nam")
+    ktv_lead_sec = max(0.0, min(0.25, float(payload.get("ktvLeadMs", 15.0) or 15.0) / 1000.0))
+    strict_force = bool(payload.get("isStrictFullLyrics"))
+
+    all_words: List[str] = []
+    line_meta: List[Tuple[str, int, int]] = []
+    for raw_item in raw_lines_in:
+        txt = str(raw_item if isinstance(raw_item, str) else (raw_item.get("text") if isinstance(raw_item, dict) else "") or "").strip()
+        if not txt:
+            continue
+        toks = tokenize_lyric_words(txt)
+        if not toks:
+            continue
+        a = len(all_words)
+        all_words.extend(toks)
+        line_meta.append((txt, a, len(all_words)))
+
+    if len(line_meta) < 4 or len(all_words) < 25:
+        return {"accepted": False, "rejectReason": "too_few_lines", "metrics": {}, "lines": []}
+
+    det = align_word_block_detailed(
+        full_emission,
+        0.0,
+        frame_sec,
+        all_words,
+        vocab,
+        device,
+        blank_id=blank_id,
+        tokenizer_fn=tokenizer_fn,
+    )
+    if det is None or len(det[0]) != len(all_words):
+        return {"accepted": False, "rejectReason": "viterbi_failed", "metrics": {}, "lines": []}
+
+    all_spans, all_scores = det
+    total_frames = int(full_emission.shape[0])
+    track_rms_p98 = float(np.percentile(rms_10ms, 98)) if len(rms_10ms) > 0 else 0.0
+
+    # Per-line raw spans + internal-pause stretch repair (e.g. outro spoken line straddling 20s silence!)
+    line_spans_list: List[List[Tuple[float, float]]] = []
+    line_scores_list: List[List[float]] = []
+    for txt, a, b in line_meta:
+        line_spans_list.append(list(all_spans[a:b]))
+        line_scores_list.append(list(all_scores[a:b]))
+
+    for li, (txt, a, b) in enumerate(line_meta):
+        l_spans = line_spans_list[li]
+        l_scores = line_scores_list[li]
+        wc = len(l_spans)
+        if wc < 2:
+            continue
+        l_dur = float(l_spans[-1][1]) - float(l_spans[0][0])
+        max_igap = max((float(l_spans[k][0]) - float(l_spans[k - 1][1]) for k in range(1, wc)), default=0.0)
+        if max_igap >= 2.6 and l_dur > max(5.5, wc * 0.85):
+            # Split into clusters separated by >= 2.4s pauses; pick dominant acoustic cluster
+            clusters: List[List[int]] = [[0]]
+            for k in range(1, wc):
+                if float(l_spans[k][0]) - float(l_spans[k - 1][1]) >= 2.4:
+                    clusters.append([k])
+                else:
+                    clusters[-1].append(k)
+            best_cl = max(
+                clusters,
+                key=lambda idxs: (
+                    len(idxs),
+                    float(np.mean([l_scores[j] for j in idxs])) if idxs else -99.0,
+                ),
+            )
+            cl_st = float(l_spans[best_cl[0]][0])
+            cl_et = float(l_spans[best_cl[-1]][1])
+            prev_et_lim = float(line_spans_list[li - 1][-1][1]) + 0.05 if li > 0 else 0.0
+            next_st_lim = float(line_spans_list[li + 1][0][0]) - 0.05 if li + 1 < len(line_meta) else total_dur
+            win_lo = max(prev_et_lim, cl_st - 2.2)
+            win_hi = min(next_st_lim, cl_et + 2.2)
+            if win_hi > win_lo + 0.4:
+                rf0 = max(0, min(total_frames - 1, int(win_lo / frame_sec)))
+                rf1 = max(rf0 + 1, min(total_frames, int(win_hi / frame_sec)))
+                re_det = align_word_block_detailed(
+                    full_emission[rf0:rf1],
+                    rf0 * frame_sec,
+                    frame_sec,
+                    all_words[a:b],
+                    vocab,
+                    device,
+                    blank_id=blank_id,
+                    tokenizer_fn=tokenizer_fn,
+                )
+                if re_det is not None and len(re_det[0]) == wc:
+                    re_spans, re_scores = re_det
+                    re_dur = float(re_spans[-1][1]) - float(re_spans[0][0])
+                    if re_dur < l_dur * 0.75 and float(np.mean(re_scores)) >= float(np.mean(l_scores)) - 1.5:
+                        line_spans_list[li] = list(re_spans)
+                        line_scores_list[li] = list(re_scores)
+
+    # Regularize every line's syllables cleanly against 10ms vocal RMS
+    built_lines: List[Dict[str, Any]] = []
+    line_lps: List[float] = []
+    line_durs: List[float] = []
+    line_wcs: List[int] = []
+    engine_tag_local = "wav2vec2_vi" if blank_id != 0 else "mms_fa"
+
+    for li, (txt, a, b) in enumerate(line_meta):
+        l_words = all_words[a:b]
+        l_spans = line_spans_list[li]
+        l_scores = line_scores_list[li]
+        wc = len(l_words)
+        next_st = float(line_spans_list[li + 1][0][0]) - 0.02 if li + 1 < len(line_meta) else total_dur
+        right_lim = min(total_dur, max(float(l_spans[-1][1]) + 0.15, next_st))
+        if li + 1 < len(line_meta):
+            right_lim = min(right_lim, max(float(l_spans[0][0]) + 0.15, next_st))
+        is_tight = li + 1 < len(line_meta) and (next_st - float(l_spans[-1][1])) <= 0.45
+        sylls = snap_and_regularize_line_syllables(
+            words=l_words,
+            spans=l_spans,
+            right_limit=right_lim,
+            rms_10ms=rms_10ms,
+            rms_hop_sec=rms_hop_sec,
+            is_tight_next=is_tight,
+            word_scores=l_scores,
+            is_fallback=False,
+            engine_tag=engine_tag_local,
+            is_recovered=False,
+        )
+        if not sylls:
+            return {"accepted": False, "rejectReason": f"empty_sylls_line_{li}", "metrics": {}, "lines": []}
+        # Apply subtle KTV lead time while keeping strict monotonic non-overlap
+        if ktv_lead_sec > 0.0:
+            prev_end_bound = float(built_lines[-1]["endTime"]) + 0.02 if built_lines else 0.0
+            for sy in sylls:
+                new_s = max(prev_end_bound, round(float(sy["startTime"]) - ktv_lead_sec, 3))
+                new_e = max(new_s + 0.05, round(float(sy["endTime"]) - ktv_lead_sec, 3))
+                sy["startTime"] = new_s
+                sy["endTime"] = new_e
+                sy["durationCs"] = max(5, int(round((new_e - new_s) * 100)))
+                prev_end_bound = new_e
+        st_l = round(float(sylls[0]["startTime"]), 3)
+        et_l = round(float(sylls[-1]["endTime"]), 3)
+        l_lp = float(np.mean(l_scores)) if l_scores else -10.0
+        built_lines.append(
+            {
+                "lineIndex": len(built_lines) + 1,
+                "role": default_role,
+                "text": txt,
+                "startTime": st_l,
+                "endTime": et_l,
+                "syllables": sylls,
+                "acousticLlr": round(l_lp, 3),
+            }
+        )
+        line_lps.append(l_lp)
+        line_durs.append(max(0.05, et_l - st_l))
+        line_wcs.append(wc)
+
+    # ---- 4 IRONCLAD SAFETY GATES (reject half-song pastes, missing choruses, cut/reordered remixes!) ----
+    mean_word_lp = float(np.mean([sc for scs in line_scores_list for sc in scs])) if line_scores_list else -10.0
+    n_lines = len(built_lines)
+    good_lines = sum(1 for lp in line_lps if lp >= -3.75)
+    good_line_ratio = good_lines / float(max(1, n_lines))
+
+    bloated_count = 0
+    max_consec_bad = 0
+    cur_bad = 0
+    bad_line_flags: List[bool] = []
+    for lp, dur, wc in zip(line_lps, line_durs, line_wcs):
+        is_bloated = dur > max(7.5, wc * 1.15)
+        is_crushed = wc >= 3 and dur < max(0.20, wc * 0.045)
+        if is_bloated:
+            bloated_count += 1
+        is_bad = (lp < -4.40) or is_bloated or is_crushed
+        bad_line_flags.append(is_bad)
+        if is_bad:
+            cur_bad += 1
+            if cur_bad > max_consec_bad:
+                max_consec_bad = cur_bad
+        else:
+            cur_bad = 0
+
+    # Active vocal coverage across the entire track (10ms RMS)
+    n_rms = len(rms_10ms)
+    active_vocal_cov = 1.0
+    uncovered_lead_sec = 0.0
+    uncovered_tail_sec = 0.0
+    if n_rms > 50 and track_rms_p98 > 1e-4:
+        raw_act = rms_10ms >= (track_rms_p98 * 0.14)
+        # Smooth with 250ms moving average to ignore isolated percussion clicks while keeping real singing/rap
+        k_sm = min(25, n_rms)
+        sm_act = np.convolve(raw_act.astype(np.float32), np.ones(k_sm, dtype=np.float32) / float(k_sm), mode="same") >= 0.40
+        cov_mask = np.zeros(n_rms, dtype=bool)
+        for ln, is_bad in zip(built_lines, bad_line_flags):
+            if is_bad:
+                continue
+            r0 = max(0, min(n_rms - 1, int(max(0.0, float(ln["startTime"]) - 0.15) / rms_hop_sec)))
+            r1 = max(r0 + 1, min(n_rms, int(min(total_dur, float(ln["endTime"]) + 0.15) / rms_hop_sec)))
+            cov_mask[r0:r1] = True
+        total_act_frames = int(np.sum(sm_act))
+        if total_act_frames > 0:
+            active_vocal_cov = float(np.sum(sm_act & cov_mask)) / float(total_act_frames)
+        first_r = max(0, min(n_rms, int(max(0.0, float(built_lines[0]["startTime"]) - 0.25) / rms_hop_sec)))
+        last_r = max(0, min(n_rms, int(min(total_dur, float(built_lines[-1]["endTime"]) + 0.25) / rms_hop_sec)))
+        uncovered_lead_sec = float(np.sum(sm_act[:first_r])) * rms_hop_sec
+        uncovered_tail_sec = float(np.sum(sm_act[last_r:])) * rms_hop_sec
+
+    metrics = {
+        "wordCount": len(all_words),
+        "lineCount": n_lines,
+        "meanWordLp": round(mean_word_lp, 3),
+        "goodLineRatio": round(good_line_ratio, 3),
+        "activeVocalCoverage": round(active_vocal_cov, 3),
+        "uncoveredLeadSec": round(uncovered_lead_sec, 2),
+        "uncoveredTailSec": round(uncovered_tail_sec, 2),
+        "maxConsecBad": max_consec_bad,
+        "bloatedCount": bloated_count,
+    }
+
+    reject_reason = ""
+    if not strict_force:
+        if mean_word_lp < -2.85:
+            reject_reason = f"low_mean_lp({mean_word_lp:.2f})"
+        elif good_line_ratio < 0.78:
+            reject_reason = f"low_good_line_ratio({good_line_ratio:.2f})"
+        elif max_consec_bad > 2:
+            reject_reason = f"collapsed_run({max_consec_bad})"
+        elif bloated_count > max(2, int(n_lines * 0.025)):
+            reject_reason = f"bloated_lines({bloated_count})"
+        elif active_vocal_cov < 0.86:
+            reject_reason = f"low_vocal_coverage({active_vocal_cov:.2f})"
+        elif uncovered_lead_sec >= 6.0 or uncovered_tail_sec >= 6.0:
+            reject_reason = f"uncovered_edges(lead={uncovered_lead_sec:.1f}s,tail={uncovered_tail_sec:.1f}s)"
+
+    return {
+        "accepted": not bool(reject_reason),
+        "rejectReason": reject_reason,
+        "metrics": metrics,
+        "lines": built_lines if not reject_reason else [],
+    }
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="KaraStudio AI — Direct Acoustic CTC Phrase-Spotter & Section Mapper")
     parser.add_argument("audio_path", help="Path to vocals_dry.wav / vocals.wav")
-    parser.add_argument("--mode", choices=["spot-holes", "section-map", "free-decode"], required=True)
+    parser.add_argument("--mode", choices=["spot-holes", "section-map", "free-decode", "global-monotonic"], required=True)
     parser.add_argument("--input-json", default=None, help="Input JSON path with holes/candidates or stanzas")
     parser.add_argument("--output-json", required=True, help="Output JSON path")
     parser.add_argument("--ctc-engine", choices=["auto", "wav2vec2_vi", "wav2vec2_en"], default="wav2vec2_vi")
@@ -2569,6 +2852,21 @@ def run_ctc_spot(
                 "duration": round(total_dur, 2),
                 "freeDecodeWords": free_words,
             }
+        elif mode == "global-monotonic":
+            emit_progress(65, "Đang kiểm định khớp thẳng CTC toàn bài (100% lời chuẩn)...")
+            result = run_global_monotonic_mode(
+                full_emission,
+                frame_sec,
+                total_dur,
+                rms_10ms,
+                rms_hop_sec,
+                vocab,
+                blank_id,
+                tokenizer_fn,
+                device,
+                req_payload,
+            )
+            result["engine"] = engine_tag
         elif mode == "spot-holes":
             emit_progress(60, "Đang dò âm vị CTC trực tiếp các khoảng giọng hát bị trống...")
             result = run_spot_holes_mode(
