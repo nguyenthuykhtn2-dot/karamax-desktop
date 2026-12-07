@@ -730,7 +730,7 @@ def run_spot_holes_mode(
             ex_et = float(ex.get("endTime", ex_st))
             ex_dur = ex_et - ex_st
             ex_toks = tokenize_lyric_words(str(ex.get("text") or ""))
-            if len(ex_toks) < 3 or ex_dur < min(4.2, max(3.4, len(ex_toks) * 0.50)):
+            if len(ex_toks) < 3 or ex_dur < min(4.0, max(2.8, len(ex_toks) * 0.46)):
                 continue
             df0 = max(0, min(total_frames - 1, int(max(0.0, ex_st - 0.15) / frame_sec)))
             df1 = max(df0 + 1, min(total_frames, int(min(total_dur, ex_et + 0.15) / frame_sec)))
@@ -742,10 +742,17 @@ def run_spot_holes_mode(
             true_dur = true_et - true_st
             lead_stolen = true_st - ex_st
             tail_stolen = ex_et - true_et
+            tail_heard = (
+                [w["text"] for w in free_words if w["startTime"] >= true_et + 0.05 and w["endTime"] <= ex_et + 0.15]
+                if tail_stolen >= 0.85
+                else []
+            )
+            lead_debloat = lead_stolen >= 1.40
+            tail_debloat = tail_stolen >= 1.40 or (tail_stolen >= 0.90 and len(tail_heard) >= 2)
             if (
                 d_llr >= -0.95
                 and true_dur >= max(0.80, len(ex_toks) * 0.115)
-                and (lead_stolen >= 1.40 or tail_stolen >= 1.40)
+                and (lead_debloat or tail_debloat)
             ):
                 af0 = max(0, min(total_frames - 1, int(max(ex_st, true_st - 0.15) / frame_sec)))
                 af1 = max(af0 + 1, min(total_frames, int(min(ex_et + 0.20, true_et + 0.20) / frame_sec)))
@@ -771,10 +778,10 @@ def run_spot_holes_mode(
                 sylls = snap_and_regularize_line_syllables(
                     words=ex_toks,
                     spans=spans,
-                    right_limit=min(total_dur, ex_et + 0.20),
+                    right_limit=min(total_dur, true_et + 0.25) if tail_debloat else min(total_dur, ex_et + 0.20),
                     rms_10ms=rms_10ms,
                     rms_hop_sec=rms_hop_sec,
-                    is_tight_next=False,
+                    is_tight_next=bool(tail_debloat),
                     word_scores=w_scores,
                     is_fallback=fb_flag,
                     engine_tag="wav2vec2_vi" if blank_id != 0 else "mms_fa",
@@ -782,6 +789,8 @@ def run_spot_holes_mode(
                 if sylls:
                     new_st = round(float(sylls[0]["startTime"]), 3)
                     new_et = round(float(sylls[-1]["endTime"]), 3)
+                    ex["startTime"] = new_st
+                    ex["endTime"] = new_et
                     boundary_repairs.append(
                         {
                             "replaceIndex": i,
@@ -798,8 +807,13 @@ def run_spot_holes_mode(
                         }
                     )
                     repaired_idx_set.add(i)
-                    if (new_st - ex_st) >= 1.25:
+                    if (new_st - ex_st) >= 1.15:
                         prev_t = str(existing_lines[i - 1].get("text") or "") if i > 0 else ""
+                        if i > 0 and bool(existing_lines[i - 1].get("_isWhisperFallback")) and not _find_anchor_matches(prev_t):
+                            for pi in range(i - 2, max(-1, i - 4), -1):
+                                if not bool(existing_lines[pi].get("_isWhisperFallback")):
+                                    prev_t = str(existing_lines[pi].get("text") or "")
+                                    break
                         holes_queue.append(
                             {
                                 "startTime": ex_st,
@@ -808,14 +822,20 @@ def run_spot_holes_mode(
                                 "nextText": str(ex.get("text") or ""),
                             }
                         )
-                    if (ex_et - new_et) >= 1.25:
+                    if (ex_et - new_et) >= 1.15 or ((ex_et - new_et) >= 0.90 and len(tail_heard) >= 2):
                         next_t = str(existing_lines[i + 1].get("text") or "") if i + 1 < len(existing_lines) else ""
+                        if i + 1 < len(existing_lines) and bool(existing_lines[i + 1].get("_isWhisperFallback")) and not _find_anchor_matches(next_t):
+                            for ni in range(i + 2, min(len(existing_lines), i + 4)):
+                                if not bool(existing_lines[ni].get("_isWhisperFallback")):
+                                    next_t = str(existing_lines[ni].get("text") or "")
+                                    break
                         holes_queue.append(
                             {
                                 "startTime": new_et + 0.05,
                                 "endTime": ex_et,
                                 "prevText": str(ex.get("text") or ""),
                                 "nextText": next_t,
+                                "_fromDebloat": True,
                             }
                         )
 
@@ -924,10 +944,39 @@ def run_spot_holes_mode(
                             }
                         )
 
+    # Merge touching / overlapping holes (e.g. an original gap + a Pre-Pass 0 lead/tail de-bloat hole
+    # on the same missing lyric line!) when no kept official line sits between them.
+    if len(holes_queue) >= 2 and not is_region_spot:
+        holes_queue.sort(key=lambda h: float(h.get("startTime", 0.0)))
+        merged_holes: List[Dict[str, Any]] = []
+        for h in holes_queue:
+            hst = float(h.get("startTime", 0.0))
+            het = float(h.get("endTime", 0.0))
+            if merged_holes and hst <= float(merged_holes[-1].get("endTime", 0.0)) + 0.35:
+                prev_et_h = float(merged_holes[-1].get("endTime", 0.0))
+                has_kept_between = any(
+                    (idx_e not in pre_purged_ghosts)
+                    and (not bool(ex_l.get("_isWhisperFallback")))
+                    and float(ex_l.get("startTime", 0.0)) >= prev_et_h - 0.10
+                    and float(ex_l.get("endTime", 0.0)) <= hst + 0.10
+                    for idx_e, ex_l in enumerate(existing_lines)
+                )
+                if not has_kept_between:
+                    if het > prev_et_h:
+                        merged_holes[-1]["endTime"] = het
+                        if h.get("nextText"):
+                            merged_holes[-1]["nextText"] = h["nextText"]
+                    if h.get("_fromDebloat"):
+                        merged_holes[-1]["_fromDebloat"] = True
+                    continue
+            merged_holes.append(h)
+        holes_queue = merged_holes
+
     for h_idx, hole in enumerate(holes_queue):
         h_st = max(0.0, float(hole.get("startTime", 0.0)))
         h_et = min(total_dur, float(hole.get("endTime", 0.0)))
-        if (h_et - h_st) < min_hole_span or not cand_entries:
+        eff_min_hole = 0.85 if hole.get("_fromDebloat") else min_hole_span
+        if (h_et - h_st) < eff_min_hole or not cand_entries:
             continue
 
         # Identify neighboring lyric lines right after prevText and right before nextText
@@ -1052,7 +1101,7 @@ def run_spot_holes_mode(
 
         while sub_windows and spots_found < max_spots_in_hole:
             w_st, w_et = sub_windows.pop(0)
-            if (w_et - w_st) < min_hole_span:
+            if (w_et - w_st) < eff_min_hole:
                 continue
 
             # Check active vocal energy inside this sub-window
@@ -1061,10 +1110,29 @@ def run_spot_holes_mode(
             if float(np.percentile(rms_10ms[r0:r1], 85)) < track_rms_p98 * 0.12:
                 continue
 
+            left_pad_s = 0.25 if is_region_spot else 0.85
+            right_pad_s = 0.25 if is_region_spot else 0.75
+            # Never look back/ahead past the midpoint of the immediately adjacent official lines
+            prev_mid_floor = 0.0
+            next_mid_ceil = total_dur
+            if not is_region_spot and existing_lines:
+                for ex_l in existing_lines:
+                    if ex_l.get("_isWhisperFallback"):
+                        continue
+                    ex_l_st = float(ex_l.get("startTime", 0.0))
+                    ex_l_et = float(ex_l.get("endTime", ex_l_st))
+                    if ex_l_et <= w_st + 0.35 and ex_l_st < w_st:
+                        prev_mid_floor = max(prev_mid_floor, 0.5 * (ex_l_st + ex_l_et))
+                    if ex_l_st >= w_et - 0.35 and ex_l_et > w_et:
+                        next_mid_ceil = min(next_mid_ceil, 0.5 * (ex_l_st + ex_l_et))
+            search_st = max(prev_mid_floor, w_st - left_pad_s)
+            search_et = min(next_mid_ceil, w_et + right_pad_s)
+
             heard_in_win = [
                 w["text"]
                 for w in free_words
-                if w["endTime"] >= w_st - 0.15 and w["startTime"] <= w_et + 0.15
+                if w["endTime"] >= max(prev_mid_floor, w_st - (0.15 if is_region_spot else 0.55))
+                and w["startTime"] <= min(next_mid_ceil, w_et + (0.15 if is_region_spot else 0.55))
             ]
             if len(heard_in_win) < (1 if is_region_spot else 2):
                 continue
@@ -1072,6 +1140,8 @@ def run_spot_holes_mode(
             # Shortlist top-14 diverse candidates via phonetic subsequence similarity + guaranteed context neighbors
             prev_hole_key = " ".join(vi_phonetic_key(w) for w in tokenize_lyric_words(str(hole.get("prevText") or "")))
             next_hole_key = " ".join(vi_phonetic_key(w) for w in tokenize_lyric_words(str(hole.get("nextText") or "")))
+            prev_hole_norm = strip_vi_tones(str(hole.get("prevText") or ""))
+            next_hole_norm = strip_vi_tones(str(hole.get("nextText") or ""))
             has_any_rem = any(bool(ce.get("isPrevRemainder") or ce.get("isNextRemainder")) for ce in cand_entries)
             scored_shortlist: List[Tuple[float, Dict[str, Any]]] = []
             neighbor_shortlist: List[Tuple[float, Dict[str, Any]]] = []
@@ -1081,6 +1151,24 @@ def run_spot_holes_mode(
                 ce_pkey = " ".join(vi_phonetic_key(w) for w in ce["words"])
                 if (prev_hole_key and ce_pkey == prev_hole_key) or (next_hole_key and ce_pkey == next_hole_key):
                     continue
+                if ce.get("isSubClause") and not (ce.get("isPrevRemainder") or ce.get("isNextRemainder")):
+                    ce_norm = ce.get("normText") or strip_vi_tones(ce["text"])
+                    if (
+                        prev_hole_norm
+                        and (
+                            prev_hole_norm == ce_norm
+                            or prev_hole_norm.startswith(ce_norm + " ")
+                            or prev_hole_norm.endswith(" " + ce_norm)
+                        )
+                    ) or (
+                        next_hole_norm
+                        and (
+                            next_hole_norm == ce_norm
+                            or next_hole_norm.startswith(ce_norm + " ")
+                            or next_hole_norm.endswith(" " + ce_norm)
+                        )
+                    ):
+                        continue
                 psim = score_phonetic_subsequence(ce["words"], heard_in_win)
                 is_nbr = _is_neighbor(ce, neighbor_keys) or bool(ce.get("isPrevRemainder") or ce.get("isNextRemainder"))
                 if is_nbr:
@@ -1120,8 +1208,8 @@ def run_spot_holes_mode(
             if not shortlist:
                 continue
 
-            f0 = max(0, min(total_frames - 1, int(max(0.0, w_st - 0.25) / frame_sec)))
-            f1 = max(f0 + 1, min(total_frames, int(min(total_dur, w_et + 0.25) / frame_sec)))
+            f0 = max(0, min(total_frames - 1, int(max(0.0, search_st) / frame_sec)))
+            f1 = max(f0 + 1, min(total_frames, int(min(total_dur, search_et) / frame_sec)))
             rel_slice = rel_full_np[f0:f1]
 
             evals: List[Dict[str, Any]] = []
@@ -1130,6 +1218,9 @@ def run_spot_holes_mode(
                     rel_slice, f0, frame_sec, ce["words"], vocab, blank_id, tokenizer_fn
                 )
                 if llr <= -90.0:
+                    continue
+                # Ensure the spotted candidate's body genuinely covers the hole (not solely inside left overhang)
+                if et_s < w_st + 0.40 or st_s > w_et - 0.30:
                     continue
                 # Refine phonetic similarity specifically inside the spotted [st_s, et_s] span
                 local_heard = [
@@ -1166,6 +1257,30 @@ def run_spot_holes_mode(
             if not evals:
                 continue
             evals.sort(key=lambda x: x["combined"], reverse=True)
+
+            # Filter adjacent-duplicate sub-clauses (e.g. DJ stutter chop of nextText) BEFORE picking best
+            # so they cannot hijack evals[0] and discard the true missing line in evals[1]!
+            def _is_adj_dup_subclause(ev_item: Dict[str, Any]) -> bool:
+                if not ev_item["ce"].get("isSubClause"):
+                    return False
+                c_norm = ev_item["ce"].get("normText") or strip_vi_tones(ev_item["ce"]["text"])
+                for ex_l in existing_lines:
+                    ex_n = strip_vi_tones(str(ex_l.get("text") or ""))
+                    if (
+                        ex_n == c_norm
+                        or ex_n.startswith(c_norm + " ")
+                        or ex_n.endswith(" " + c_norm)
+                    ) and min(
+                        abs(ev_item["startTime"] - float(ex_l.get("endTime", 0.0))),
+                        abs(float(ex_l.get("startTime", 0.0)) - ev_item["endTime"]),
+                    ) <= 0.85:
+                        return True
+                return False
+
+            non_dup_evals = [ev for ev in evals if not _is_adj_dup_subclause(ev)]
+            if not non_dup_evals:
+                continue
+            evals = non_dup_evals
             best = evals[0]
 
             # Contrastive margin against best candidate from a DIFFERENT song (prevents Mashup wrong-song hijack!)
@@ -1199,6 +1314,11 @@ def run_spot_holes_mode(
                 and (not best["ce"].get("isSubClause"))
                 and best["llr"] >= -0.45
             )
+            is_strict_between_full = (
+                bool(strict_between_keys)
+                and _is_neighbor(best["ce"], strict_between_keys)
+                and (not best["ce"].get("isSubClause"))
+            )
             best_is_rem = bool(best["ce"].get("isPrevRemainder") or best["ce"].get("isNextRemainder"))
             strict_region_between_ok = (
                 is_region_spot
@@ -1221,12 +1341,20 @@ def run_spot_holes_mode(
                         0.48
                         if is_mashup_region_non_nbr
                         else (
-                            0.26
-                            if ultra_strong_nbr_llr
+                            0.16
+                            if (is_strict_between_full and best["llr"] >= -0.40)
                             else (
-                                0.30
-                                if strong_nbr_llr
-                                else (0.36 if (best["isNbr"] and best["llr"] >= -1.05) else 0.44)
+                                0.20
+                                if (ultra_strong_nbr_llr and best["llr"] >= -0.20)
+                                else (
+                                    0.26
+                                    if ultra_strong_nbr_llr
+                                    else (
+                                        0.30
+                                        if strong_nbr_llr
+                                        else (0.36 if (best["isNbr"] and best["llr"] >= -1.05) else 0.44)
+                                    )
+                                )
                             )
                         )
                     )
@@ -1279,6 +1407,52 @@ def run_spot_holes_mode(
             if same_parent_longer:
                 same_parent_longer.sort(key=lambda x: (len(x["ce"]["words"]), x["combined"]), reverse=True)
                 best = same_parent_longer[0]
+            elif best["ce"].get("isSubClause") and (not best_is_rem):
+                # If a sub-clause won because the previous line's reverb tail clipped the parent's
+                # first 1-3 words right before w_st, re-evaluate the full parent on an expanded margin!
+                exp_f0 = max(0, min(total_frames - 1, int(max(0.0, w_st - 0.95) / frame_sec)))
+                exp_f1 = max(exp_f0 + 1, min(total_frames, int(min(total_dur, w_et + 0.45) / frame_sec)))
+                exp_slice = rel_full_np[exp_f0:exp_f1]
+                exp_parents: List[Dict[str, Any]] = []
+                for p_ce in cand_entries:
+                    if (
+                        p_ce["songId"] != best["ce"]["songId"]
+                        or p_ce["lineIdx"] != best["ce"]["lineIdx"]
+                        or len(p_ce["words"]) <= len(best["ce"]["words"])
+                        or p_ce["idx"] in used_cand_indices
+                    ):
+                        continue
+                    p_pkey = " ".join(vi_phonetic_key(w) for w in p_ce["words"])
+                    if (prev_hole_key and len(prev_hole_key.split()) >= 3 and prev_hole_key in p_pkey) or (
+                        next_hole_key and len(next_hole_key.split()) >= 3 and next_hole_key in p_pkey
+                    ):
+                        continue
+                    p_llr, p_st, p_et, _ = score_candidate_with_pronoun_tolerance(
+                        exp_slice, exp_f0, frame_sec, p_ce["words"], vocab, blank_id, tokenizer_fn
+                    )
+                    if p_llr < -0.80:
+                        continue
+                    p_heard = [
+                        w["text"]
+                        for w in free_words
+                        if w["endTime"] >= p_st - 0.20 and w["startTime"] <= p_et + 0.20
+                    ]
+                    p_psim = score_phonetic_subsequence(p_ce["words"], p_heard) if p_heard else 0.0
+                    if p_psim >= 0.30 and (p_et - p_st) >= len(p_ce["words"]) * 0.14:
+                        exp_parents.append(
+                            {
+                                "ce": p_ce,
+                                "llr": p_llr,
+                                "psim": p_psim,
+                                "isNbr": best["isNbr"],
+                                "combined": p_llr + 0.85 * p_psim,
+                                "startTime": p_st,
+                                "endTime": p_et,
+                            }
+                        )
+                if exp_parents:
+                    exp_parents.sort(key=lambda x: (len(x["ce"]["words"]), x["combined"]), reverse=True)
+                    best = exp_parents[0]
 
             # If a non-neighbor short sub-clause still edged out a strong exact full neighbor line inside the
             # same hole, always prefer the verified full neighbor line!
@@ -1327,8 +1501,8 @@ def run_spot_holes_mode(
                 continue
 
             # Fine-align exact word spans with CTC Viterbi inside the spotted span
-            sp_st = max(w_st - 0.15, best["startTime"] - 0.20)
-            sp_et = min(w_et + 0.15, best["endTime"] + 0.25)
+            sp_st = max(0.0, min(w_st - 0.15, best["startTime"] - 0.20))
+            sp_et = min(total_dur, max(w_et + 0.15, best["endTime"] + 0.25))
             af0 = max(0, min(total_frames - 1, int(sp_st / frame_sec)))
             af1 = max(af0 + 1, min(total_frames, int(sp_et / frame_sec)))
             detailed = align_word_block_detailed(
@@ -1354,13 +1528,18 @@ def run_spot_holes_mode(
                 w_scores = None
                 fb_flag = True
 
+            sp_right_lim = min(total_dur, max(w_et + 0.05, float(best["endTime"]) + 0.12), search_et + 0.05)
+            is_tight_hole_end = (
+                (w_et - float(best["endTime"])) >= 1.15
+                or (next_mid_ceil < total_dur and (next_mid_ceil - float(best["endTime"])) <= 2.5)
+            )
             sylls = snap_and_regularize_line_syllables(
                 words=best["ce"]["words"],
                 spans=spans,
-                right_limit=min(total_dur, w_et + 0.20, float(best["endTime"]) + 0.45),
+                right_limit=sp_right_lim,
                 rms_10ms=rms_10ms,
                 rms_hop_sec=rms_hop_sec,
-                is_tight_next=(w_et - float(best["endTime"])) >= 1.15,
+                is_tight_next=is_tight_hole_end,
                 word_scores=w_scores,
                 is_fallback=fb_flag,
                 engine_tag="wav2vec2_vi" if blank_id != 0 else "mms_fa",
@@ -1388,9 +1567,10 @@ def run_spot_holes_mode(
             spots_found += 1
 
             # Queue remaining left/right uncovered parts of the hole for multi-line spotting
-            if (line_st - w_st) >= 1.15:
+            rem_min_span = 0.85 if hole.get("_fromDebloat") else 1.15
+            if (line_st - w_st) >= rem_min_span:
                 sub_windows.append((w_st, line_st - 0.05))
-            if (w_et - line_et) >= 1.15:
+            if (w_et - line_et) >= rem_min_span:
                 sub_windows.append((line_et + 0.05, w_et))
 
     spotted_lines.sort(key=lambda x: x["startTime"])
@@ -1444,6 +1624,20 @@ def run_spot_holes_mode(
                 if i1 + 1 < len(existing_lines)
                 else min(total_dur, fb_et + 0.85)
             )
+            # Also respect boundaries & neighbor anchors of lines freshly recovered by CTC Phrase-Spotter
+            spotted_prev_ce = None
+            spotted_next_ce = None
+            for sp in spotted_lines:
+                sp_st_v = float(sp.get("startTime", 0.0))
+                sp_et_v = float(sp.get("endTime", 0.0))
+                if sp_et_v <= fb_st + 0.25 and sp_et_v + 0.04 > prev_bound:
+                    prev_bound = sp_et_v + 0.04
+                    if (fb_st - sp_et_v) <= 1.65:
+                        spotted_prev_ce = exact_cand_by_norm.get(strip_vi_tones(str(sp.get("text") or "")))
+                if sp_st_v >= fb_et - 0.25 and sp_st_v - 0.04 < next_bound:
+                    next_bound = sp_st_v - 0.04
+                    if (sp_st_v - fb_et) <= 1.65:
+                        spotted_next_ce = exact_cand_by_norm.get(strip_vi_tones(str(sp.get("text") or "")))
             win_lo = max(0.0, max(prev_bound, fb_st - 1.15))
             win_hi = min(total_dur, min(next_bound, fb_et + 1.65))
             if (win_hi - win_lo) < 0.45:
@@ -1470,11 +1664,20 @@ def run_spot_holes_mode(
                 for li in prev_map[1]:
                     for d in (0, 1, 2):
                         nbr_keys.add((prev_map[0], li + d))
+            if spotted_prev_ce is not None:
+                for li in spotted_prev_ce["allLineIndices"]:
+                    for d in (0, 1, 2):
+                        nbr_keys.add((spotted_prev_ce["songId"], li + d))
             if next_map is not None:
                 for li in next_map[1]:
                     for d in (0, 1, 2):
                         if li - d >= 0:
                             nbr_keys.add((next_map[0], li - d))
+            if spotted_next_ce is not None:
+                for li in spotted_next_ce["allLineIndices"]:
+                    for d in (0, 1, 2):
+                        if li - d >= 0:
+                            nbr_keys.add((spotted_next_ce["songId"], li - d))
 
             win_heard = [
                 w["text"]
@@ -1995,11 +2198,20 @@ def run_spot_holes_mode(
                     if w["endTime"] >= c_st - 0.20 and w["startTime"] <= c_et + 0.20
                 ]
                 c_psim = score_phonetic_subsequence(ce["words"], c_heard) if c_heard else 0.0
+                # Ensure replacement candidate genuinely occupies existing_lines[i]'s span (not solely a prior gap!)
+                # and NEVER overwrite an already-verified official line with strong CTC LLR (>= -0.35) using a worse LLR!
+                rep_ov = min(c_et, ex_et) - max(c_st, ex_st)
+                ex_span_dur = max(0.25, ex_et - ex_st)
+                if (not is_fallback) and cur_llr >= -0.85 and rep_ov < ex_span_dur * 0.40:
+                    continue
                 if (
                     c_llr >= -0.95
                     and c_psim >= 0.28
                     and c_psim >= cur_psim + 0.14
-                    and (c_llr >= cur_llr + 0.22 or (cur_psim < 0.18 and c_psim >= 0.34))
+                    and (
+                        c_llr >= cur_llr + 0.22
+                        or (cur_psim < 0.18 and c_psim >= 0.34 and c_llr >= cur_llr - 0.05 and cur_llr < -0.35)
+                    )
                 ):
                     score_val = c_llr + 0.9 * c_psim
                     if best_rep is None or score_val > best_rep["score"]:

@@ -8,8 +8,39 @@ import path from "path";
 import { ensureFfmpegPath } from "./media.mjs";
 
 const MAX_CLOUD_AUDIO_BYTES = 11 * 1024 * 1024;
+const MAX_LOSSLESS_FULL_FLAC_BYTES = Math.round(6.5 * 1024 * 1024);
+const MAX_LOSSLESS_REGION_FLAC_BYTES = 520 * 1024;
 const CLIENT_CACHE_MAX = 64;
 const CLIENT_CACHE_TTL_MS = 30 * 60 * 1000;
+
+function runFfmpegAudioEncode(ffmpegBin, args, outPath, { registerProcess = null, jobId = null } = {}) {
+  return new Promise((resolve, reject) => {
+    let errTail = "";
+    const child = spawn(ffmpegBin, args, { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+    const proc = typeof registerProcess === "function" ? registerProcess(child, jobId) : child;
+    proc.stderr?.on("data", (chunk) => {
+      errTail = (errTail + chunk.toString("utf8")).slice(-800);
+    });
+    proc.on("error", (err) => {
+      try { if (fs.existsSync(outPath)) fs.unlinkSync(outPath); } catch {}
+      reject(err);
+    });
+    proc.on("close", (code) => {
+      try {
+        if (code !== 0 || !fs.existsSync(outPath)) {
+          throw new Error(`FFmpeg exit ${code}: ${errTail.slice(-260)}`);
+        }
+        const buf = fs.readFileSync(outPath);
+        if (buf.length === 0) throw new Error("Tệp vocal nén rỗng.");
+        resolve(buf);
+      } catch (err) {
+        reject(err);
+      } finally {
+        try { if (fs.existsSync(outPath)) fs.unlinkSync(outPath); } catch {}
+      }
+    });
+  });
+}
 
 export function createSessionLruCache() {
   const store = new Map();
@@ -45,7 +76,7 @@ export function buildAudioStatKey(audioPath) {
   }
 }
 
-export function compressAudioToMp3Base64(audioPath, tempDir, {
+export async function compressAudioToMp3Base64(audioPath, tempDir, {
   startTime = null,
   endTime = null,
   padLeadSec = 0.5,
@@ -53,55 +84,73 @@ export function compressAudioToMp3Base64(audioPath, tempDir, {
   registerProcess = null,
   jobId = null
 } = {}) {
-  return new Promise((resolve, reject) => {
-    if (!audioPath || !fs.existsSync(audioPath)) {
-      return reject(new Error(`Không tìm thấy tệp âm thanh vocal: ${audioPath || "(trống)"}`));
-    }
-    const ffmpegBin = ensureFfmpegPath() || "ffmpeg";
-    const outPath = path.join(tempDir, `cloud_vocal_${Date.now()}_${crypto.randomBytes(4).toString("hex")}.mp3`);
-    const args = ["-y", "-hide_banner", "-loglevel", "error"];
-    const hasWindow = Number.isFinite(Number(startTime)) && Number.isFinite(Number(endTime)) && Number(endTime) > Number(startTime) + 0.1;
-    let clipOffsetSec = 0;
-    if (hasWindow) {
-      clipOffsetSec = Number(Math.max(0, Number(startTime) - Math.max(0, Number(padLeadSec) || 0)).toFixed(3));
-      const clipDur = Number(Math.max(0.5, Number(endTime) - clipOffsetSec + Math.max(0, Number(padTrailSec) || 0)).toFixed(3));
-      args.push("-ss", clipOffsetSec.toFixed(3), "-t", clipDur.toFixed(3));
-    }
-    args.push("-i", audioPath, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "64k", "-f", "mp3", outPath);
+  if (!audioPath || !fs.existsSync(audioPath)) {
+    throw new Error(`Không tìm thấy tệp âm thanh vocal: ${audioPath || "(trống)"}`);
+  }
+  const ffmpegBin = ensureFfmpegPath() || "ffmpeg";
+  const baseArgs = ["-y", "-hide_banner", "-loglevel", "error"];
+  const hasWindow = Number.isFinite(Number(startTime)) && Number.isFinite(Number(endTime)) && Number(endTime) > Number(startTime) + 0.1;
+  let clipOffsetSec = 0;
+  if (hasWindow) {
+    clipOffsetSec = Number(Math.max(0, Number(startTime) - Math.max(0, Number(padLeadSec) || 0)).toFixed(3));
+    const clipDur = Number(Math.max(0.5, Number(endTime) - clipOffsetSec + Math.max(0, Number(padTrailSec) || 0)).toFixed(3));
+    baseArgs.push("-ss", clipOffsetSec.toFixed(3), "-t", clipDur.toFixed(3));
+  }
+  baseArgs.push("-i", audioPath);
 
-    let errTail = "";
-    const child = spawn(ffmpegBin, args, { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
-    const proc = typeof registerProcess === "function" ? registerProcess(child, jobId) : child;
-    proc.stderr?.on("data", (chunk) => {
-      errTail = (errTail + chunk.toString("utf8")).slice(-800);
-    });
-    proc.on("error", (err) => {
-      try { if (fs.existsSync(outPath)) fs.unlinkSync(outPath); } catch {}
-      reject(err);
-    });
-    proc.on("close", (code) => {
-      try {
-        if (code !== 0 || !fs.existsSync(outPath)) {
-          throw new Error(`Nén vocal MP3 thất bại (FFmpeg exit ${code}): ${errTail.slice(-260)}`);
-        }
-        const buf = fs.readFileSync(outPath);
-        if (buf.length === 0) throw new Error("Tệp vocal nén MP3 rỗng.");
-        if (buf.length > MAX_CLOUD_AUDIO_BYTES) {
-          throw new Error(`Tệp vocal nén (${(buf.length / 1048576).toFixed(1)} MB) vượt quá giới hạn 11 MB.`);
-        }
-        resolve({
-          audioBase64: buf.toString("base64"),
-          audioFileName: "vocals.mp3",
-          sizeBytes: buf.length,
-          clipOffsetSec
-        });
-      } catch (err) {
-        reject(err);
-      } finally {
-        try { if (fs.existsSync(outPath)) fs.unlinkSync(outPath); } catch {}
-      }
-    });
-  });
+  const flacMaxBytes = hasWindow ? MAX_LOSSLESS_REGION_FLAC_BYTES : MAX_LOSSLESS_FULL_FLAC_BYTES;
+  const uid = `${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+  const flacOut = path.join(tempDir, `cloud_vocal_${uid}.flac`);
+  try {
+    const flacBuf = await runFfmpegAudioEncode(
+      ffmpegBin,
+      [...baseArgs, "-vn", "-ac", "1", "-ar", "16000", "-sample_fmt", "s16", "-compression_level", "6", "-f", "flac", flacOut],
+      flacOut,
+      { registerProcess, jobId }
+    );
+    if (flacBuf.length > 0 && flacBuf.length <= flacMaxBytes) {
+      return {
+        audioBase64: flacBuf.toString("base64"),
+        audioFileName: "vocals.flac",
+        sizeBytes: flacBuf.length,
+        clipOffsetSec
+      };
+    }
+  } catch {
+    // Fall back to MP3 encoding cleanly if FLAC encoder is unavailable
+  }
+
+  // Fallback for ultra-long (>10 min) mashups or large 45s region clips: 96k -> 64k MP3
+  const mp3Bitrates = hasWindow ? ["96k", "64k"] : ["96k", "64k"];
+  let lastBuf = null;
+  for (const br of mp3Bitrates) {
+    const mp3Out = path.join(tempDir, `cloud_vocal_${uid}_${br}.mp3`);
+    const buf = await runFfmpegAudioEncode(
+      ffmpegBin,
+      [...baseArgs, "-vn", "-ac", "1", "-ar", "16000", "-b:a", br, "-f", "mp3", mp3Out],
+      mp3Out,
+      { registerProcess, jobId }
+    );
+    lastBuf = buf;
+    const cap = hasWindow ? 600 * 1024 : MAX_LOSSLESS_FULL_FLAC_BYTES;
+    if (buf.length <= cap) {
+      return {
+        audioBase64: buf.toString("base64"),
+        audioFileName: "vocals.mp3",
+        sizeBytes: buf.length,
+        clipOffsetSec
+      };
+    }
+  }
+  if (!lastBuf || lastBuf.length > MAX_CLOUD_AUDIO_BYTES) {
+    throw new Error(`Tệp vocal nén (${((lastBuf?.length || 0) / 1048576).toFixed(1)} MB) vượt quá giới hạn 11 MB.`);
+  }
+  return {
+    audioBase64: lastBuf.toString("base64"),
+    audioFileName: "vocals.mp3",
+    sizeBytes: lastBuf.length,
+    clipOffsetSec
+  };
 }
 
 export function startSmoothProgressTicker(ctx, jobId, {

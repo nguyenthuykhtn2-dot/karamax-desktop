@@ -230,7 +230,7 @@ export function createCloudAlignRouter(ctx) {
         hardCapPct: 26,
         tauSec: 3,
         intervalMs: 450,
-        resolveMessage: () => "Đang nén vocal chuẩn 16kHz MP3 gửi Karamax Cloud..."
+        resolveMessage: () => "Đang nén vocal chuẩn 16kHz Lossless gửi Karamax Cloud..."
       });
       const compressed = await compressAudioToMp3Base64(targetAudio, ctx.tempDir, {
         registerProcess: ctx.registerSubprocess,
@@ -239,7 +239,8 @@ export function createCloudAlignRouter(ctx) {
       stopActiveTicker();
 
       const kbLabel = Math.max(1, Math.round(compressed.sizeBytes / 1024));
-      const estAudioSec = Math.max(30, compressed.sizeBytes / 8000);
+      const bytesPerSec = String(compressed.audioFileName || "").endsWith(".flac") ? 14000 : 10000;
+      const estAudioSec = Math.max(30, compressed.sizeBytes / bytesPerSec);
       const estTauSec = Math.max(12, Math.min(42, estAudioSec * 0.1 + 7));
       activeTicker = startSmoothProgressTicker(ctx, jobId, {
         startPct: 28,

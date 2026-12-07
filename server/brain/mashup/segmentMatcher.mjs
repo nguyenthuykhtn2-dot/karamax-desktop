@@ -1129,6 +1129,48 @@ function alignMashupWithWhisper(candidatePool, whisperLines, defaultRole = "Nam"
     }
     return false;
   };
+  const catalogIsPredominantlyVi = catalog.length > 0 && catalog.every((c) => isVietnameseText(c.officialLines.map((l) => l.text).join(" ")));
+  const catalogAsciiTokens = /* @__PURE__ */ new Set();
+  if (catalogIsPredominantlyVi) {
+    for (const c of catalog) {
+      for (const ln of c.officialLines || []) {
+        const ms = String(ln.text || "").toLowerCase().match(/[a-z]+(?:'[a-z]+)?/g);
+        if (ms) {
+          for (const tk of ms) catalogAsciiTokens.add(tk);
+        }
+      }
+    }
+  }
+  const EN_HALLUCINATION_WORDS = /* @__PURE__ */ new Set([
+    "you", "can", "have", "i'm", "im", "don't", "dont", "it's", "its", "thank", "thanks",
+    "okay", "ok", "sorry", "good", "funny", "the", "and", "for", "with", "this", "that",
+    "are", "was", "were", "all", "night", "like", "what", "just", "know", "please",
+    "subscribe", "watching", "think", "feel", "want", "need", "your", "here", "there",
+    "we're", "you're", "can't", "won't", "really", "case", "bad", "if", "not", "been",
+    "because", "something", "nothing", "very", "much", "about", "would", "could", "should",
+    "they", "them", "their", "when", "where", "from", "into", "going", "actually", "alright"
+  ]);
+  const VI_DIAC_RE = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
+  const EN_PHONOTACTICS_RE = /[fjzw]|['’][a-z]+|(?:ll|ss|tt|rr|ck|sh|wh)/i;
+  const isEnglishHallucinationOnViPool = (text) => {
+    if (!catalogIsPredominantlyVi || isCloudAsr) return false;
+    const t = String(text || "").trim();
+    if (!t) return false;
+    const rawToks = t.split(/\s+/).map((w) => w.replace(/^[^a-zA-Z\u00C0-\u1EF9']+|[^a-zA-Z\u00C0-\u1EF9']+$/g, "")).filter(Boolean);
+    if (rawToks.length < 2) return false;
+    let enHits = 0;
+    let hasContraction = false;
+    for (const w of rawToks) {
+      if (VI_DIAC_RE.test(w)) continue;
+      const low = w.toLowerCase().replace(/’/g, "'");
+      if (catalogAsciiTokens.has(low)) continue;
+      if (EN_HALLUCINATION_WORDS.has(low) || (low.length >= 3 && EN_PHONOTACTICS_RE.test(low))) {
+        enHits++;
+        if (low.includes("'")) hasContraction = true;
+      }
+    }
+    return enHits >= 3 || (enHits >= 2 && (hasContraction || enHits / rawToks.length >= 0.35));
+  };
   const flushExtraRun = (startIdx, endIdx) => {
     const slice = acousticWords.slice(startIdx, endIdx + 1);
     const strictSingleCustom = isCustomLyricsPool && !isMultiSongCustom && !isCloudAsr;
@@ -1145,6 +1187,7 @@ function alignMashupWithWhisper(candidatePool, whisperLines, defaultRole = "Nam"
     }
     const joined = slice.map((w) => w.text).join(" ");
     if (WHISPER_HALLUCINATION_RE.test(joined)) return;
+    if (isEnglishHallucinationOnViPool(joined)) return;
     if (slice[slice.length - 1].endTime < matchedRangeStart - 25) return;
     if (slice[0].startTime > matchedRangeEnd + 35) return;
     if (slice.length <= 14) {
@@ -1180,6 +1223,7 @@ function alignMashupWithWhisper(candidatePool, whisperLines, defaultRole = "Nam"
     for (const sub of subLines) {
       if (sub.length < 2 || looksLikePureDjStutter(sub)) continue;
       if (isWhisperHyphenOrVocalizationGibberish(sub)) continue;
+      if (isEnglishHallucinationOnViPool(sub.map((w) => w.text).join(" "))) continue;
       if (isMashupDjStutterOrDropChop(sub, slice.length)) continue;
       const st = sub[0].startTime;
       const et = sub[sub.length - 1].endTime;

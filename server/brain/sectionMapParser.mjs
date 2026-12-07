@@ -2,7 +2,7 @@ import { stripChordNotationFromText } from "../../shared/chordCleaner.mjs";
 import { isWhisperHyphenOrVocalizationGibberish } from "../../shared/textGuards.mjs";
 import { computeSemanticSplitRanges } from "../../shared/vietnameseLyricSplitter.mjs";
 import { capitalizeFirstChar, hasCjkText, tokenizeLyricWords } from "../local/subtitles.mjs";
-import { ONSET_CONFUSABLES, WHISPER_HALLUCINATION_RE, decomposeViSyllable, isViPhoneticCodaConfusion, normalizeEnglishSingingToken, normalizeVi, normalizedLevenshteinSim, parseLrcLines } from "./alignerCommon.mjs";
+import { ONSET_CONFUSABLES, WHISPER_HALLUCINATION_RE, decomposeViSyllable, isViPhoneticCodaConfusion, normalizeEnglishSingingToken, normalizeVi, normalizedLevenshteinSim, parseLrcLines, splitPlainOfficialLines } from "./alignerCommon.mjs";
 import { fetchLoiNhacSong, fetchSingleSongCandidatePool } from "./loiNhacSong.mjs";
 import { fetchLRCLIB, fetchLyricsVn, sanitizeOnlineLyricLine } from "./lyricsAligner.mjs";
 import { LrclibCache } from "./lyricsCache.mjs";
@@ -92,31 +92,42 @@ function buildPhraseSpotterCandidates(pool) {
       const txt = (item.text || "").trim();
       const words = txt.split(/\s+/).filter(Boolean);
       if (words.length < 2) continue;
-      const baseIdx = lineIdx++;
-      pushCand(txt, baseIdx);
       const formatSubClause = (rawSub) => {
         const t = String(rawSub || "").replace(/^[,;.\-–—\s]+|[,;\-–—\s]+$/g, "").trim();
         return t ? t.charAt(0).toUpperCase() + t.slice(1) : "";
       };
-      if (words.length > 7) {
-        const ranges = computeSemanticSplitRanges(
-          words.map((w) => ({ text: w })),
-          7
-        );
-        if (ranges.length >= 2) {
-          for (const [a, b] of ranges) {
-            const sub = formatSubClause(words.slice(a, b).join(" "));
-            if (b - a >= 4 && sub) pushCand(sub, baseIdx);
+      // Align spotter primary lines 1-to-1 with prepareUniqueSongCatalog's splitPlainOfficialLines(9, 11)
+      // so 12-16 word double-clause pasted lines become separate first-class lines (NOT penalized as isSubClause!)
+      // and never split across clause boundaries (e.g. dangling subject "ta"!).
+      const primaryChunks = splitPlainOfficialLines([item], 9, 11)
+        .map((ch) => formatSubClause(ch.text))
+        .filter(Boolean);
+      const chunkPool = primaryChunks.length >= 2 ? primaryChunks : [txt];
+      for (const chTxt of chunkPool) {
+        const chWords = chTxt.split(/\s+/).filter(Boolean);
+        if (chWords.length < 2) continue;
+        const chIdx = lineIdx++;
+        pushCand(chTxt, chIdx);
+        if (chWords.length > 7) {
+          const ranges = computeSemanticSplitRanges(
+            chWords.map((w) => ({ text: w })),
+            7
+          );
+          if (ranges.length >= 2) {
+            for (const [a, b] of ranges) {
+              const sub = formatSubClause(chWords.slice(a, b).join(" "));
+              if (b - a >= 4 && sub) pushCand(sub, chIdx);
+            }
           }
         }
-      }
-      if (words.length >= 6 && /[,;…]|\.{2,}|\s[—–-]\s/.test(txt)) {
-        const clauses = txt.split(/(?:[,;…]|\.{2,}|\s+[—–-]\s+)/).map((c) => formatSubClause(c)).filter(Boolean);
-        if (clauses.length >= 2) {
-          for (const cl of clauses) {
-            const cw = cl.split(/\s+/).filter(Boolean);
-            if (cw.length >= 4 && cw.length < words.length) {
-              pushCand(cl, baseIdx);
+        if (chWords.length >= 6 && /[,;…]|\.{2,}|\s[—–-]\s/.test(chTxt)) {
+          const clauses = chTxt.split(/(?:[,;…]|\.{2,}|\s+[—–-]\s+)/).map((c) => formatSubClause(c)).filter(Boolean);
+          if (clauses.length >= 2) {
+            for (const cl of clauses) {
+              const cw = cl.split(/\s+/).filter(Boolean);
+              if (cw.length >= 4 && cw.length < chWords.length) {
+                pushCand(cl, chIdx);
+              }
             }
           }
         }
@@ -161,12 +172,32 @@ function mergeRecoveredLinesIntoTimeline(existingLines, recoveredLines) {
         if (nearestGap >= 4.0) continue;
       }
     }
+    const recLlr = typeof rec.acousticLlr === "number" ? rec.acousticLlr : -9;
+    const recPsim = typeof rec.phoneticSim === "number" ? rec.phoneticSim : 0;
+    const highConfFullRec = recWc >= 5 && (
+      (recLlr >= -0.65 && recPsim >= 0.25) ||
+      (recLlr >= -0.85 && recPsim >= 0.42)
+    );
+    const maxEdgeOv = 0.95;
+    const trimQueue = [];
     const conflictsOfficial = base.some((ex) => {
       if (ex._isWhisperFallback) return false;
       const ov = Math.min(rEt, ex.endTime) - Math.max(rSt, ex.startTime);
       if (ov > 0) {
-        const minDur = Math.max(0.25, Math.min(recDur, ex.endTime - ex.startTime));
-        if (ov / minDur >= 0.35) return true;
+        const exDur = Math.max(0.25, ex.endTime - ex.startTime);
+        const minDur = Math.max(0.25, Math.min(recDur, exDur));
+        const isMildEdgeTrim =
+          highConfFullRec &&
+          ov <= maxEdgeOv &&
+          ov / recDur < 0.52 &&
+          ov / exDur < 0.38 &&
+          exDur - ov >= 0.60 &&
+          ((ex.startTime < rSt && ex.endTime <= rSt + maxEdgeOv) || (ex.endTime > rEt && ex.startTime >= rEt - maxEdgeOv));
+        if (isMildEdgeTrim) {
+          trimQueue.push(ex);
+        } else if (ov / minDur >= 0.35) {
+          return true;
+        }
       }
       // Prevent accidental back-to-back duplicate insertion of the exact same official line during hole recovery
       const exNorm = normalizeVi(ex.text);
@@ -195,6 +226,37 @@ function mergeRecoveredLinesIntoTimeline(existingLines, recoveredLines) {
       return false;
     });
     if (conflictsAccepted) continue;
+    for (const ex of trimQueue) {
+      if (ex.startTime < rSt && ex.endTime > rSt - 0.04) {
+        const oldStart = ex.startTime;
+        const oldEnd = ex.endTime;
+        const newEnd = Number(Math.max(oldStart + 0.35, rSt - 0.05).toFixed(3));
+        ex.endTime = newEnd;
+        if (Array.isArray(ex.syllables) && ex.syllables.length > 0 && ex.syllables.some((s) => s.endTime > newEnd + 0.02)) {
+          const scale = Math.max(0.1, newEnd - oldStart) / Math.max(0.1, oldEnd - oldStart);
+          ex.syllables = ex.syllables.map((s) => {
+            const sSt = Number((oldStart + (s.startTime - oldStart) * scale).toFixed(3));
+            const sEt = Number(Math.max(sSt + 0.05, oldStart + (s.endTime - oldStart) * scale).toFixed(3));
+            return { ...s, startTime: sSt, endTime: sEt, durationCs: Math.max(5, Math.round((sEt - sSt) * 100)) };
+          });
+        }
+      } else if (ex.endTime > rEt && ex.startTime < rEt + 0.04) {
+        const oldStart = ex.startTime;
+        const oldEnd = ex.endTime;
+        const newStart = Number(Math.min(oldEnd - 0.35, rEt + 0.05).toFixed(3));
+        if (newStart > oldStart) {
+          ex.startTime = newStart;
+          if (Array.isArray(ex.syllables) && ex.syllables.length > 0 && ex.syllables.some((s) => s.startTime < newStart - 0.02)) {
+            const scale = Math.max(0.1, oldEnd - newStart) / Math.max(0.1, oldEnd - oldStart);
+            ex.syllables = ex.syllables.map((s) => {
+              const sSt = Number((newStart + (s.startTime - oldStart) * scale).toFixed(3));
+              const sEt = Number(Math.max(sSt + 0.05, newStart + (s.endTime - oldStart) * scale).toFixed(3));
+              return { ...s, startTime: sSt, endTime: sEt, durationCs: Math.max(5, Math.round((sEt - sSt) * 100)) };
+            });
+          }
+        }
+      }
+    }
     accepted.push({ ...rec, _isWhisperFallback: false });
   }
   if (accepted.length === 0) {

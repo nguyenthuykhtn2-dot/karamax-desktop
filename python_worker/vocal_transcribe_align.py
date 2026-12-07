@@ -689,11 +689,76 @@ def is_vocalization_or_hyphen_gibberish(words: List[Dict[str, Any]]) -> bool:
     return False
 
 
-def is_hallucinated_segment(seg_text: str) -> bool:
+_EN_HALLUCINATION_WORDS = {
+    "you", "can", "have", "i'm", "im", "don't", "dont", "it's", "its", "thank", "thanks",
+    "okay", "ok", "sorry", "good", "funny", "the", "and", "for", "with", "this", "that",
+    "are", "was", "were", "all", "night", "like", "what", "just", "know", "please",
+    "subscribe", "watching", "think", "feel", "want", "need", "your", "here", "there",
+    "they", "them", "from", "into", "about", "would", "could", "should", "very", "much",
+    "right", "now", "well", "yeah", "yes", "hello", "bye", "morning", "everyone",
+    "we're", "you're", "can't", "won't", "didn't", "isn't", "aren't", "that's", "there's",
+    "really", "case", "bad", "if", "not", "been", "because", "something", "nothing",
+    "going", "actually", "probably", "alright", "when", "where", "their", "so", "no", "we",
+}
+_EN_STRONG_HALLUCINATION_WORDS = {
+    "don't", "i'm", "we're", "it's", "you're", "can't", "won't", "didn't", "isn't", "aren't",
+    "haven't", "hasn't", "wasn't", "weren't", "that's", "there's", "let's",
+    "know", "have", "really", "here", "there", "case", "okay", "because", "would", "could",
+    "should", "something", "nothing", "everyone", "watching", "subscribe", "funny", "thank",
+    "thanks", "this", "that", "they", "them", "their", "were", "been", "just", "if", "not",
+    "very", "much", "about", "think", "bad", "good", "you", "can", "what", "when", "where",
+    "with", "from", "into", "your", "sorry", "please", "actually", "probably", "alright", "going",
+}
+_EN_PHANTOM_PHRASES_RE = re.compile(
+    r"\b(?:thank\s+you|you\s+can\s+have|i['’]?m\s+(?:okay|ok|sorry|good|fine)|i\s+don['’]?t\s+think|don['’]?t\s+\S*\s*know\s+if|know\s+if\s+(?:you|i['’]?m)|have\s+no\s+case|we['’]?re\s+really\s+here|it['’]?s\s+funny|all\s+night\s+with\s+me|thanks\s+for)\b",
+    re.IGNORECASE,
+)
+_VI_DIACRITIC_RE = re.compile(r"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]", re.IGNORECASE)
+
+
+def is_english_hallucination_on_vi(seg_text: str, language: Optional[str]) -> bool:
+    """Detect pure-ASCII or mixed English+Vietnamese Whisper singing hallucinations on a Vietnamese song."""
+    if str(language or "").strip().lower() != "vi":
+        return False
+    txt = (seg_text or "").strip()
+    if not txt:
+        return False
+    if _EN_PHANTOM_PHRASES_RE.search(txt):
+        return True
+    raw_words = [w.strip(".,!?;:\"'()[]") for w in re.split(r"\s+", txt) if w.strip(".,!?;:\"'()[]")]
+    if len(raw_words) < 2:
+        return False
+    # Mixed English+Vietnamese code-switching hallucination (e.g. "don't Một know if i'm mình not",
+    # "lấy nhau so bad we're really here"): never trips on normal pop loanwords ("baby", "chill", "love you")
+    strong_en = 0
+    has_contraction = False
+    for rw in raw_words:
+        if _VI_DIACRITIC_RE.search(rw):
+            continue
+        low = rw.lower().replace("’", "'")
+        if low in _EN_STRONG_HALLUCINATION_WORDS:
+            strong_en += 1
+            if "'" in low:
+                has_contraction = True
+    if strong_en >= 3 or (strong_en >= 2 and (has_contraction or (strong_en / float(len(raw_words))) >= 0.35)):
+        return True
+    if _VI_DIACRITIC_RE.search(txt):
+        return False
+    if not all(ord(ch) < 128 or ch in "’‘“”–—…" for ch in txt):
+        return False
+    toks = re.findall(r"[a-zA-Z]+(?:['’][a-zA-Z]+)?", txt.lower())
+    if len(toks) < 2:
+        return False
+    hits = sum(1 for t in toks if t.replace("’", "'") in _EN_HALLUCINATION_WORDS)
+    return (hits / float(len(toks))) >= 0.60
+
+
+def is_hallucinated_segment(seg_text: str, language: Optional[str] = None) -> bool:
     return (
         bool(HALLUCINATION_RE.search(seg_text or ""))
         or is_repetitive_loop_segment(seg_text)
         or is_latin_ext_b_ipa_hallucination(seg_text)
+        or is_english_hallucination_on_vi(seg_text, language)
     )
 
 
@@ -1470,9 +1535,10 @@ def _run_whisper_transcribe(
     eff_hotwords = None if is_custom_singing else hotwords
 
     # Skip slow 32-layer Python cross-attention DTW (`word_timestamps=True` takes 3x longer!) on CPU INT8
-    # and on GPU [NT 30K] (where cached FP16 Wav2Vec2-VN CTC snaps every word to ±14ms in <1s!).
+    # and on GPU [NT 30K] (where cached FP16 Wav2Vec2-VN CTC snaps every word to ±14ms in <1s!),
+    # while keeping full beam_size=5 on GPU so fast remixes never drop lines!
     use_word_ts = not (is_cpu_fast or is_gpu_fast_ctc)
-    eff_beam = 1 if is_cpu_fast else (min(2, int(beam_size or 2)) if is_gpu_fast_ctc else beam_size)
+    eff_beam = 1 if is_cpu_fast else beam_size
     base_kwargs: Dict[str, Any] = {
         "language": language,
         "word_timestamps": use_word_ts,
@@ -1534,8 +1600,7 @@ def transcribe_chunk_with_recovery(
         return [], detected_language
 
     is_cpu_fast = bool(getattr(model, "_karastudio_is_cpu_int8", False))
-    is_gpu_fast_ctc = _use_fast_gpu_ctc_timing(model)
-    eff_beam = (2 if depth == 0 else 1) if (is_cpu_fast or is_gpu_fast_ctc) else 5
+    eff_beam = (2 if depth == 0 else 1) if is_cpu_fast else 5
     eff_temp = ((0.0,) if depth == 0 else (0.0, 0.2)) if is_cpu_fast else ((0.0, 0.2) if depth == 0 else (0.0, 0.2, 0.4))
 
     segments, info = _run_whisper_transcribe(
@@ -1556,11 +1621,11 @@ def transcribe_chunk_with_recovery(
     if lang_out is None and getattr(info, "language_probability", 0.0) >= 0.7 and (reg_end - reg_start) >= 6.0:
         lang_out = info.language
 
-    had_hallucination = any(is_hallucinated_segment(getattr(s, "text", "")) for s in segments)
+    had_hallucination = any(is_hallucinated_segment(getattr(s, "text", ""), lang_out) for s in segments)
     valid_words: List[Dict[str, Any]] = []
     for seg in segments:
         seg_txt = getattr(seg, "text", "") or ""
-        if HALLUCINATION_RE.search(seg_txt) or is_latin_ext_b_ipa_hallucination(seg_txt):
+        if HALLUCINATION_RE.search(seg_txt) or is_latin_ext_b_ipa_hallucination(seg_txt) or is_english_hallucination_on_vi(seg_txt, lang_out):
             had_hallucination = True
             continue
         if not seg.words:
@@ -1604,7 +1669,7 @@ def transcribe_chunk_with_recovery(
         valid_words.extend(cleaned_seg)
 
     dur = reg_end - reg_start
-    max_bisect_depth = 1 if is_cpu_fast else (2 if is_gpu_fast_ctc else 3)
+    max_bisect_depth = 1 if is_cpu_fast else 3
     sparse_word_floor = max(1, int(dur * 0.28)) if is_cpu_fast else max(2, int(dur * 0.55))
     # If hallucination/loop occurred or a >= 4s singing region yielded sparse words, bisect and retry
     if (had_hallucination or len(valid_words) < sparse_word_floor) and dur >= 4.0 and depth < max_bisect_depth:
@@ -1751,7 +1816,7 @@ def transcribe_targeted_holes(
             recovered: List[Dict[str, Any]] = []
             for seg in segs:
                 seg_txt = getattr(seg, "text", "") or ""
-                if is_hallucinated_segment(seg_txt):
+                if is_hallucinated_segment(seg_txt, lang):
                     continue
                 seg_words: List[Dict[str, Any]] = []
                 for rw in (seg.words or []):
@@ -1954,11 +2019,7 @@ def transcribe_and_align(
                     hole_retries = (
                         ((1, (0.0,)),)
                         if (isinstance(model, Qwen3ASRModelAdapter) or is_cpu_hole)
-                        else (
-                            ((2, (0.0, 0.2)),)
-                            if is_gpu_fast_ctc
-                            else ((5, (0.0, 0.2, 0.4)), (3, (0.2, 0.4, 0.6)))
-                        )
+                        else ((5, (0.0, 0.2, 0.4)), (3, (0.2, 0.4, 0.6)))
                     )
                     for retry_beam, retry_temp in hole_retries:
                         segs_list, _ = _run_whisper_transcribe(
