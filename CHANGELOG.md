@@ -4,11 +4,12 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
-## [Unreleased]
+## [1.5.1] - 2026-12-07 (Cập Nhật 1 Chạm Trong Ứng Dụng, Thanh Tiến Trình Chạy Mượt & Vá Độ Chính Xác Mashup)
 
 ### Cải tiến & Sửa lỗi
-- **Chuyển động thanh tiến trình & phần trăm mượt mà (`server/local/cloudTransport.mjs`, `server/local/cloudAlignClient.mjs`, `renderer_addons/progressMotionAddon.js`, `renderer_addons/progressMotionAddon.css`)**: thay mốc tĩnh `28%` khi chờ Karamax Cloud bằng bộ đếm tiến trình theo chặng (`12% → 26% → 28% → 97% → 100%`) kết hợp hiệu ứng thanh chạy đơn sắc chuẩn workstation (`--ks-*`, `tabular-nums`, nhịp thở chấm trạng thái) và bộ đệm phần trăm mượt cho cả tách nhạc, khớp phụ đề và xuất video.
-- **Khắc phục rớt chữ đầu `"Ai"` & lặp câu trên mashup dài (`server/brain/alignerCommon.mjs`, `python_worker/vocal_transcribe_align.py`, `python_worker/ctc_phrase_spotter.py`)**: gỡ `"ai"` khỏi danh sách từ đệm đầu câu, bảo toàn từ đầu câu cho lời người dùng tự dán, bỏ `BatchedInferencePipeline` gây rớt đoạn `8.5s` và giới hạn `right_limit` khi dò bù lỗ hổng.
+- **Cập nhật 1 chạm trong phần mềm**: tự hiện thông báo khi có bản mới — bấm OK là tự tải, xác thực Ed25519 + SHA-256, cài đè giữ nguyên dự án và tự mở lại Karamax.
+- **Thanh tiến trình & phần trăm chạy mượt**: bỏ mốc đứng 28% khi đồng bộ Cloud, thêm hiệu ứng thanh chạy liên tục và nhịp thở chấm trạng thái cho tách nhạc, khớp phụ đề và xuất video.
+- **Khớp lời mashup dài chuẩn xác hơn**: sửa triệt để lỗi mất chữ đầu "Ai" trên lời tự dán và lỗi rớt/lặp đoạn trên mashup nhiều bài.
 
 ---
 

@@ -4,12 +4,32 @@
 //   Ed25519-verified version exists, or opens modal if currentVersion < minClientVersion.
 
 const API_BASE = "http://127.0.0.1:3008";
+const DISMISSED_VER_KEY = "karamax_update_dismissed_ver_v1";
+const PERIODIC_CHECK_MS = 15 * 60 * 1000;
 
 let activeBackdrop = null;
 let uiRefs = null;
 let pollTimer = null;
 let titlebarPill = null;
 let lastSnapshot = null;
+let autoInstallOnReady = false;
+let applyingUpdate = false;
+
+function getDismissedVersion() {
+  try {
+    return window.localStorage.getItem(DISMISSED_VER_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+function setDismissedVersion(ver) {
+  try {
+    if (ver) window.localStorage.setItem(DISMISSED_VER_KEY, String(ver));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function el(tag, className = "", text = "") {
   const node = document.createElement(tag);
@@ -57,13 +77,53 @@ function startPolling() {
   }, 600);
 }
 
-function closeModal() {
+function closeModal(rememberDismiss = false) {
   stopPolling();
+  if (rememberDismiss && lastSnapshot?.check?.updateAvailable && !lastSnapshot?.check?.updateRequired) {
+    setDismissedVersion(lastSnapshot.check.latestVersion);
+  }
   if (activeBackdrop && activeBackdrop.parentNode) {
     activeBackdrop.parentNode.removeChild(activeBackdrop);
   }
   activeBackdrop = null;
   uiRefs = null;
+}
+
+async function triggerApplyUpdate() {
+  if (applyingUpdate) return;
+  applyingUpdate = true;
+  autoInstallOnReady = false;
+  if (uiRefs) {
+    uiRefs.applyBtn.disabled = true;
+    uiRefs.downloadBtn.disabled = true;
+    uiRefs.closeFootBtn.disabled = true;
+    uiRefs.alert.style.display = "block";
+    uiRefs.alert.className = "kmx-upd-alert is-ok";
+    uiRefs.alert.textContent = "Đã xác thực xong — đang tự động cài đặt bản mới & mở lại Karamax...";
+  }
+  const res = await apiJson("/api/updates/apply", {
+    method: "POST",
+    body: { silent: true, autoLaunch: true }
+  });
+  if (!res.ok) {
+    applyingUpdate = false;
+    if (uiRefs) {
+      uiRefs.applyBtn.disabled = false;
+      uiRefs.closeFootBtn.disabled = false;
+      uiRefs.alert.style.display = "block";
+      uiRefs.alert.className = "kmx-upd-alert is-err";
+      uiRefs.alert.textContent = res.data?.error || "Không thể khởi chạy bộ cài đặt.";
+    }
+    return;
+  }
+  // Belt-and-suspenders graceful close if utilityProcess parentPort hasn't closed window yet
+  setTimeout(() => {
+    try {
+      window.electronAPI?.closeWindow?.();
+    } catch {
+      // ignore
+    }
+  }, 800);
 }
 
 function syncTitlebarPill(snap) {
@@ -147,11 +207,13 @@ function paintModal(snap) {
   } else if (isReady) {
     uiRefs.alert.style.display = "block";
     uiRefs.alert.className = "kmx-upd-alert is-ok";
-    uiRefs.alert.textContent = `Đã xác thực toàn vẹn Ed25519 + SHA-256 (${(dl.verifiedSha256 || "").slice(0, 14)}...). Sẵn sàng cài đè mà không mất dữ liệu dự án.`;
+    uiRefs.alert.textContent = applyingUpdate || autoInstallOnReady
+      ? `Đã xác thực toàn vẹn Ed25519 + SHA-256 — đang tự động cài đặt & mở lại Karamax v${chk.latestVersion}...`
+      : `Đã xác thực toàn vẹn Ed25519 + SHA-256 (${(dl.verifiedSha256 || "").slice(0, 14)}...). Sẵn sàng cài đè mà không mất dữ liệu dự án.`;
   } else if (chk.reachable && chk.signatureVerified && !chk.updateAvailable) {
     uiRefs.alert.style.display = "block";
     uiRefs.alert.className = "kmx-upd-alert is-ok";
-    uiRefs.alert.textContent = `Karamax v${curVer} đang là phiên bản mới nhất. Tầng 1 (Cloud AI [NT 30K] & Mẫu VIP) luôn tự động cập nhật trực tuyến.`;
+    uiRefs.alert.textContent = `Karamax v${curVer} đang là phiên bản mới nhất. AI Cloud & Mẫu VIP luôn tự động cập nhật trực tuyến.`;
   } else if (!chk.reachable && chk.error) {
     uiRefs.alert.style.display = "block";
     uiRefs.alert.className = "kmx-upd-alert";
@@ -166,7 +228,7 @@ function paintModal(snap) {
   if (showProg) {
     const pct = Math.max(0, Math.min(100, Number(dl.percent) || 0));
     uiRefs.fill.style.width = `${pct}%`;
-    uiRefs.fill.className = `kmx-upd-fill ${isReady ? "is-ok" : isPaused ? "is-warn" : ""}`;
+    uiRefs.fill.className = `kmx-upd-fill ${isReady ? "is-ok" : isPaused ? "is-warn" : "is-active"}`;
     uiRefs.progressTitle.textContent = dl.message || `Đang tải ${dl.fileName || "bản cập nhật"}...`;
     const meta = [
       dl.totalBytes > 0 ? `${fmtBytes(dl.downloadedBytes)} / ${fmtBytes(dl.totalBytes)}` : "",
@@ -180,14 +242,21 @@ function paintModal(snap) {
   // Buttons
   const canDownload = Boolean(chk.signatureVerified && (chk.updateAvailable || chk.updateRequired) && !isBusy && !isReady);
   uiRefs.downloadBtn.style.display = canDownload ? "inline-flex" : "none";
-  uiRefs.downloadBtn.textContent = isPaused ? "Tiếp tục tải" : `Tải v${chk.latestVersion || ""}`;
+  uiRefs.downloadBtn.textContent = isPaused ? "Tiếp tục cập nhật" : `OK — Cập nhật v${chk.latestVersion || ""}`;
   uiRefs.pauseBtn.style.display = isBusy && dl.state === "downloading" ? "inline-flex" : "none";
   uiRefs.cancelBtn.style.display = isBusy || isPaused ? "inline-flex" : "none";
-  uiRefs.applyBtn.style.display = isReady ? "inline-flex" : "none";
-  uiRefs.checkBtn.disabled = isBusy;
+  uiRefs.applyBtn.style.display = isReady && !applyingUpdate ? "inline-flex" : "none";
+  uiRefs.closeFootBtn.textContent = chk.updateAvailable && !isBusy && !isReady ? "Để sau" : "Đóng";
+  uiRefs.checkBtn.disabled = isBusy || applyingUpdate;
 
   if (isBusy) startPolling();
   else stopPolling();
+
+  if (isReady && autoInstallOnReady && !applyingUpdate) {
+    setTimeout(() => {
+      void triggerApplyUpdate();
+    }, 500);
+  }
 }
 
 async function refreshStatus(runRemoteCheck = false) {
@@ -210,7 +279,7 @@ async function openUpdateModal(runCheck = true) {
   backdrop.setAttribute("role", "dialog");
   backdrop.setAttribute("aria-modal", "true");
   backdrop.addEventListener("click", (ev) => {
-    if (ev.target === backdrop) closeModal();
+    if (ev.target === backdrop) closeModal(true);
   });
 
   const modal = el("div", "kmx-upd-modal");
@@ -220,7 +289,7 @@ async function openUpdateModal(runCheck = true) {
   title.appendChild(badge);
   const closeBtn = el("button", "kmx-upd-close", "×");
   closeBtn.type = "button";
-  closeBtn.addEventListener("click", closeModal);
+  closeBtn.addEventListener("click", () => closeModal(true));
   head.appendChild(title);
   head.appendChild(closeBtn);
   modal.appendChild(head);
@@ -274,12 +343,13 @@ async function openUpdateModal(runCheck = true) {
   const actions = el("div", "kmx-upd-actions");
   const closeFootBtn = el("button", "kmx-upd-btn", "Đóng");
   closeFootBtn.type = "button";
-  closeFootBtn.addEventListener("click", closeModal);
+  closeFootBtn.addEventListener("click", () => closeModal(true));
 
   const pauseBtn = el("button", "kmx-upd-btn", "Tạm dừng");
   pauseBtn.type = "button";
   pauseBtn.style.display = "none";
   pauseBtn.addEventListener("click", async () => {
+    autoInstallOnReady = false;
     await apiJson("/api/updates/pause", { method: "POST" });
     await refreshStatus(false);
   });
@@ -288,33 +358,29 @@ async function openUpdateModal(runCheck = true) {
   cancelBtn.type = "button";
   cancelBtn.style.display = "none";
   cancelBtn.addEventListener("click", async () => {
+    autoInstallOnReady = false;
     await apiJson("/api/updates/cancel", { method: "POST" });
     await refreshStatus(false);
   });
 
-  const downloadBtn = el("button", "kmx-upd-btn kmx-upd-btn-primary", "Tải bản mới");
+  const downloadBtn = el("button", "kmx-upd-btn kmx-upd-btn-primary", "OK — Cập nhật ngay");
   downloadBtn.type = "button";
   downloadBtn.style.display = "none";
   downloadBtn.addEventListener("click", async () => {
+    autoInstallOnReady = true;
     downloadBtn.disabled = true;
     const res = await apiJson("/api/updates/download", { method: "POST" });
     downloadBtn.disabled = false;
     if (res.ok) startPolling();
+    else autoInstallOnReady = false;
     await refreshStatus(false);
   });
 
-  const applyBtn = el("button", "kmx-upd-btn kmx-upd-btn-primary", "Cài đặt & Khởi động lại");
+  const applyBtn = el("button", "kmx-upd-btn kmx-upd-btn-primary", "OK — Cài đặt & Mở lại");
   applyBtn.type = "button";
   applyBtn.style.display = "none";
-  applyBtn.addEventListener("click", async () => {
-    applyBtn.disabled = true;
-    const res = await apiJson("/api/updates/apply", { method: "POST", body: { silent: false } });
-    if (!res.ok) {
-      applyBtn.disabled = false;
-      alert.style.display = "block";
-      alert.className = "kmx-upd-alert is-err";
-      alert.textContent = res.data?.error || "Không thể khởi chạy bộ cài đặt.";
-    }
+  applyBtn.addEventListener("click", () => {
+    void triggerApplyUpdate();
   });
 
   actions.appendChild(closeFootBtn);
@@ -340,6 +406,7 @@ async function openUpdateModal(runCheck = true) {
     fill,
     progressMeta,
     checkBtn,
+    closeFootBtn,
     pauseBtn,
     cancelBtn,
     downloadBtn,
@@ -348,6 +415,19 @@ async function openUpdateModal(runCheck = true) {
 
   if (lastSnapshot && !runCheck) paintModal(lastSnapshot);
   else await refreshStatus(true);
+}
+
+async function runQuietBackgroundCheck() {
+  const snap = await refreshStatus(true);
+  const chk = snap?.check;
+  if (!chk?.signatureVerified) return;
+  if (chk.updateRequired) {
+    await openUpdateModal(false);
+    return;
+  }
+  if (chk.updateAvailable && chk.latestVersion && getDismissedVersion() !== String(chk.latestVersion)) {
+    await openUpdateModal(false);
+  }
 }
 
 function initAutoUpdateAddon() {
@@ -360,7 +440,7 @@ function initAutoUpdateAddon() {
       if (ev.code === "Escape" && activeBackdrop) {
         ev.preventDefault();
         ev.stopPropagation();
-        closeModal();
+        closeModal(true);
       }
     },
     true
@@ -368,17 +448,19 @@ function initAutoUpdateAddon() {
 
   window.__karamaxAutoUpdate = {
     open: () => openUpdateModal(true),
-    close: () => closeModal(),
+    close: () => closeModal(true),
     checkNow: () => refreshStatus(true)
   };
 
-  // Quiet startup check (never blocks boot or interrupts up-to-date users)
-  setTimeout(async () => {
-    const snap = await refreshStatus(true);
-    if (snap?.check?.signatureVerified && snap?.check?.updateRequired) {
-      await openUpdateModal(false);
-    }
+  // Auto-notify users inside Karamax on startup and periodically while running
+  setTimeout(() => {
+    void runQuietBackgroundCheck();
   }, 2400);
+  setInterval(() => {
+    if (!activeBackdrop && !applyingUpdate) {
+      void runQuietBackgroundCheck();
+    }
+  }, PERIODIC_CHECK_MS);
 }
 
 if (document.readyState === "loading") {

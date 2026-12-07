@@ -219,16 +219,33 @@
 .kmx-upd-fill {
   height: 100%;
   width: 0%;
-  background: var(--ks-accent, #2680EB);
-  transition: width 180ms linear;
+  background-color: var(--ks-accent-bright, #4B9CF5);
+  transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.kmx-upd-fill.is-active {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(255, 255, 255, 0.20) 0px,
+    rgba(255, 255, 255, 0.20) 5px,
+    transparent 5px,
+    transparent 10px
+  );
+  background-size: 28.284px 28.284px;
+  animation: kmx-upd-stripes 0.85s linear infinite;
 }
 
 .kmx-upd-fill.is-ok {
-  background: var(--ks-status-ok, #2D9D78);
+  background-color: var(--ks-status-ok, #2D9D78);
 }
 
 .kmx-upd-fill.is-warn {
-  background: var(--ks-status-warn, #D48817);
+  background-color: var(--ks-status-warn, #D48817);
+}
+
+@keyframes kmx-upd-stripes {
+  0% { background-position: 0 0; }
+  100% { background-position: 28.284px 0; }
 }
 
 .kmx-upd-foot {

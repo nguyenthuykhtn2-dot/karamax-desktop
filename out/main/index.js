@@ -340,6 +340,9 @@ async function startBackendServer() {
   serverProc.on("message", (msg) => {
     if (msg && msg.type === "ready") {
       appendBackendLog("main", `Backend utilityProcess ready on port ${msg.port || activePort} (pid=${serverProc?.pid || 0})`);
+    } else if (msg && msg.type === "quit-for-update") {
+      appendBackendLog("main", `Graceful quit requested for auto-update (${msg.targetVersion || "new version"})`);
+      void cleanQuit();
     }
   });
   serverProc.on("exit", (code) => {

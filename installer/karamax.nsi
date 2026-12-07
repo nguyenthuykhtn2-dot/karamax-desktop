@@ -68,14 +68,21 @@ VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 ${APP_PUBLISHER}"
 !insertmacro MUI_LANGUAGE "English"
 
 Var NoShortcuts
+Var AutoRelaunch
 
 Function .onInit
   StrCpy $NoShortcuts "0"
+  StrCpy $AutoRelaunch "0"
   ${GetParameters} $R0
   ClearErrors
   ${GetOptions} $R0 "/NO_SHORTCUTS" $R1
   ${IfNot} ${Errors}
     StrCpy $NoShortcuts "1"
+  ${EndIf}
+  ClearErrors
+  ${GetOptions} $R0 "/AUTO_RELAUNCH" $R1
+  ${IfNot} ${Errors}
+    StrCpy $AutoRelaunch "1"
   ${EndIf}
 
   ${IfNot} ${RunningX64}
@@ -102,6 +109,55 @@ FunctionEnd
 Section "Karamax Core" SecMain
   SectionIn RO
   SetOutPath "$INSTDIR"
+
+  ; Wait cleanly if an existing Karamax.exe is exiting before overwriting files
+  ${If} ${FileExists} "$INSTDIR\${APP_EXE}"
+    DetailPrint "Đang chờ ${APP_NAME} đóng an toàn trước khi cập nhật..."
+    StrCpy $R8 0
+    wait_graceful_unlock:
+      ClearErrors
+      FileOpen $R9 "$INSTDIR\${APP_EXE}" a
+      ${If} ${Errors}
+        IntOp $R8 $R8 + 1
+        ${If} $R8 < 6
+          Sleep 400
+          Goto wait_graceful_unlock
+        ${EndIf}
+        ; Fallback for older versions that did not quit automatically
+        nsExec::Exec 'taskkill /IM "${APP_EXE}" /F'
+        StrCpy $R8 0
+        wait_force_unlock:
+          ClearErrors
+          FileOpen $R9 "$INSTDIR\${APP_EXE}" a
+          ${If} ${Errors}
+            IntOp $R8 $R8 + 1
+            ${If} $R8 < 12
+              Sleep 400
+              Goto wait_force_unlock
+            ${EndIf}
+          ${Else}
+            FileClose $R9
+          ${EndIf}
+      ${Else}
+        FileClose $R9
+      ${EndIf}
+    ; Ensure Electron helper processes also release resources\app.asar
+    ${If} ${FileExists} "$INSTDIR\resources\app.asar"
+      StrCpy $R8 0
+      wait_asar_unlock:
+        ClearErrors
+        FileOpen $R9 "$INSTDIR\resources\app.asar" a
+        ${If} ${Errors}
+          IntOp $R8 $R8 + 1
+          ${If} $R8 < 12
+            Sleep 300
+            Goto wait_asar_unlock
+          ${EndIf}
+        ${Else}
+          FileClose $R9
+        ${EndIf}
+    ${EndIf}
+  ${EndIf}
 
   DetailPrint "Đang sao chép tệp ứng dụng ${APP_NAME}..."
   File /r "${STAGING_DIR}\*.*"
@@ -134,6 +190,11 @@ Section "Karamax Core" SecMain
     CreateShortcut "$SMPROGRAMS\${APP_NAME}\Gỡ cài đặt ${APP_NAME}.lnk" "$INSTDIR\Uninstall.exe" "" "$INSTDIR\Uninstall.exe" 0
     CreateShortcut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0
     WriteRegStr HKCU "${REG_APP_KEY}" "CreatedShortcuts" "1"
+  ${EndIf}
+
+  ${If} $AutoRelaunch == "1"
+    Sleep 300
+    Exec '"$INSTDIR\${APP_EXE}"'
   ${EndIf}
 SectionEnd
 

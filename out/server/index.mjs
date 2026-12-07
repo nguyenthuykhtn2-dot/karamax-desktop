@@ -205,7 +205,7 @@ function getGateDisplayLabel(action) {
 // server/local/licenseGuard.mjs
 var IS_COMMERCIAL = Boolean(false);
 var PINNED_PUBKEY_PEM = true ? "".trim() : "";
-var PINNED_ALLOWED_ORIGINS = "https://api.karamax.vn,http://127.0.0.1:4000,http://localhost:4000" ? "https://api.karamax.vn,http://127.0.0.1:4000,http://localhost:4000".split(",").map((s) => s.trim().toLowerCase()).filter(Boolean) : [];
+var PINNED_ALLOWED_ORIGINS = "https://161-248-146-167.sslip.io,http://161.248.146.167,http://161.248.146.167:4000,https://api.karamax.vn" ? "https://161-248-146-167.sslip.io,http://161.248.146.167,http://161.248.146.167:4000,https://api.karamax.vn".split(",").map((s) => s.trim().toLowerCase()).filter(Boolean) : [];
 function b64uDecode(str) {
   const s = String(str || "");
   const pad = s.length % 4 === 0 ? "" : "=".repeat(4 - s.length % 4);
@@ -570,7 +570,7 @@ function writeFileAtomicUtf8(targetPath, content) {
 
 // server/local/accountStore.mjs
 var IS_COMMERCIAL_STORE = Boolean(false);
-var DEFAULT_COMMERCIAL_CLOUD_URL = "https://api.karamax.vn" ? "https://api.karamax.vn" : "https://api.karamax.vn";
+var DEFAULT_COMMERCIAL_CLOUD_URL = "https://161-248-146-167.sslip.io" ? "https://161-248-146-167.sslip.io" : "https://api.karamax.vn";
 var MAX_CLOCK_ROLLBACK_TOLERANCE_MS = 5 * 60 * 1e3;
 var CLOCK_PERSIST_INTERVAL_MS = 15 * 1e3;
 var MAX_AI_RECEIPT_ENTRIES = 80;
@@ -8959,7 +8959,7 @@ function createAutoUpdater(ctx) {
     }
     return { ok: true, download: { ...downloadState } };
   }
-  async function applyUpdate({ dryRun = false, silent = false } = {}) {
+  async function applyUpdate({ dryRun = false, silent = false, autoLaunch = false } = {}) {
     if (downloadState.state !== "ready" || !downloadState.filePath || !fs15.existsSync(downloadState.filePath)) {
       return { ok: false, code: "NO_VERIFIED_INSTALLER", error: "Chưa có bộ cài đặt hợp lệ sẵn sàng để chạy." };
     }
@@ -8990,24 +8990,37 @@ function createAutoUpdater(ctx) {
         verifiedSha256: liveSha
       };
     }
-    const child = spawn5(downloadState.filePath, silent ? ["/S"] : [], {
+    const spawnArgs = [];
+    if (silent) spawnArgs.push("/S");
+    if (autoLaunch) spawnArgs.push("/AUTO_RELAUNCH");
+    const child = spawn5(downloadState.filePath, spawnArgs, {
       detached: true,
-      windowsHide: false,
+      windowsHide: Boolean(silent),
       stdio: "ignore"
     });
     child.unref();
+    const targetVer = downloadState.targetVersion;
     setTimeout(() => {
       try {
         ctx.terminateAllSubprocesses?.();
       } catch {
       }
+      if (process.parentPort && typeof process.parentPort.postMessage === "function") {
+        try {
+          process.parentPort.postMessage({ type: "quit-for-update", targetVersion: targetVer });
+          return;
+        } catch {
+        }
+      }
       process.exit(0);
-    }, 650).unref();
+    }, 350).unref();
     return {
       ok: true,
       launching: true,
+      silent: Boolean(silent),
+      autoLaunch: Boolean(autoLaunch),
       installerPath: downloadState.filePath,
-      targetVersion: downloadState.targetVersion,
+      targetVersion: targetVer,
       verifiedSha256: liveSha
     };
   }
@@ -9086,7 +9099,8 @@ function createUpdateRouter(ctx) {
     try {
       const dryRun = Boolean(req.body?.dryRun);
       const silent = Boolean(req.body?.silent);
-      const out = await updater.applyUpdate({ dryRun, silent });
+      const autoLaunch = Boolean(req.body?.autoLaunch);
+      const out = await updater.applyUpdate({ dryRun, silent, autoLaunch });
       if (!out.ok) {
         return res.status(400).json(out);
       }

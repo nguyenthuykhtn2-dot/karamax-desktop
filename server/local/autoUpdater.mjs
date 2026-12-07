@@ -374,7 +374,7 @@ export function createAutoUpdater(ctx) {
     return { ok: true, download: { ...downloadState } };
   }
 
-  async function applyUpdate({ dryRun = false, silent = false } = {}) {
+  async function applyUpdate({ dryRun = false, silent = false, autoLaunch = false } = {}) {
     if (downloadState.state !== "ready" || !downloadState.filePath || !fs.existsSync(downloadState.filePath)) {
       return { ok: false, code: "NO_VERIFIED_INSTALLER", error: "Chưa có bộ cài đặt hợp lệ sẵn sàng để chạy." };
     }
@@ -405,23 +405,38 @@ export function createAutoUpdater(ctx) {
       };
     }
 
-    const child = spawn(downloadState.filePath, silent ? ["/S"] : [], {
+    const spawnArgs = [];
+    if (silent) spawnArgs.push("/S");
+    if (autoLaunch) spawnArgs.push("/AUTO_RELAUNCH");
+
+    const child = spawn(downloadState.filePath, spawnArgs, {
       detached: true,
-      windowsHide: false,
+      windowsHide: Boolean(silent),
       stdio: "ignore"
     });
     child.unref();
 
+    const targetVer = downloadState.targetVersion;
     setTimeout(() => {
       try { ctx.terminateAllSubprocesses?.(); } catch {}
+      if (process.parentPort && typeof process.parentPort.postMessage === "function") {
+        try {
+          process.parentPort.postMessage({ type: "quit-for-update", targetVersion: targetVer });
+          return;
+        } catch {
+          // fall through to process.exit
+        }
+      }
       process.exit(0);
-    }, 650).unref();
+    }, 350).unref();
 
     return {
       ok: true,
       launching: true,
+      silent: Boolean(silent),
+      autoLaunch: Boolean(autoLaunch),
       installerPath: downloadState.filePath,
-      targetVersion: downloadState.targetVersion,
+      targetVersion: targetVer,
       verifiedSha256: liveSha
     };
   }

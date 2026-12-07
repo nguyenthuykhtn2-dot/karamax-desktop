@@ -69,7 +69,8 @@ export function createUpdateRouter(ctx) {
     try {
       const dryRun = Boolean(req.body?.dryRun);
       const silent = Boolean(req.body?.silent);
-      const out = await updater.applyUpdate({ dryRun, silent });
+      const autoLaunch = Boolean(req.body?.autoLaunch);
+      const out = await updater.applyUpdate({ dryRun, silent, autoLaunch });
       if (!out.ok) {
         return res.status(400).json(out);
       }
