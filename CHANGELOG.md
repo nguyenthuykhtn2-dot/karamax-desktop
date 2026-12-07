@@ -4,6 +4,18 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.5.0] - 2026-12-07 (GĐ 8: Kiến Trúc Đa-VPS CPU `[NT 30K]` INT8, Khiên Chống Spam 4 Lớp, BYOK Tự Kiểm/Nghe Lại, Gói Pro 99k Không Giới Hạn & Gia Cố Chống Crack)
+
+### Thêm mới & Tối ưu
+- **Động cơ `[NT 30K]` Thuần VPS CPU (`python_worker/ctc_onnx_adapter.py`, `Karamax_CloudServer/scripts/export_ctc_selective_int8.py`, `deploy/Dockerfile.vps-cpu`, `docker-compose.vps.yml`)**: xuất `NT_wav2vec2_vn_30k_ctc` sang `nt30k_ctc_int8_selective.onnx` (`340,5 MB`, bảo toàn FP32 trên 91 node nhạy cảm `feature_extractor` / `feature_projection` / `lm_head`, lệch trung bình `< 0,5ms` so với PyTorch GPU gốc, ép vùng 10s trong `~0,47s` trên 4 nhân CPU) kết hợp `NT_whisper_singing_30k_ct2` `INT8` (~1,2 GB RAM thường trực toàn VPS, loại bỏ 100% chi phí RunPod GPU tính theo giây).
+- **Gói AI Đa Ngữ Công Khai Tùy Chọn Chạy Local (`python_worker/local_multilingual.py`, `server/local/localMultilingualRunner.mjs`, `runtimeProbe.mjs`)**: tách gói `multilingual_turbo` (`Faster-Whisper Large-v3-Turbo` MIT — 99 ngôn ngữ ngoại) chạy trực tiếp trên GPU/CPU máy khách (`0%` tải VPS) và chuẩn hóa dòng qua `/v1/align/postprocess` (`#3`).
+- **Bộ Chia Tải Đa-VPS Song Song & Phân Làn 2 Tầng (`workerBridge.mjs`, `localServer.mjs`, `postprocessRunner.mjs`)**: hỗ trợ ghép `1..N` máy VPS CPU qua mạng LAN nội bộ / Tailscale (`WORKER_URLS`, định tuyến `Least-Busy` + tự động chuyển đổi dự phòng `Zero-Downtime Failover`), tách **Làn Nhanh Vùng Ngắn (`regionQueue`)** độc lập với **Làn Nguyên Bài (`alignQueue`)**, và chuyển `#3 postprocess` chạy trực tiếp trong tiến trình `control_api` (`0ms` HTTP, sửa lỗi `rawLines || lines` & tham số `alignMashupWithWhisper`).
+- **Cắt Audio Vùng ~40 KB & BYOK Tự Kiểm / Nghe Lại (`server/local/cloudTransport.mjs`, `byokRegionHelper.mjs`, `cloudAlignClient.mjs`)**: cắt đúng khoảng `[startTime, endTime]` kèm bù `clipOffsetSec` trên `brainRunner.mjs` (giảm dữ liệu tải lên từ ~1,8 MB xuống ~40–80 KB), mở khóa BYOK ElevenLabs / Gemini cho `transcribe-region` kèm vòng lặp tự đo sóng giọng & nghe bù đoạn hụt (tối đa 2 vòng cứu hộ).
+- **4 Lớp Khiên Giao Thông & Bảng Giá Mềm Pro 99k (`trafficShield.mjs`, `align.mjs`, `authMiddleware.mjs`, `accountPaywallModal.js`)**: tích hợp `In-Flight Lock`, `24h SHA-256 Result Cache` (bấm lại 1.000 lần trả ngay `< 50ms`, `0%` tải CPU), khóa vùng `<= 45s` / `650 KB`, trần chạy lại mỗi bài/ngày, khóa thu hồi thiết bị thực thời `X-Karamax-Device` và cập nhật gói **Karamax Pro 99.000đ/tháng (`249k/3 tháng` · `790k/năm`) — Không giới hạn số bài**.
+- **Gia Cố Chống Crack Thương Mại (`licenseGuard.mjs`, `accountStore.mjs`, `release_integrity.mjs`, `build_release.mjs`, `verify_release.mjs`)**: loại bỏ hoàn toàn `DEV_BYPASS_PRO` & `DEV_NO_AUTH` ở cấp biên dịch, ghim cứng khóa công khai `ED25519_PUBLIC_KEY_PEM` và danh sách tên miền chính thức bên trong `licenseGuard.jsc`, bật Fuse `EnableCookieEncryption=true`, và ký chữ ký số Ed25519 cho `resources/integrity.json` bảo vệ toàn bộ tệp Python nằm ngoài `app.asar` (**8/8 PASS** trên `verify_release.mjs`).
+
+---
+
 ## [1.4.0] - 2026-12-06 (GĐ 7: Cập Nhật Tự Động 3 Tầng Ed25519 + SHA-256, Cưỡng Chế `minClientVersion` & Pipeline Phát Hành)
 
 ### Thêm mới

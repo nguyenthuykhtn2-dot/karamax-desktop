@@ -121,7 +121,9 @@ function createLicenseGuardBytecodePlugin(enableBytecode) {
           'import { loadBytecodeModule } from "./server/local/bytecodeLoader.mjs";',
           'let _cachedGuardMod = null;',
           'function getGuardMod() { if (!_cachedGuardMod) _cachedGuardMod = loadBytecodeModule("licenseGuard.jsc"); return _cachedGuardMod; }',
+          'export function isAllowedCommercialApiUrl(rawUrl) { return getGuardMod().isAllowedCommercialApiUrl(rawUrl); }',
           'export function verifyEd25519SignedToken(token, publicKeyPem) { return getGuardMod().verifyEd25519SignedToken(token, publicKeyPem); }',
+          'export function verifyUnpackedIntegrity(resourcesDir, publicKeyPem) { return getGuardMod().verifyUnpackedIntegrity(resourcesDir, publicKeyPem); }',
           'export function createLicenseGuard(opts) { return getGuardMod().createLicenseGuard(opts); }'
         ].join("\n"),
         resolveDir: APP_ROOT,
@@ -141,6 +143,10 @@ const NODE_EXTERNALS = [
 
 async function runBuild() {
   const indexOut = path.join(serverOutDir, "index.mjs");
+  const isCommercial = target === "client-commercial";
+  const defaultApiUrl = String(process.env.KARAMAX_DEFAULT_API_URL || "https://api.karamax.vn").trim();
+  const allowedOrigins = String(process.env.KARAMAX_ALLOWED_API_ORIGINS || "https://api.karamax.vn,http://127.0.0.1:4000,http://localhost:4000").trim();
+  const pinnedPubKey = String(process.env.KARAMAX_PINNED_PUBKEY || "").trim();
 
   const result = await build({
     entryPoints: [path.join(APP_ROOT, "server", "index.mjs")],
@@ -151,7 +157,14 @@ async function runBuild() {
     target: "node20",
     charset: "utf8",
     metafile: true,
+    minifySyntax: isCommercial,
     external: NODE_EXTERNALS,
+    define: {
+      __KARAMAX_COMMERCIAL__: isCommercial ? "true" : "false",
+      __KARAMAX_DEFAULT_API_URL__: JSON.stringify(defaultApiUrl),
+      __KARAMAX_ALLOWED_API_ORIGINS__: JSON.stringify(allowedOrigins),
+      __KARAMAX_PINNED_PUBKEY__: JSON.stringify(isCommercial ? pinnedPubKey : "")
+    },
     plugins: [
       createAlignRouterVirtualPlugin(target),
       createLicenseGuardBytecodePlugin(target === "client-commercial" && bytecodeGuard),

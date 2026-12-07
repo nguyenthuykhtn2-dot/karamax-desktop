@@ -8,24 +8,32 @@ Tài liệu chuẩn hóa quy trình cập nhật **3 tầng độc lập** cho *
 
 Áp dụng khi nâng cấp model `[NT 30K]`, tinh chỉnh `joint_weights.json`, cải thiện `mashupAligner` / `ctc_common.py`, hoặc thêm Template VIP.
 
-1. Chạy regression AI trên máy nhà (bắt buộc 4/4 = 100.00% PASS):
+1. Chạy regression AI trên máy nhà ở **cả chế độ GPU lẫn chế độ VPS CPU 4 luồng ONNX INT8** (bắt buộc 4/4 = 100.00% PASS):
    ```powershell
    & "$env:LOCALAPPDATA\aitudonghoa\shared_models\python_runtime\python.exe" "J:\AITUDONGHOA.VN\Bypass\KARAOKE MARK\resources\app\python_worker\benchmark_regression.py"
+   $env:KARAMAX_FORCE_CPU = "1"; $env:KARAMAX_CPU_THREADS = "4"
+   & "$env:LOCALAPPDATA\aitudonghoa\shared_models\python_runtime\python.exe" "J:\AITUDONGHOA.VN\Bypass\KARAOKE MARK\resources\app\python_worker\benchmark_regression.py"
+   Remove-Item Env:KARAMAX_FORCE_CPU, Env:KARAMAX_CPU_THREADS -ErrorAction SilentlyContinue
    ```
+   *(Khi cần xuất lại model `NT_wav2vec2_vn_30k_ctc` sang `nt30k_ctc_int8_selective.onnx` `340.5 MB`: chạy `python scripts/export_ctc_selective_int8.py` trong `Karamax_CloudServer`.)*
 2. Đồng bộ sạch não AI sang `Karamax_CloudServer`:
    ```powershell
    node "J:\AITUDONGHOA.VN\Karamax_CloudServer\scripts\sync_brain_from_app.mjs"
    ```
-3. Kiểm thử CloudServer trước khi deploy:
+3. Kiểm thử CloudServer trước khi deploy (bắt buộc 12/12 PASS):
    ```powershell
    Push-Location "J:\AITUDONGHOA.VN\Karamax_CloudServer"
    node test/test_control_api.mjs
    node test/test_web_google_auth.mjs
+   node test/test_v1_4_shield_and_pool.mjs
    Pop-Location
    ```
-4. Đẩy bản mới lên Production:
-   - **Control API:** Deploy `control_api/` (Railway / Fly.io / VPS) với `.env` sản xuất (`DATABASE_URL`, `JWT_SECRET`, `ED25519_PRIVATE_KEY_PEM`, `R2_*`, `SEPAY_API_KEY`, `GOOGLE_CLIENT_*`, `RUNPOD_*`).
-   - **GPU Serverless Worker:** Build & push Docker image từ `gpu_worker/runpod/Dockerfile` và gắn Network Volume chứa `[NT 30K]` + `Qwen3-ForcedAligner-0.6B`.
+4. Đẩy bản mới lên Production (**Cụm Multi-VPS CPU 4–8 Core / 8 GB RAM — 0đ GPU**):
+   - **Đẩy cụm VPS CPU (`deploy/docker-compose.vps.yml` + `deploy/Dockerfile.vps-cpu`):**
+     - Copy thư mục model độc quyền `[NT 30K]` (`NT_whisper_singing_30k_ct2` + `NT_wav2vec2_vn_30k_ctc/nt30k_ctc_int8_selective.onnx`) lên `/opt/karamax/models` trên từng VPS.
+     - Trên **VPS #1** (chạy `control_api` + `vps_worker_1` 4 luồng CPU): `docker compose -f deploy/docker-compose.vps.yml up -d --build`.
+     - Khi mở rộng sang **VPS #2..#N** (4 Core / 8 GB RAM, nối Private LAN hoặc Tailscale): chạy `vps_worker` trên từng node phụ và khai báo `WORKER_URLS=http://vps_worker_1:4100,http://10.0.0.2:4100` trong `.env` của `control_api` (tự động cân bằng tải **Least-Busy** `align=3, region=1`, tách 2 làn `regionQueue` ~1s / `gpuQueue` `Pro > Free` và **Failover 0-downtime** nếu 1 VPS bảo trì).
+   - *(Tùy chọn)* **Burst sang RunPod Serverless khi đột biến lớn:** Đặt `AUTO_BURST_RUNPOD_THRESHOLD=8` kèm `RUNPOD_ENDPOINT_ID` & `RUNPOD_API_KEY` nếu muốn tự xả tràn khi tổng hàng đợi VPS vượt ngưỡng.
 
 ---
 
@@ -57,7 +65,7 @@ Push-Location "J:\AITUDONGHOA.VN\Bypass\KARAOKE MARK\resources\app"
 npm run release -- --from-cloud-env
 Pop-Location
 ```
-Lệnh trên tự động chạy trọn chuỗi: `build:dev` → `build:release` → `verify:release` (7/7) → `build:installer` (NSIS LZMA Solid) → ký **`release_manifest.json`** bằng **Ed25519 Private Key**.
+Lệnh trên tự động chạy trọn chuỗi: `build:dev` → `build:release` (ghim `ED25519_PUBLIC_KEY_PEM` + `PINNED_CLOUD_ORIGINS` vào `licenseGuard.jsc` & ký `resources/integrity.json`) → `verify:release` (**8/8**) → `build:installer` (NSIS LZMA Solid) → ký **`release_manifest.json`** bằng **Ed25519 Private Key**.
 
 ### B. Phát hành Thương mại Rộng rãi (Có USB Token / Cloud Certum EV Code Signing)
 ```powershell

@@ -77,7 +77,7 @@ function walkFiles(dir, base = dir, out = []) {
   return out;
 }
 
-function runSmokeLaunch(exePath, label) {
+function runSmokeLaunch(exePath, label, extraEnv = {}) {
   const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), `kmx_p5_${label}_`));
   const userDataDir = path.join(tmpBase, "userData");
   const outJson = path.join(tmpBase, "smoke.json");
@@ -89,7 +89,8 @@ function runSmokeLaunch(exePath, label) {
         KARASTUDIO_USER_DATA: userDataDir,
         KARASTUDIO_HEADLESS_SMOKE: "1",
         KARASTUDIO_SMOKE_OUT: outJson,
-        PORT: String(3400 + Math.floor(Math.random() * 400))
+        PORT: String(3400 + Math.floor(Math.random() * 400)),
+        ...extraEnv
       },
       encoding: "utf8",
       windowsHide: true,
@@ -134,10 +135,14 @@ async function run() {
   const pyFiles = fs.readdirSync(path.join(UNPACKED_DIR, "python_worker")).sort();
   assert.deepStrictEqual(
     pyFiles,
-    ["local_runtime_utils.py", "mel_band_roformer.py", "onnx_patcher.py", "separate.py"],
+    ["local_multilingual.py", "local_runtime_utils.py", "mel_band_roformer.py", "onnx_patcher.py", "separate.py"],
     `Unexpected python_worker files: ${pyFiles.join(", ")}`
   );
-  console.log(`[1/7 PASS] Zero-Leak Audit: ${diskFiles.length} disk files, ${asarEntries.length} ASAR entries, 0 leaks, 2 locales, 4 local Python files.`);
+  const integrityFile = path.join(RELEASE_DIR, "resources", "integrity.json");
+  assert(fs.existsSync(integrityFile), "Missing Ed25519-signed resources/integrity.json");
+  const intDoc = JSON.parse(fs.readFileSync(integrityFile, "utf8"));
+  assert(typeof intDoc.signedIntegrity === "string" && intDoc.signedIntegrity.split(".").length === 2, "Malformed signedIntegrity token");
+  console.log(`[1/8 PASS] Zero-Leak Audit: ${diskFiles.length} disk files, ${asarEntries.length} ASAR entries, 0 leaks, 2 locales, 5 local Python files, signed integrity.json (${intDoc.fileCount} unpacked files).`);
 
   // 2. V8 Bytecode Guard & Plaintext Brain Absence Audit
   const jscBuf = asar.extractFile(ASAR_PATH, path.join("out", "server", "licenseGuard.jsc"));
@@ -153,6 +158,7 @@ async function run() {
   // 3. Electron Fuses & PE INTEGRITY/ELECTRONASAR Hash Verification
   const wire = await getCurrentFuseWire(STAGED_EXE);
   assert.strictEqual(wire[FuseV1Options.RunAsNode], FuseState.DISABLE, "RunAsNode must be DISABLE");
+  assert.strictEqual(wire[FuseV1Options.EnableCookieEncryption], FuseState.ENABLE, "EnableCookieEncryption must be ENABLE");
   assert.strictEqual(wire[FuseV1Options.EnableNodeOptionsEnvironmentVariable], FuseState.DISABLE, "EnableNodeOptionsEnvironmentVariable must be DISABLE");
   assert.strictEqual(wire[FuseV1Options.EnableNodeCliInspectArguments], FuseState.DISABLE, "EnableNodeCliInspectArguments must be DISABLE");
   assert.strictEqual(wire[FuseV1Options.EnableEmbeddedAsarIntegrityValidation], FuseState.ENABLE, "EnableEmbeddedAsarIntegrityValidation must be ENABLE");
@@ -179,16 +185,21 @@ async function run() {
   assert(!(nodeAttempt.stdout || "").includes("NODE_BREACH_OK"), "SECURITY BREACH: ELECTRON_RUN_AS_NODE=1 executed arbitrary JS!");
   console.log("[4/7 PASS] RunAsNode=false enforced: ELECTRON_RUN_AS_NODE=1 refused to execute JS.");
 
-  // 5. Live Packaged Boot via utilityProcess.fork() + X-App-Token + licenseGuard.jsc 402 Gate
-  const smoke = runSmokeLaunch(STAGED_EXE, "live");
+  // 5. Live Packaged Boot + Dev-Bypass Elimination Verification (KARASTUDIO_DEV_BYPASS_PRO=1 & KARASTUDIO_DEV_NO_AUTH=1 MUST BE IGNORED!)
+  const smoke = runSmokeLaunch(STAGED_EXE, "live", {
+    KARASTUDIO_DEV_BYPASS_PRO: "1",
+    KARASTUDIO_DEV_NO_AUTH: "1"
+  });
   assert(
     smoke.report && smoke.report.ok,
     `Live packaged smoke failed (status=${smoke.status}): report=${JSON.stringify(smoke.report)}\nstderr=${smoke.stderr}\nlog=${smoke.backendLog}`
   );
   assert.strictEqual(smoke.report.asar, true, "App did not boot from app.asar");
   assert(smoke.report.utilityPid > 0, "Backend utilityProcess PID missing");
+  assert.strictEqual(smoke.report.healthNoAuth, 401, "SECURITY BREACH: KARASTUDIO_DEV_NO_AUTH=1 bypassed X-App-Token in commercial build!");
+  assert.strictEqual(smoke.report.proGate4kStatus, 402, "SECURITY BREACH: KARASTUDIO_DEV_BYPASS_PRO=1 bypassed Pro 4K gate in commercial build!");
   console.log(
-    `[5/7 PASS] Live Packaged Boot: asar=true, utilityPid=${smoke.report.utilityPid}, noAuth=${smoke.report.healthNoAuth}, auth=${smoke.report.healthWithAuth}, 4K_gate=${smoke.report.proGate4kStatus}/${smoke.report.proGate4kCode} (via licenseGuard.jsc!).`
+    `[5/8 PASS] Live Packaged Boot & Anti-Bypass: asar=true, utilityPid=${smoke.report.utilityPid}, noAuth=${smoke.report.healthNoAuth} (DEV_NO_AUTH blocked!), 4K_gate=${smoke.report.proGate4kStatus}/${smoke.report.proGate4kCode} (DEV_BYPASS_PRO blocked!).`
   );
 
   // 6. 1-Byte ASAR Header Tamper Rejection Test
@@ -222,9 +233,25 @@ async function run() {
   }
   assert(!(decoyRes.stdout || "").includes("DECOY_APP_BREACH"), "SECURITY BREACH: Decoy resources/app folder was executed!");
   assert(decoyRes.report && decoyRes.report.ok && decoyRes.report.asar === true, "App failed to boot from app.asar when decoy resources/app existed");
-  console.log("[7/7 PASS] OnlyLoadAppFromAsar=true enforced: decoy resources/app/ completely ignored.");
+  console.log("[7/8 PASS] OnlyLoadAppFromAsar=true enforced: decoy resources/app/ completely ignored.");
 
-  console.log("\n=== ALL 7/7 PHASE 5 SECURITY & RELEASE CHECKS PASSED ===");
+  // 8. Unpacked Python Tamper Rejection Test (Ed25519 resources/integrity.json enforced by licenseGuard.jsc!)
+  const unpackedPy = path.join(UNPACKED_DIR, "python_worker", "separate.py");
+  const origPy = fs.readFileSync(unpackedPy);
+  let pyTamperRes;
+  try {
+    fs.writeFileSync(unpackedPy, Buffer.concat([origPy, Buffer.from("\n# tampered\n", "utf8")]));
+    pyTamperRes = runSmokeLaunch(STAGED_EXE, "py_tamper");
+  } finally {
+    fs.writeFileSync(unpackedPy, origPy);
+  }
+  assert(
+    !pyTamperRes.report || !pyTamperRes.report.ok,
+    `SECURITY BREACH: Tampered unpacked separate.py booted cleanly! report=${JSON.stringify(pyTamperRes.report)}`
+  );
+  console.log("[8/8 PASS] Ed25519 Unpacked Integrity enforced: 1-line tampered separate.py blocked at startup.");
+
+  console.log("\n=== ALL 8/8 COMMERCIAL SECURITY & RELEASE CHECKS PASSED ===");
 }
 
 run().catch((err) => {

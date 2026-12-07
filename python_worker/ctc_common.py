@@ -339,9 +339,13 @@ def compute_wav2vec2_emissions_chunked(
                 seg_norm = (seg - float(np.mean(seg))) / seg_std
             else:
                 seg_norm = seg
-            wav_t = torch.from_numpy(seg_norm).unsqueeze(0).to(device)
-            logits = model(wav_t).logits[0].float()
-            log_probs = torch.log_softmax(logits, dim=-1).cpu()
+            if getattr(model, "is_onnx_ctc", False):
+                logits = torch.from_numpy(model.run_logits(seg_norm)).float()
+                log_probs = torch.log_softmax(logits, dim=-1)
+            else:
+                wav_t = torch.from_numpy(seg_norm).unsqueeze(0).to(device)
+                logits = model(wav_t).logits[0].float()
+                log_probs = torch.log_softmax(logits, dim=-1).cpu()
             t_pad = int(log_probs.shape[0])
             pad_len = float(max(1, pad_hi - pad_lo))
             f_lo = int(round(((pos - pad_lo) / pad_len) * t_pad)) if pos > pad_lo else 0
@@ -532,14 +536,28 @@ def load_ctc_backend(
 
         if os.path.isdir(active_vi_repo):
             lbl = str(custom_cfg.get("label") or "Custom-Trained")
-            emit_progress(76, f"⚡ Đang căn chữ ±20ms bằng Wav2Vec2-VN Tự Train [{lbl}] ({device.type.upper()})...")
             vocab_path = str(Path(active_vi_repo) / "vocab.json")
+            from ctc_onnx_adapter import try_load_onnx_ctc_adapter
+
+            onnx_adapter = try_load_onnx_ctc_adapter(active_vi_repo, device.type)
+            if onnx_adapter is not None:
+                emit_progress(
+                    76,
+                    f"⚡ Đang căn chữ ±20ms bằng Wav2Vec2-VN Tự Train [{lbl}] (ONNX-INT8 {onnx_adapter.cpu_threads}T)...",
+                )
+                vocab = json.loads(Path(vocab_path).read_text(encoding="utf-8-sig"))
+                model = onnx_adapter
+            else:
+                emit_progress(76, f"⚡ Đang căn chữ ±20ms bằng Wav2Vec2-VN Tự Train [{lbl}] ({device.type.upper()})...")
+                vocab = json.loads(Path(vocab_path).read_text(encoding="utf-8-sig"))
+                model = Wav2Vec2ForCTC.from_pretrained(active_vi_repo).to(device)
+                model.eval()
         else:
             emit_progress(76, f"Loading Vietnamese Tonal CTC ({active_vi_repo} on {device.type.upper()})...")
             vocab_path = hf_hub_download(repo_id=active_vi_repo, filename="vocab.json")
-        vocab = json.loads(Path(vocab_path).read_text(encoding="utf-8-sig"))
-        model = Wav2Vec2ForCTC.from_pretrained(active_vi_repo).to(device)
-        model.eval()
+            vocab = json.loads(Path(vocab_path).read_text(encoding="utf-8-sig"))
+            model = Wav2Vec2ForCTC.from_pretrained(active_vi_repo).to(device)
+            model.eval()
         raw_pad = getattr(model.config, "pad_token_id", None)
         blank_id = int(
             vocab.get("<pad>", vocab.get("[PAD]", 0)) if raw_pad is None else raw_pad

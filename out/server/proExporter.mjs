@@ -1168,7 +1168,7 @@ export function buildProVideoSpec({
   const cleanAss = cleanFilterFragment(assFilter);
   const alphaAss = ensureAssAlphaOption(cleanAss);
 
-  // Perceptual rate-control preset mapping (CapCut-style VBR-CQ + 2s VBV ceiling)
+  // Perceptual rate-control preset mapping (VBR-CQ + 2s VBV ceiling)
   const highFpsScale = fpsNum >= 50 ? 1.15 : 1.0;
   const presetKey = String(bitratePreset || "recommended").trim().toLowerCase();
   const presetScale = presetKey === "higher" ? 1.4 : presetKey === "lower" ? 0.52 : 0.8;

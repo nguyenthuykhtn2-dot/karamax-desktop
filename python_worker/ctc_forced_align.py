@@ -1483,7 +1483,8 @@ def run_ctc_forced_alignment(
     sr = 16000
 
     total_dur = len(audio) / float(sr)
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    force_cpu = os.environ.get("KARAMAX_FORCE_CPU", "0").strip().lower() in ("1", "true", "yes")
+    device = torch.device("cpu" if force_cpu else ("cuda" if torch.cuda.is_available() else "cpu"))
 
     # Build text sample for language detection across anchored/plain/region/stanzas modes
     lang_probe_lines = list(lines_input or [])

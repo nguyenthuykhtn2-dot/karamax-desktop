@@ -46,7 +46,11 @@ export function renderPaywallModal({ status, gateInfo, onClose, onStripFreeExpor
   const features = Array.isArray(gateInfo?.features) ? gateInfo.features : [];
   const canStrip = Boolean(gateInfo?.canStripToFreeExport && typeof onStripFreeExport === "function");
   const authed = Boolean(status?.authenticated && status?.user);
-  const proPlan = (status?.plans || []).find((p) => p.id === "pro") || { priceMonthVnd: 199000, priceYearVnd: 1690000 };
+  const proPlan = (status?.plans || []).find((p) => p.id === "pro") || {
+    priceMonthVnd: 99000,
+    priceQuarterVnd: 249000,
+    priceYearVnd: 790000
+  };
 
   const { backdrop, modal, body } = makeModalBackdrop(`Mở khóa ${gateLabel}`, "PRO", onClose, true);
 
@@ -91,16 +95,16 @@ export function renderPaywallModal({ status, gateInfo, onClose, onStripFreeExpor
   }
 
   const planSec = el("div", "kmx-ap-section");
-  planSec.appendChild(el("div", "kmx-ap-section-title", "Gói Karamax Pro (2 thiết bị · Offline 7 ngày)"));
+  planSec.appendChild(el("div", "kmx-ap-section-title", "Gói Karamax Pro — Không giới hạn số bài (Offline 7 ngày)"));
   const grid = el("div", "kmx-ap-plans");
   const mCard = el("div", "kmx-ap-plan-card");
   mCard.appendChild(el("span", "kmx-ap-label", "Karamax Pro Tháng"));
-  mCard.appendChild(el("span", "kmx-ap-price", `${formatVnd(proPlan.priceMonthVnd || 199000)} / tháng`));
-  mCard.appendChild(el("span", "kmx-ap-sub", "Xuất 4K 60fps sạch · Adobe · CapCut · Batch"));
+  mCard.appendChild(el("span", "kmx-ap-price", `${formatVnd(proPlan.priceMonthVnd || 99000)} / tháng`));
+  mCard.appendChild(el("span", "kmx-ap-sub", `Không giới hạn số bài · 3 tháng: ${formatVnd(proPlan.priceQuarterVnd || 249000)}`));
   const yCard = el("div", "kmx-ap-plan-card is-highlight");
-  yCard.appendChild(el("span", "kmx-ap-label", "Karamax Pro Năm (Tiết kiệm 30%)"));
-  yCard.appendChild(el("span", "kmx-ap-price", `${formatVnd(proPlan.priceYearVnd || 1690000)} / năm`));
-  yCard.appendChild(el("span", "kmx-ap-sub", "AI Sync không giới hạn · Ưu tiên GPU Cloud"));
+  yCard.appendChild(el("span", "kmx-ap-label", "Karamax Pro Năm (Chỉ ~66k/tháng)"));
+  yCard.appendChild(el("span", "kmx-ap-price", `${formatVnd(proPlan.priceYearVnd || 790000)} / năm`));
+  yCard.appendChild(el("span", "kmx-ap-sub", "Xuất 4K 60fps sạch · Ưu tiên VIP · Canh nhịp CTC ±20ms"));
   grid.appendChild(mCard);
   grid.appendChild(yCard);
   planSec.appendChild(grid);

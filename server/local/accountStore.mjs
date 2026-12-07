@@ -6,7 +6,13 @@ import crypto from "crypto";
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { isAllowedCommercialApiUrl } from "./licenseGuard.mjs";
 import { decryptSecretValue, encryptSecretValue, writeFileAtomicUtf8 } from "./secretStore.mjs";
+
+const IS_COMMERCIAL_STORE = typeof __KARAMAX_COMMERCIAL__ !== "undefined" && Boolean(__KARAMAX_COMMERCIAL__);
+const DEFAULT_COMMERCIAL_CLOUD_URL = typeof __KARAMAX_DEFAULT_API_URL__ === "string" && __KARAMAX_DEFAULT_API_URL__
+  ? __KARAMAX_DEFAULT_API_URL__
+  : "https://api.karamax.vn";
 
 const MAX_CLOCK_ROLLBACK_TOLERANCE_MS = 5 * 60 * 1000;
 const CLOCK_PERSIST_INTERVAL_MS = 15 * 1000;
@@ -121,6 +127,17 @@ export function createAccountStore({ dataRoot, loadConfig }) {
   loadFromDisk();
 
   function getCloudApiUrl() {
+    if (IS_COMMERCIAL_STORE) {
+      if (state.cloudApiUrl && isAllowedCommercialApiUrl(state.cloudApiUrl)) {
+        return state.cloudApiUrl.replace(/\/+$/, "");
+      }
+      const cfg = typeof loadConfig === "function" ? loadConfig() : {};
+      const cfgUrl = String(cfg?.cloudApiUrl || "").trim();
+      if (cfgUrl && isAllowedCommercialApiUrl(cfgUrl)) {
+        return cfgUrl.replace(/\/+$/, "");
+      }
+      return DEFAULT_COMMERCIAL_CLOUD_URL.replace(/\/+$/, "");
+    }
     const envUrl = String(process.env.KARASTUDIO_CLOUD_API_URL || "").trim();
     if (envUrl) return envUrl.replace(/\/+$/, "");
     if (state.cloudApiUrl) return state.cloudApiUrl.replace(/\/+$/, "");
@@ -135,18 +152,24 @@ export function createAccountStore({ dataRoot, loadConfig }) {
     if (clean && !/^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(clean)) {
       throw new Error("URL máy chủ không hợp lệ (cần bắt đầu bằng http:// hoặc https://).");
     }
+    if (IS_COMMERCIAL_STORE && clean && !isAllowedCommercialApiUrl(clean)) {
+      throw new Error("Địa chỉ máy chủ không thuộc hệ thống Karamax chính thức.");
+    }
     state.cloudApiUrl = clean;
     saveToDisk();
     return getCloudApiUrl();
   }
 
   function getEd25519PublicKeyPem() {
-    const envPem = String(process.env.KARASTUDIO_LICENSE_PUBLIC_KEY_PEM || "").replace(/\\n/g, "\n").trim();
-    if (envPem) return envPem;
+    if (!IS_COMMERCIAL_STORE) {
+      const envPem = String(process.env.KARASTUDIO_LICENSE_PUBLIC_KEY_PEM || "").replace(/\\n/g, "\n").trim();
+      if (envPem) return envPem;
+    }
     return String(state.ed25519PublicKeyPem || "").trim();
   }
 
   function setEd25519PublicKeyPem(pem) {
+    if (IS_COMMERCIAL_STORE) return;
     const clean = String(pem || "").replace(/\\n/g, "\n").trim();
     if (clean && clean !== state.ed25519PublicKeyPem) {
       state.ed25519PublicKeyPem = clean;
