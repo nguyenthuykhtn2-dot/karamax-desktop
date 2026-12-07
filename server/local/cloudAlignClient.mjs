@@ -72,60 +72,67 @@ export function createCloudAlignRouter(ctx) {
       let isByokRun = false;
 
       // Branch A1: Customer BYOK (#2) + Automatic Uncovered-Hole Re-Listen -> Cloud #3 Postprocess ($0 Worker CPU!)
-      if (useEleven && elevenKey) {
-        ctx.updateJobProgress(jobId, { lyricsProgress: 18, lyricsMsg: "BYOK: Đang chạy ElevenLabs Scribe bằng khóa của bạn..." });
-        const inferredLang = inferCloudAsrLanguageCode(songHint, `${customLyricsText} ${body.mashupTitlesText || ""}`);
-        const elModel = resolveElevenLabsModel(body.elevenLabsModel || cfg.elevenLabsModel || "scribe_v2");
-        const elRes = await transcribeWithElevenLabsScribe({
-          audioPath: targetAudio,
-          apiKey: elevenKey,
-          model: elModel,
-          languageCode: inferredLang,
-          diarize: true,
-          tempDir: ctx.tempDir,
-          onProgress: (pct, msg) => ctx.updateJobProgress(jobId, { lyricsProgress: pct, lyricsMsg: msg })
-        });
-        if (Array.isArray(elRes?.lines) && elRes.lines.length > 0) {
-          const verified = await verifyAndRescueFullSongByok(ctx, {
+      // Gracefully falls back to Karamax Cloud [NT 30K] if the customer's BYOK key is out of quota / invalid.
+      try {
+        if (useEleven && elevenKey) {
+          ctx.updateJobProgress(jobId, { lyricsProgress: 18, lyricsMsg: "BYOK: Đang chạy ElevenLabs Scribe bằng khóa của bạn..." });
+          const inferredLang = inferCloudAsrLanguageCode(songHint, `${customLyricsText} ${body.mashupTitlesText || ""}`);
+          const elModel = resolveElevenLabsModel(body.elevenLabsModel || cfg.elevenLabsModel || "scribe_v2");
+          const elRes = await transcribeWithElevenLabsScribe({
             audioPath: targetAudio,
-            initialLines: elRes.lines,
-            customLyricsText,
-            songHint,
-            useEleven: true,
-            elevenKey,
-            elevenModel: elModel
+            apiKey: elevenKey,
+            model: elModel,
+            languageCode: inferredLang,
+            diarize: true,
+            tempDir: ctx.tempDir,
+            onProgress: (pct, msg) => ctx.updateJobProgress(jobId, { lyricsProgress: pct, lyricsMsg: msg })
           });
-          localOrByokLines = verified.lines;
-          isByokRun = true;
-          engineLabel = `BYOK ElevenLabs (${elRes.modelUsed || "scribe_v2"})${verified.rescuedHoles > 0 ? ` + bù ${verified.rescuedHoles} đoạn` : ""} + Karamax #3`;
-        }
-      } else if (useGemini && geminiKey && geminiMode === "full") {
-        ctx.updateJobProgress(jobId, { lyricsProgress: 18, lyricsMsg: "BYOK: Đang chạy Gemini Audio bằng khóa của bạn..." });
-        const gemModel = resolveActiveGeminiModel(String(body.geminiModel || cfg.geminiModel || "gemini-flash-latest"));
-        const gemRes = await alignVocalsWithGeminiAudio({
-          vocalsPath: targetAudio,
-          apiKey: geminiKey,
-          model: gemModel,
-          referenceLyrics: customLyricsText.trim() || void 0,
-          pureAcoustic: !customLyricsText.trim(),
-          songHint,
-          tempDir: ctx.tempDir,
-          onProgress: (pct, msg) => ctx.updateJobProgress(jobId, { lyricsProgress: pct, lyricsMsg: msg })
-        });
-        if (Array.isArray(gemRes?.lines) && gemRes.lines.length > 0) {
-          const verified = await verifyAndRescueFullSongByok(ctx, {
-            audioPath: targetAudio,
-            initialLines: gemRes.lines,
-            customLyricsText,
+          if (Array.isArray(elRes?.lines) && elRes.lines.length > 0) {
+            const verified = await verifyAndRescueFullSongByok(ctx, {
+              audioPath: targetAudio,
+              initialLines: elRes.lines,
+              customLyricsText,
+              songHint,
+              useEleven: true,
+              elevenKey,
+              elevenModel: elModel
+            });
+            localOrByokLines = verified.lines;
+            isByokRun = true;
+            engineLabel = `BYOK ElevenLabs (${elRes.modelUsed || "scribe_v2"})${verified.rescuedHoles > 0 ? ` + bù ${verified.rescuedHoles} đoạn` : ""} + Karamax #3`;
+          }
+        } else if (useGemini && geminiKey && geminiMode === "full") {
+          ctx.updateJobProgress(jobId, { lyricsProgress: 18, lyricsMsg: "BYOK: Đang chạy Gemini Audio bằng khóa của bạn..." });
+          const gemModel = resolveActiveGeminiModel(String(body.geminiModel || cfg.geminiModel || "gemini-flash-latest"));
+          const gemRes = await alignVocalsWithGeminiAudio({
+            vocalsPath: targetAudio,
+            apiKey: geminiKey,
+            model: gemModel,
+            referenceLyrics: customLyricsText.trim() || void 0,
+            pureAcoustic: !customLyricsText.trim(),
             songHint,
-            useGemini: true,
-            geminiKey,
-            geminiModel: gemModel
+            tempDir: ctx.tempDir,
+            onProgress: (pct, msg) => ctx.updateJobProgress(jobId, { lyricsProgress: pct, lyricsMsg: msg })
           });
-          localOrByokLines = verified.lines;
-          isByokRun = true;
-          engineLabel = `BYOK Gemini (${gemRes.modelUsed || "gemini"})${verified.rescuedHoles > 0 ? ` + bù ${verified.rescuedHoles} đoạn` : ""} + Karamax #3`;
+          if (Array.isArray(gemRes?.lines) && gemRes.lines.length > 0) {
+            const verified = await verifyAndRescueFullSongByok(ctx, {
+              audioPath: targetAudio,
+              initialLines: gemRes.lines,
+              customLyricsText,
+              songHint,
+              useGemini: true,
+              geminiKey,
+              geminiModel: gemModel
+            });
+            localOrByokLines = verified.lines;
+            isByokRun = true;
+            engineLabel = `BYOK Gemini (${gemRes.modelUsed || "gemini"})${verified.rescuedHoles > 0 ? ` + bù ${verified.rescuedHoles} đoạn` : ""} + Karamax #3`;
+          }
         }
+      } catch (byokErr) {
+        const bMsg = ctx.redactSecretText(byokErr instanceof Error ? byokErr.message : String(byokErr), reqSecrets);
+        console.warn(`[cloudAlignClient] BYOK failed (${bMsg}) -> auto-fallback to Karamax Cloud [NT 30K]`);
+        ctx.updateJobProgress(jobId, { lyricsProgress: 24, lyricsMsg: "Khóa BYOK hết hạn mức/lỗi — tự động chuyển sang Karamax Cloud [NT 30K]..." });
       }
 
       // Branch A2: Optional Local Public Multilingual Pack (99 foreign languages on customer PC -> Cloud #3)
@@ -307,70 +314,74 @@ export function createCloudAlignRouter(ctx) {
       try {
         // Branch R1: BYOK Self-Verify & Auto-Retry on transcribe-region (+ optional 40KB CTC ±20ms snap!)
         if (actionName === "transcribe-region" && hasBoundedWindow && hasActiveByok && targetAudio && fs.existsSync(targetAudio)) {
-          const songHint = String(body.videoTitle || body.fileName || body.songTitle || path.basename(targetAudio)).replace(/\.[^.]+$/, "");
-          const byokOut = await runByokRegionWithSelfVerify(ctx, {
-            targetAudio,
-            startTime: rStart,
-            endTime: rEnd,
-            customLyricsText: String(body.customLyricsText || ""),
-            songHint,
-            prevLineText: String(body.prevLineText || ""),
-            nextLineText: String(body.nextLineText || ""),
-            prevLineEndTime: body.prevLineEndTime,
-            nextLineStartTime: body.nextLineStartTime,
-            role: body.role || "Nam",
-            useEleven,
-            elevenKey,
-            elevenModel: body.elevenLabsModel || cfg.elevenLabsModel || "scribe_v2",
-            useGemini,
-            geminiKey,
-            geminiModel: body.geminiModel || cfg.geminiModel || "gemini-flash-latest"
-          });
-
-          let finalLines = byokOut.lines || [];
-          let engineTag = byokOut.engine;
-          const skipCtc = Boolean(body.cloudFastSkipCtc ?? cfg.cloudFastSkipCtc);
-
-          // Snap word edges ±20ms via Fast Region Lane CTC on VPS CPU (~0.8s, ~40 KB clip!) when requested
-          if (finalLines.length > 0 && body.enableForcedAlign !== false && !skipCtc && (rEnd - rStart) <= MAX_CLOUD_REGION_SEC) {
-            const clip40k = await compressAudioToMp3Base64(targetAudio, ctx.tempDir, {
+          try {
+            const songHint = String(body.videoTitle || body.fileName || body.songTitle || path.basename(targetAudio)).replace(/\.[^.]+$/, "");
+            const byokOut = await runByokRegionWithSelfVerify(ctx, {
+              targetAudio,
               startTime: rStart,
               endTime: rEnd,
-              padLeadSec: 0.5,
-              padTrailSec: 0.5,
-              registerProcess: ctx.registerSubprocess,
-              jobId: body.jobId || null
+              customLyricsText: String(body.customLyricsText || ""),
+              songHint,
+              prevLineText: String(body.prevLineText || ""),
+              nextLineText: String(body.nextLineText || ""),
+              prevLineEndTime: body.prevLineEndTime,
+              nextLineStartTime: body.nextLineStartTime,
+              role: body.role || "Nam",
+              useEleven,
+              elevenKey,
+              elevenModel: body.elevenLabsModel || cfg.elevenLabsModel || "scribe_v2",
+              useGemini,
+              geminiKey,
+              geminiModel: body.geminiModel || cfg.geminiModel || "gemini-flash-latest"
             });
-            const ctcRes = await callCloudJson(ctx, "/v1/align/region", {
-              audioBase64: clip40k.audioBase64,
-              audioFileName: clip40k.audioFileName,
-              options: {
-                action: "realign-region",
+
+            let finalLines = byokOut.lines || [];
+            let engineTag = byokOut.engine;
+            const skipCtc = Boolean(body.cloudFastSkipCtc ?? cfg.cloudFastSkipCtc);
+
+            if (finalLines.length > 0 && body.enableForcedAlign !== false && !skipCtc && (rEnd - rStart) <= MAX_CLOUD_REGION_SEC) {
+              const clip40k = await compressAudioToMp3Base64(targetAudio, ctx.tempDir, {
                 startTime: rStart,
                 endTime: rEnd,
-                clipOffsetSec: clip40k.clipOffsetSec,
-                linesText: finalLines.map((l) => l.text),
-                role: body.role || "Nam",
-                ktvLeadMs: body.ktvLeadMs ?? cfg.ktvLeadMs ?? 15
+                padLeadSec: 0.5,
+                padTrailSec: 0.5,
+                registerProcess: ctx.registerSubprocess,
+                jobId: body.jobId || null
+              });
+              const ctcRes = await callCloudJson(ctx, "/v1/align/region", {
+                audioBase64: clip40k.audioBase64,
+                audioFileName: clip40k.audioFileName,
+                options: {
+                  action: "realign-region",
+                  startTime: rStart,
+                  endTime: rEnd,
+                  clipOffsetSec: clip40k.clipOffsetSec,
+                  linesText: finalLines.map((l) => l.text),
+                  role: body.role || "Nam",
+                  ktvLeadMs: body.ktvLeadMs ?? cfg.ktvLeadMs ?? 15
+                }
+              }, { timeoutMs: 45_000 });
+              const snapped = ctcRes.ok ? (ctcRes.data?.lines || ctcRes.data?.lyricsLines) : null;
+              if (Array.isArray(snapped) && snapped.length > 0) {
+                finalLines = snapped;
+                engineTag = `${engineTag} + CTC ±20ms`;
               }
-            }, { timeoutMs: 45_000 });
-            const snapped = ctcRes.ok ? (ctcRes.data?.lines || ctcRes.data?.lyricsLines) : null;
-            if (Array.isArray(snapped) && snapped.length > 0) {
-              finalLines = snapped;
-              engineTag = `${engineTag} + CTC ±20ms`;
             }
-          }
 
-          return res.json({
-            success: true,
-            ok: true,
-            cloudMode: true,
-            byok: true,
-            engine: engineTag,
-            lines: finalLines,
-            lyricsLines: finalLines,
-            elapsedSeconds: ((Date.now() - t0) / 1000).toFixed(1)
-          });
+            return res.json({
+              success: true,
+              ok: true,
+              cloudMode: true,
+              byok: true,
+              engine: engineTag,
+              lines: finalLines,
+              lyricsLines: finalLines,
+              elapsedSeconds: ((Date.now() - t0) / 1000).toFixed(1)
+            });
+          } catch (byokRegErr) {
+            const bMsg = ctx.redactSecretText(byokRegErr instanceof Error ? byokRegErr.message : String(byokRegErr), reqSecrets);
+            console.warn(`[cloudAlignClient] Region BYOK failed (${bMsg}) -> auto-fallback to Cloud [NT 30K]`);
+          }
         }
 
         // Branch R2: Local Public Multilingual Pack on transcribe-region

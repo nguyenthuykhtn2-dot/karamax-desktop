@@ -865,15 +865,18 @@ def _align_non_timestamped_regions_with_ctc(
         import ctc_common
 
         # Release Qwen3-ASR / PhoWhisper from GPU VRAM before loading CTC so peak VRAM stays lean
-        if model_cache is not None:
-            for k in list(model_cache.keys()):
-                old_m, _ = model_cache.pop(k)
-                unload_asr_model(old_m)
-        else:
-            unload_asr_model(model)
+        # (On pure CPU INT8 workers, keep Whisper warm in RAM so subsequent jobs pay 0s load cost!)
+        if not bool(getattr(model, "_karastudio_is_cpu_int8", False)):
+            if model_cache is not None:
+                for k in list(model_cache.keys()):
+                    old_m, _ = model_cache.pop(k)
+                    unload_asr_model(old_m)
+            else:
+                unload_asr_model(model)
 
-        emit_progress(86, "Đang định vị mốc từng từ Qwen3-ASR bằng CTC (±20ms)...")
-        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        emit_progress(86, "Đang định vị mốc từng từ bằng Wav2Vec2-VN CTC (±20ms)...")
+        force_cpu = os.environ.get("KARAMAX_FORCE_CPU", "0").strip().lower() in ("1", "true", "yes")
+        device = torch.device("cpu" if force_cpu or not torch.cuda.is_available() else "cuda")
         probe_lines = [{"text": " ".join(w["text"] for w in flat_fallback[:40])}]
         engine_tag, ctc_model, vocab, blank_id, tokenizer_fn = ctc_common.load_ctc_backend(
             ctc_engine or "auto", probe_lines, device, use_cache=True
@@ -1320,10 +1323,21 @@ def load_asr_model(model_name: str, cpu_threads: int) -> Tuple[Any, str]:
         compute_type = "float16" if use_cuda else "int8"
         thr_env = os.environ.get("KARAMAX_WHISPER_CPU_THREADS") or os.environ.get("KARAMAX_CPU_THREADS") or ""
         eff_threads = int(thr_env) if thr_env.strip().isdigit() else cpu_threads
+        wrk_env = os.environ.get("KARAMAX_WHISPER_WORKERS", "").strip()
+        eff_workers = (int(wrk_env) if wrk_env.isdigit() else 1) if not use_cuda else 1
         lbl = str(custom_cfg.get("label") or "Custom-Trained")
         emit_progress(28, f"⚡ Đang chép lời bằng Faster-Whisper Tự Train [{lbl}] ({device.upper()} {compute_type})...")
-        model = WhisperModel(custom_w_dir, device=device, compute_type=compute_type, cpu_threads=eff_threads, local_files_only=True)
+        model = WhisperModel(
+            custom_w_dir,
+            device=device,
+            compute_type=compute_type,
+            cpu_threads=eff_threads,
+            num_workers=max(1, eff_workers),
+            local_files_only=True,
+        )
         setattr(model, "_karastudio_is_custom_singing", True)
+        setattr(model, "_karastudio_is_cpu_int8", not use_cuda)
+        setattr(model, "_karastudio_num_workers", max(1, eff_workers))
         return model, f"KaraStudio-Custom-Whisper [{lbl}] ({device.upper()} {compute_type})"
 
     if "av" not in sys.modules:
@@ -1404,6 +1418,7 @@ def _run_whisper_transcribe(
         return list(segs), info
 
     is_custom_singing = bool(getattr(model, "_karastudio_is_custom_singing", False))
+    is_cpu_fast = bool(getattr(model, "_karastudio_is_cpu_int8", False))
     # Custom fine-tuned Singing Whisper models are trained without <|startofprev|> prompt/hotword
     # conditioning. Passing a long lyric hotword list via <|startofprev|> degrades decoding into
     # hotword-soup repetition and early EOS truncation, so disable hotwords/initial_prompt for them.
@@ -1414,14 +1429,17 @@ def _run_whisper_transcribe(
     )
     eff_hotwords = None if is_custom_singing else hotwords
 
+    # On CPU INT8, skip slow 32-layer Python cross-attention DTW (`word_timestamps=True` takes 3x longer!)
+    # and distribute words across 10ms vocal energy inside each segment, then snap ±20ms via cached ONNX CTC!
+    use_word_ts = not is_cpu_fast
     base_kwargs: Dict[str, Any] = {
         "language": language,
-        "word_timestamps": True,
+        "word_timestamps": use_word_ts,
         "initial_prompt": eff_initial_prompt,
         "vad_filter": False,
         "condition_on_previous_text": False,
         "no_speech_threshold": no_speech_threshold,
-        "beam_size": beam_size,
+        "beam_size": 1 if is_cpu_fast else beam_size,
         "temperature": temperature,
         "log_prob_threshold": log_prob_threshold,
         "compression_ratio_threshold": compression_ratio_threshold,
@@ -1433,11 +1451,28 @@ def _run_whisper_transcribe(
         adv_kwargs["hotwords"] = eff_hotwords
     try:
         segs_iter, info = model.transcribe(chunk, **adv_kwargs)
-        return list(segs_iter), info
+        raw_segs = list(segs_iter)
     except TypeError:
         # Fallback if an older faster-whisper build does not accept hotwords/no_repeat_ngram_size
         segs_iter, info = model.transcribe(chunk, **base_kwargs)
-        return list(segs_iter), info
+        raw_segs = list(segs_iter)
+
+    if not use_word_ts and raw_segs:
+        sr = 16000
+        chunk_dur = max(0.1, len(chunk) / float(sr))
+        synth_segs: List[_SimpleSegment] = []
+        for s in raw_segs:
+            clean_txt = (getattr(s, "text", "") or "").strip()
+            toks = [w for w in clean_txt.split() if w]
+            if not toks:
+                continue
+            st_v = max(0.0, min(chunk_dur, float(getattr(s, "start", 0.0) or 0.0)))
+            et_v = max(st_v + 0.12, min(chunk_dur, float(getattr(s, "end", chunk_dur) or chunk_dur)))
+            sub_audio = chunk[int(st_v * sr) : max(int(st_v * sr) + 160, int(et_v * sr))]
+            words = _distribute_words_across_energy(toks, sub_audio, sr, st_v, et_v)
+            synth_segs.append(_SimpleSegment(clean_txt, st_v, et_v, words))
+        return synth_segs, info
+    return raw_segs, info
 
 
 def transcribe_chunk_with_recovery(
@@ -1457,6 +1492,10 @@ def transcribe_chunk_with_recovery(
     if len(chunk) < int(sr * 0.3):
         return [], detected_language
 
+    is_cpu_fast = bool(getattr(model, "_karastudio_is_cpu_int8", False))
+    eff_beam = (2 if depth == 0 else 1) if is_cpu_fast else 5
+    eff_temp = ((0.0,) if depth == 0 else (0.0, 0.2)) if is_cpu_fast else ((0.0, 0.2) if depth == 0 else (0.0, 0.2, 0.4))
+
     segments, info = _run_whisper_transcribe(
         model,
         chunk,
@@ -1465,8 +1504,8 @@ def transcribe_chunk_with_recovery(
         repetition_penalty=(1.05 if depth == 0 else 1.12) if isinstance(model, Qwen3ASRModelAdapter) else (1.15 if depth == 0 else 1.22),
         no_repeat_ngram_size=3,
         no_speech_threshold=0.88 if depth == 0 else 0.95,
-        beam_size=5,
-        temperature=(0.0, 0.2) if depth == 0 else (0.0, 0.2, 0.4),
+        beam_size=eff_beam,
+        temperature=eff_temp,
         log_prob_threshold=-1.0 if depth == 0 else None,
         compression_ratio_threshold=2.2,
     )
@@ -1523,8 +1562,10 @@ def transcribe_chunk_with_recovery(
         valid_words.extend(cleaned_seg)
 
     dur = reg_end - reg_start
+    max_bisect_depth = 1 if is_cpu_fast else 3
+    sparse_word_floor = max(1, int(dur * 0.28)) if is_cpu_fast else max(2, int(dur * 0.55))
     # If hallucination/loop occurred or a >= 4s singing region yielded sparse words, bisect and retry
-    if (had_hallucination or len(valid_words) < max(2, int(dur * 0.55))) and dur >= 4.0 and depth < 3:
+    if (had_hallucination or len(valid_words) < sparse_word_floor) and dur >= 4.0 and depth < max_bisect_depth:
         mid = (reg_start + reg_end) / 2.0
         left_words, lang_out = transcribe_chunk_with_recovery(
             model, audio, sr, reg_start, mid, lang_out, hotwords=hotwords, depth=depth + 1
@@ -1614,10 +1655,16 @@ def transcribe_targeted_holes(
 
         best_words: List[Dict[str, Any]] = []
         best_clean_score: float = -1.0
+        is_cpu_fast_holes = bool(getattr(model, "_karastudio_is_cpu_int8", False))
         if isinstance(model, Qwen3ASRModelAdapter):
             retry_plan = [
                 dict(hotwords=None, prompt=None, repetition_penalty=1.05, beam_size=1, temperature=(0.0,), wide=False),
                 dict(hotwords=None, prompt=None, repetition_penalty=1.08, beam_size=1, temperature=(0.0,), wide=True),
+            ]
+        elif is_cpu_fast_holes:
+            retry_plan = [
+                dict(hotwords=hole_hw, prompt=hole_prompt, repetition_penalty=1.15, beam_size=1, temperature=(0.0,), wide=False),
+                dict(hotwords=None, prompt=None, repetition_penalty=1.18, beam_size=1, temperature=(0.0,), wide=True),
             ]
         else:
             retry_plan = [
@@ -1765,17 +1812,53 @@ def transcribe_and_align(
     )
     detected_language: Optional[str] = infer_hint_language(hint_corpus)
     all_words: List[Dict[str, Any]] = []
-    needs_ctc_word_timing = isinstance(model, (Qwen3ASRModelAdapter, PhoWhisperModelAdapter))
+    needs_ctc_word_timing = isinstance(model, (Qwen3ASRModelAdapter, PhoWhisperModelAdapter)) or bool(
+        getattr(model, "_karastudio_is_cpu_int8", False)
+    )
     ctc_region_groups: List[Tuple[float, float, List[Dict[str, Any]]]] = []
 
     total_regions = max(1, len(regions))
-    for r_idx, (reg_start, reg_end) in enumerate(regions):
-        pct = 35 + int(((r_idx + 1) / total_regions) * 48)
-        emit_progress(pct, f"Transcribing vocal region {r_idx + 1}/{total_regions}...")
+    par_workers = int(getattr(model, "_karastudio_num_workers", 1) or 1)
+    is_cpu_par = bool(getattr(model, "_karastudio_is_cpu_int8", False)) and par_workers >= 2 and len(regions) >= 2
 
-        chunk_words, detected_language = transcribe_chunk_with_recovery(
-            model, audio, sr, reg_start, reg_end, detected_language, hotwords=hotwords_text, depth=0
-        )
+    region_results: List[List[Dict[str, Any]]] = [[] for _ in range(len(regions))]
+    if is_cpu_par:
+        from concurrent.futures import ThreadPoolExecutor
+
+        start_idx = 0
+        if detected_language is None and regions:
+            emit_progress(36, f"Transcribing vocal region 1/{total_regions}...")
+            w0, detected_language = transcribe_chunk_with_recovery(
+                model, audio, sr, regions[0][0], regions[0][1], detected_language, hotwords=hotwords_text, depth=0
+            )
+            region_results[0] = w0
+            start_idx = 1
+
+        def _proc_region(idx: int) -> Tuple[int, List[Dict[str, Any]]]:
+            rs, re = regions[idx]
+            cw, _ = transcribe_chunk_with_recovery(
+                model, audio, sr, rs, re, detected_language, hotwords=hotwords_text, depth=0
+            )
+            return idx, cw
+
+        done_cnt = start_idx
+        with ThreadPoolExecutor(max_workers=par_workers) as pool:
+            for idx_done, cw_done in pool.map(_proc_region, range(start_idx, len(regions))):
+                region_results[idx_done] = cw_done
+                done_cnt += 1
+                pct = 35 + int((done_cnt / total_regions) * 48)
+                emit_progress(pct, f"Transcribing vocal region {done_cnt}/{total_regions}...")
+    else:
+        for r_idx, (reg_start, reg_end) in enumerate(regions):
+            pct = 35 + int(((r_idx + 1) / total_regions) * 48)
+            emit_progress(pct, f"Transcribing vocal region {r_idx + 1}/{total_regions}...")
+            chunk_words, detected_language = transcribe_chunk_with_recovery(
+                model, audio, sr, reg_start, reg_end, detected_language, hotwords=hotwords_text, depth=0
+            )
+            region_results[r_idx] = chunk_words
+
+    for r_idx, (reg_start, reg_end) in enumerate(regions):
+        chunk_words = region_results[r_idx]
         if needs_ctc_word_timing and chunk_words:
             ctc_region_groups.append((float(reg_start), float(reg_end), list(chunk_words)))
         for w in chunk_words:
@@ -1822,7 +1905,12 @@ def transcribe_and_align(
                     sub_chunk = audio[s_i:e_i]
                     if len(sub_chunk) < int(sr * 0.4):
                         continue
-                    hole_retries = ((1, (0.0,)),) if isinstance(model, Qwen3ASRModelAdapter) else ((5, (0.0, 0.2, 0.4)), (3, (0.2, 0.4, 0.6)))
+                    is_cpu_hole = bool(getattr(model, "_karastudio_is_cpu_int8", False))
+                    hole_retries = (
+                        ((1, (0.0,)),)
+                        if (isinstance(model, Qwen3ASRModelAdapter) or is_cpu_hole)
+                        else ((5, (0.0, 0.2, 0.4)), (3, (0.2, 0.4, 0.6)))
+                    )
                     for retry_beam, retry_temp in hole_retries:
                         segs_list, _ = _run_whisper_transcribe(
                             model,

@@ -159,6 +159,7 @@ function isCandidateValidForLocalSegment(cand, segmentText) {
   return metrics.sharedBigramCount >= minBigrams && metrics.whisperBigramRecall >= minBiRecall && metrics.unigramMinOverlap >= 0.42;
 }
 async function discoverSongsForUnmatchedSegments(acousticWords, consumedMask, existingPool = [], options = {}) {
+  if (process.env.KARASTUDIO_COMMERCIAL_MODE === "1") return [];
   const maxSegments = options.maxSegments ?? 6;
   const concurrency = options.concurrency ?? 2;
   const segments = segmentUnmatchedVocalRuns(acousticWords, consumedMask).sort((a, b) => b.words.length - a.words.length).slice(0, maxSegments);

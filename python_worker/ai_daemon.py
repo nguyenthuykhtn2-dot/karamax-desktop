@@ -221,6 +221,8 @@ class VramLifecycleManager:
         self.idle_timer = timer
 
     def _on_idle_timeout(self, expected_gen: int) -> None:
+        if os.environ.get("KARAMAX_FORCE_CPU", "0").strip().lower() in ("1", "true", "yes"):
+            return
         with self._lock:
             if self.is_busy or expected_gen != self.idle_generation or self.active_group is None:
                 return
@@ -276,10 +278,11 @@ class VramLifecycleManager:
         return prev
 
     def begin_stage(self, target_group: str, target_model_key: Optional[str] = None) -> None:
+        keep_cpu_warm = os.environ.get("KARAMAX_FORCE_CPU", "0").strip().lower() in ("1", "true", "yes")
         with self._lock:
             self._cancel_timer_locked()
             self.is_busy = True
-            if self.active_group is not None and self.active_group != target_group:
+            if not keep_cpu_warm and self.active_group is not None and self.active_group != target_group:
                 prev = self._unload_locked()
                 sys.stderr.write(
                     f"[ai_daemon] Stage switch '{prev}' -> '{target_group}': VRAM released\n"
