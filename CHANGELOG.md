@@ -4,6 +4,13 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.5.11] - 2026-12-08 (Tự Tắt Tua Nhanh/Chậm J/K/L Khi Chuyển Tab Dự Án)
+
+### Sửa lỗi
+- **Tự tắt chế độ tua J/K/L & đặt lại tốc độ 1.0x khi chuyển tab dự án**: khi chuyển sang dự án khác, tự động dừng tua đi/lùi, tạm dừng phát và đặt lại tốc độ phát về 1.0x trên cả tab cũ lẫn tab mới.
+
+---
+
 ## [1.5.10] - 2026-12-08 (Tinh Gọn Thanh Tab Dự Án & Chế Độ Xem Trước Toàn Màn Hình)
 
 ### Cải tiến giao diện

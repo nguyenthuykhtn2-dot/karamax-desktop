@@ -62,7 +62,10 @@ function isUiBlockedForShortcuts(st) {
 function createShuttleController() {
   let reverseTimer = null;
   let reverseSpeed = 0;
+  let reverseProjectId = null;
   let lastTickMs = 0;
+  let forwardShuttleActive = false;
+  let isResettingPlayback = false;
 
   const stopReverse = () => {
     if (reverseTimer !== null) {
@@ -70,7 +73,53 @@ function createShuttleController() {
       reverseTimer = null;
     }
     reverseSpeed = 0;
+    reverseProjectId = null;
     lastTickMs = 0;
+  };
+
+  const resetPlaybackRateForTabs = (prevProjectId = null, forceResetCurrent = false) => {
+    if (isResettingPlayback) return;
+    const st = useStudioStore.getState();
+    if (!st) return;
+
+    const curRate = Number(st.playbackRate) || 1;
+    const needCurrentReset = forceResetCurrent && Math.abs(curRate - 1) > 0.01;
+    let nextProjects = null;
+    if (prevProjectId && Array.isArray(st.projects)) {
+      const idx = st.projects.findIndex(
+        (p) => p && p.id === prevProjectId && Math.abs((Number(p.playbackRate) || 1) - 1) > 0.01
+      );
+      if (idx >= 0) {
+        nextProjects = st.projects.map((p, i) => (i === idx ? { ...p, playbackRate: 1 } : p));
+      }
+    }
+
+    if (!needCurrentReset && !nextProjects) return;
+    isResettingPlayback = true;
+    try {
+      if (needCurrentReset && typeof st.setPlayback === "function") {
+        st.setPlayback({ playbackRate: 1 });
+      }
+      if (nextProjects) {
+        useStudioStore.setState({ projects: nextProjects });
+      } else if (needCurrentReset) {
+        useStudioStore.setState({ playbackRate: 1 });
+      }
+    } finally {
+      isResettingPlayback = false;
+    }
+  };
+
+  const stopAllAndReset = ({ pause = true, prevProjectId = null, forceResetRate = true } = {}) => {
+    const wasActive = reverseTimer !== null || forwardShuttleActive;
+    stopReverse();
+    forwardShuttleActive = false;
+    if (pause && (wasActive || forceResetRate)) {
+      window.dispatchEvent(new CustomEvent("karastudio:pause"));
+    }
+    if (wasActive || forceResetRate || prevProjectId) {
+      resetPlaybackRateForTabs(prevProjectId, wasActive || forceResetRate);
+    }
   };
 
   const triggerForwardFast = () => {
@@ -82,6 +131,7 @@ function createShuttleController() {
     if (st.isPlaying && curRate >= 1.95) {
       nextRate = 3;
     }
+    forwardShuttleActive = true;
     if (typeof st.setPlayback === "function") {
       st.setPlayback({ playbackRate: nextRate });
     }
@@ -96,11 +146,7 @@ function createShuttleController() {
   const triggerStopShuttle = () => {
     const st = useStudioStore.getState();
     if (!st || !st.currentVideo) return;
-    stopReverse();
-    if (typeof st.setPlayback === "function") {
-      st.setPlayback({ playbackRate: 1 });
-    }
-    window.dispatchEvent(new CustomEvent("karastudio:pause"));
+    stopAllAndReset({ pause: true, forceResetRate: true });
     if (typeof st.setStatusBanner === "function") {
       st.setStatusBanner("Đã dừng tua nhanh · tốc độ 1.0x (K)");
     }
@@ -110,6 +156,7 @@ function createShuttleController() {
     const st = useStudioStore.getState();
     if (!st || !st.currentVideo) return;
 
+    forwardShuttleActive = false;
     if (st.isPlaying) {
       window.dispatchEvent(new CustomEvent("karastudio:pause"));
     }
@@ -118,12 +165,19 @@ function createShuttleController() {
     }
 
     reverseSpeed = reverseSpeed === 0 ? 2 : reverseSpeed === 2 ? 4 : 8;
+    reverseProjectId = st.activeProjectId || null;
     lastTickMs = performance.now();
 
     if (reverseTimer === null) {
       reverseTimer = window.setInterval(() => {
         const cur = useStudioStore.getState();
-        if (!cur || !cur.currentVideo || cur.isPlaying || isUiBlockedForShortcuts(cur)) {
+        if (
+          !cur ||
+          !cur.currentVideo ||
+          cur.isPlaying ||
+          (reverseProjectId && cur.activeProjectId !== reverseProjectId) ||
+          isUiBlockedForShortcuts(cur)
+        ) {
           stopReverse();
           return;
         }
@@ -149,19 +203,54 @@ function createShuttleController() {
     }
   };
 
-  // Auto-stop reverse shuttle if user plays forward, switches project, or unloads video
+  // Pre-emptively stop shuttle & reset playback rate BEFORE React captures old tab state on click
+  document.addEventListener(
+    "pointerdown",
+    (ev) => {
+      const target = ev.target instanceof Element ? ev.target : null;
+      if (!target) return;
+      const inTabs =
+        target.closest('[data-center-project-tabs="true"]') ||
+        target.closest(".kmx-ptd-menu") ||
+        target.closest(".kmx-ptd-item");
+      if (!inTabs) return;
+      const st = useStudioStore.getState();
+      const rateNonDefault = Math.abs((Number(st?.playbackRate) || 1) - 1) > 0.01;
+      if (reverseTimer !== null || forwardShuttleActive || rateNonDefault) {
+        stopAllAndReset({ pause: true, forceResetRate: true });
+      }
+    },
+    true
+  );
+
+  // Auto-stop both forward & reverse shuttle and reset speed to 1.0x on tab switch / mode switch / media unload
   useStudioStore.subscribe((state, prevState) => {
-    if (reverseTimer === null || !state || !prevState) return;
-    if (
-      state.isPlaying ||
-      !state.currentVideo ||
-      state.activeProjectId !== prevState.activeProjectId
-    ) {
+    if (!state || !prevState) return;
+
+    const projectChanged = state.activeProjectId !== prevState.activeProjectId;
+    const modeChanged = state.studioMode !== prevState.studioMode;
+    const videoUnloaded = !state.currentVideo && Boolean(prevState.currentVideo);
+
+    if (projectChanged || modeChanged || videoUnloaded) {
+      stopAllAndReset({
+        pause: true,
+        prevProjectId: projectChanged ? prevState.activeProjectId : null,
+        forceResetRate: true
+      });
+      return;
+    }
+
+    if (reverseTimer !== null && state.isPlaying) {
       stopReverse();
+    }
+
+    if (forwardShuttleActive && !state.isPlaying && prevState.isPlaying) {
+      forwardShuttleActive = false;
+      resetPlaybackRateForTabs(null, true);
     }
   });
 
-  return { triggerForwardFast, triggerStopShuttle, triggerReverseFast, stopReverse };
+  return { triggerForwardFast, triggerStopShuttle, triggerReverseFast, stopReverse, stopAllAndReset };
 }
 
 // ---------------------------------------------------------------------------
@@ -403,9 +492,9 @@ function initProShortcuts() {
       // Bare editing shortcuts (ignore when Ctrl / Meta / Alt / Shift held)
       if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
 
-      // Stop reverse shuttle if user presses Space
+      // Stop reverse/forward shuttle cleanly if user presses Space
       if (e.code === "Space") {
-        shuttle.stopReverse();
+        shuttle.stopAllAndReset({ pause: false, forceResetRate: false });
         return;
       }
 
