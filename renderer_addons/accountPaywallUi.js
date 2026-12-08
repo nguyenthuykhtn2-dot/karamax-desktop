@@ -40,6 +40,17 @@ function formatPlatformLabel(rawPlatform) {
   return rawPlatform ? String(rawPlatform) : "Desktop";
 }
 
+function parseDeviceInfo(dev) {
+  const rawName = String(dev?.device_name || "").trim();
+  const match = rawName.match(/\s*\((win32|windows|darwin|macos|linux)\)\s*$/i);
+  const cleanName = (match ? rawName.slice(0, match.index).trim() : rawName) || "Máy tính";
+  const inferredPlatform = dev?.platform || (match ? match[1] : "");
+  return {
+    name: cleanName,
+    platform: formatPlatformLabel(inferredPlatform)
+  };
+}
+
 function isolateInputHotkeys(inputEl) {
   if (!inputEl) return;
   for (const evt of ["keydown", "keyup", "keypress"]) {
@@ -280,28 +291,30 @@ export function renderAuthModal({ status, reasonMsg = "", onClose, actions }) {
   body.appendChild(form);
   body.appendChild(feedbackEl);
 
-  // Collapsible Cloud Server Endpoint Config (for Local RTX 3060 Beta vs Production Cloud)
-  const details = el("details", "kmx-ap-details");
-  details.appendChild(el("summary", "", `Máy chủ kết nối: ${status?.cloudApiUrl || "http://127.0.0.1:4000"} (${status?.cloudReachable ? "Sẵn sàng" : "Chưa kết nối"})`));
-  const srvBox = el("div", "kmx-ap-section");
-  const urlRow = el("div", "kmx-ap-row");
-  const urlInput = el("input", "kmx-ap-input is-mono");
-  urlInput.style.flex = "1";
-  urlInput.value = status?.cloudApiUrl || "http://127.0.0.1:4000";
-  isolateInputHotkeys(urlInput);
-  const saveUrlBtn = el("button", "kmx-ap-btn kmx-ap-btn-sm", "Lưu URL");
-  saveUrlBtn.type = "button";
-  saveUrlBtn.addEventListener("click", async () => {
-    saveUrlBtn.disabled = true;
-    const out = await actions.saveCloudConfig({ cloudApiUrl: urlInput.value.trim() });
-    saveUrlBtn.disabled = false;
-    showFeedback(out?.cloudReachable ? "Đã kết nối máy chủ Karamax thành công." : "Đã lưu URL (máy chủ chưa phản hồi).", out?.cloudReachable ? "ok" : "err");
-  });
-  urlRow.appendChild(urlInput);
-  urlRow.appendChild(saveUrlBtn);
-  srvBox.appendChild(urlRow);
-  details.appendChild(srvBox);
-  body.appendChild(details);
+  // Collapsible Cloud Server Endpoint Config (dev builds only — hidden on commercial client builds)
+  if (!status?.isCommercialBuild) {
+    const details = el("details", "kmx-ap-details");
+    details.appendChild(el("summary", "", `Máy chủ kết nối: ${status?.cloudApiUrl || "http://127.0.0.1:4000"} (${status?.cloudReachable ? "Sẵn sàng" : "Chưa kết nối"})`));
+    const srvBox = el("div", "kmx-ap-section");
+    const urlRow = el("div", "kmx-ap-row");
+    const urlInput = el("input", "kmx-ap-input is-mono");
+    urlInput.style.flex = "1";
+    urlInput.value = status?.cloudApiUrl || "http://127.0.0.1:4000";
+    isolateInputHotkeys(urlInput);
+    const saveUrlBtn = el("button", "kmx-ap-btn kmx-ap-btn-sm", "Lưu URL");
+    saveUrlBtn.type = "button";
+    saveUrlBtn.addEventListener("click", async () => {
+      saveUrlBtn.disabled = true;
+      const out = await actions.saveCloudConfig({ cloudApiUrl: urlInput.value.trim() });
+      saveUrlBtn.disabled = false;
+      showFeedback(out?.cloudReachable ? "Đã kết nối máy chủ Karamax thành công." : "Đã lưu URL (máy chủ chưa phản hồi).", out?.cloudReachable ? "ok" : "err");
+    });
+    urlRow.appendChild(urlInput);
+    urlRow.appendChild(saveUrlBtn);
+    srvBox.appendChild(urlRow);
+    details.appendChild(srvBox);
+    body.appendChild(details);
+  }
 
   const rtWrap = el("div", "kmx-ap-row");
   rtWrap.appendChild(el("span", "kmx-ap-sub", "Tách nhạc nền chạy miễn phí trên máy tính của bạn:"));
@@ -452,14 +465,15 @@ export function renderAccountModal({ status, onClose, actions }) {
       left.appendChild(
         makeInlineSvg('<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>', 14)
       );
+      const devInfo = parseDeviceInfo(d);
       const info = el("div", "kmx-acc-dev-info");
       const nameRow = el("div", "kmx-acc-dev-name-row");
-      nameRow.appendChild(el("span", "kmx-acc-dev-name", d.device_name || "Windows PC"));
+      nameRow.appendChild(el("span", "kmx-acc-dev-name", devInfo.name));
       if (isCur) {
         nameRow.appendChild(el("span", "kmx-acc-this-pill", "Máy này"));
       }
       info.appendChild(nameRow);
-      info.appendChild(el("span", "kmx-acc-dev-meta", formatPlatformLabel(d.platform)));
+      info.appendChild(el("span", "kmx-acc-dev-meta", devInfo.platform));
       left.appendChild(info);
 
       const revBtn = el("button", "kmx-ap-btn kmx-ap-btn-sm kmx-ap-btn-ghost", "Gỡ máy");
@@ -484,54 +498,58 @@ export function renderAccountModal({ status, onClose, actions }) {
   }
   body.appendChild(devSec);
 
-  // 3) Cloud AI Sync & Collapsible Server Settings
+  // 3) Cloud AI Service Status (dev toggle & custom server URL hidden on commercial builds)
   const modeSec = el("div", "kmx-ap-section");
   const modeHead = el("div", "kmx-acc-sec-head");
-  modeHead.appendChild(el("span", "kmx-ap-section-title", "Đồng bộ AI & Máy chủ"));
+  modeHead.appendChild(
+    el("span", "kmx-ap-section-title", status?.isCommercialBuild ? "Máy chủ AI Karamax" : "Đồng bộ AI & Máy chủ")
+  );
   const statusPill = el("span", `kmx-acc-conn-pill ${cloudOk ? "is-ok" : "is-warn"}`);
   statusPill.appendChild(el("span", `kmx-acc-dot ${cloudOk ? "is-ok" : "is-warn"}`));
   statusPill.appendChild(el("span", "", cloudOk ? "Karamax Cloud sẵn sàng" : "Chưa kết nối Cloud"));
   modeHead.appendChild(statusPill);
   modeSec.appendChild(modeHead);
 
-  const syncRow = el("div", "kmx-acc-toggle-row");
-  const syncText = el("div", "kmx-acc-toggle-text");
-  syncText.appendChild(el("span", "kmx-acc-toggle-title", "Chạy AI Đồng bộ qua Karamax Cloud Server"));
-  syncText.appendChild(el("span", "kmx-acc-toggle-sub", "Tăng tốc canh nhịp lời bài hát trên máy chủ GPU chuyên dụng."));
-  const { label: switchEl } = makeToggleSwitch(Boolean(status?.useCloudAlign), async (checked) => {
-    await actions.saveCloudConfig({ useCloudAlign: checked });
-    showMsg(checked ? "Đã bật chế độ AI Đồng bộ qua Cloud Server." : "Đã chuyển về chế độ AI xử lý cục bộ.", "ok");
-  });
-  syncRow.appendChild(syncText);
-  syncRow.appendChild(switchEl);
-  modeSec.appendChild(syncRow);
+  if (!status?.isCommercialBuild) {
+    const syncRow = el("div", "kmx-acc-toggle-row");
+    const syncText = el("div", "kmx-acc-toggle-text");
+    syncText.appendChild(el("span", "kmx-acc-toggle-title", "Chạy AI Đồng bộ qua Karamax Cloud Server"));
+    syncText.appendChild(el("span", "kmx-acc-toggle-sub", "Tăng tốc canh nhịp lời bài hát trên máy chủ GPU chuyên dụng."));
+    const { label: switchEl } = makeToggleSwitch(Boolean(status?.useCloudAlign), async (checked) => {
+      await actions.saveCloudConfig({ useCloudAlign: checked });
+      showMsg(checked ? "Đã bật chế độ AI Đồng bộ qua Cloud Server." : "Đã chuyển về chế độ AI xử lý cục bộ.", "ok");
+    });
+    syncRow.appendChild(syncText);
+    syncRow.appendChild(switchEl);
+    modeSec.appendChild(syncRow);
 
-  // Advanced Server URL tucked cleanly into collapsible details (hidden from regular users)
-  const advDetails = el("details", "kmx-ap-details kmx-acc-adv");
-  advDetails.appendChild(el("summary", "", "Cấu hình máy chủ nâng cao"));
-  const advInner = el("div", "kmx-acc-adv-body");
-  const urlRow = el("div", "kmx-ap-row");
-  const urlInput = el("input", "kmx-ap-input is-mono");
-  urlInput.style.flex = "1";
-  urlInput.value = status?.cloudApiUrl || "http://127.0.0.1:4000";
-  urlInput.placeholder = "https://...";
-  isolateInputHotkeys(urlInput);
-  const saveUrlBtn = el("button", "kmx-ap-btn kmx-ap-btn-sm", "Lưu URL");
-  saveUrlBtn.type = "button";
-  saveUrlBtn.addEventListener("click", async () => {
-    saveUrlBtn.disabled = true;
-    const out = await actions.saveCloudConfig({ cloudApiUrl: urlInput.value.trim() });
-    saveUrlBtn.disabled = false;
-    showMsg(
-      out?.cloudReachable ? "Đã lưu và kết nối máy chủ thành công." : "Đã lưu URL nhưng máy chủ chưa phản hồi.",
-      out?.cloudReachable ? "ok" : "err"
-    );
-  });
-  urlRow.appendChild(urlInput);
-  urlRow.appendChild(saveUrlBtn);
-  advInner.appendChild(urlRow);
-  advDetails.appendChild(advInner);
-  modeSec.appendChild(advDetails);
+    // Advanced Server URL tucked cleanly into collapsible details (dev builds only)
+    const advDetails = el("details", "kmx-ap-details kmx-acc-adv");
+    advDetails.appendChild(el("summary", "", "Cấu hình máy chủ nâng cao"));
+    const advInner = el("div", "kmx-acc-adv-body");
+    const urlRow = el("div", "kmx-ap-row");
+    const urlInput = el("input", "kmx-ap-input is-mono");
+    urlInput.style.flex = "1";
+    urlInput.value = status?.cloudApiUrl || "http://127.0.0.1:4000";
+    urlInput.placeholder = "https://...";
+    isolateInputHotkeys(urlInput);
+    const saveUrlBtn = el("button", "kmx-ap-btn kmx-ap-btn-sm", "Lưu URL");
+    saveUrlBtn.type = "button";
+    saveUrlBtn.addEventListener("click", async () => {
+      saveUrlBtn.disabled = true;
+      const out = await actions.saveCloudConfig({ cloudApiUrl: urlInput.value.trim() });
+      saveUrlBtn.disabled = false;
+      showMsg(
+        out?.cloudReachable ? "Đã lưu và kết nối máy chủ thành công." : "Đã lưu URL nhưng máy chủ chưa phản hồi.",
+        out?.cloudReachable ? "ok" : "err"
+      );
+    });
+    urlRow.appendChild(urlInput);
+    urlRow.appendChild(saveUrlBtn);
+    advInner.appendChild(urlRow);
+    advDetails.appendChild(advInner);
+    modeSec.appendChild(advDetails);
+  }
   body.appendChild(modeSec);
 
   body.appendChild(feedbackEl);

@@ -124,6 +124,7 @@ export function createAccountRouter(ctx) {
     const cfg = ctx.loadConfig();
     return {
       ok: true,
+      isCommercialBuild: typeof __KARAMAX_COMMERCIAL__ !== "undefined" ? Boolean(__KARAMAX_COMMERCIAL__) : false,
       cloudApiUrl: accountStore.getCloudApiUrl(),
       useCloudAlign: Boolean(cfg.useCloudAlign || process.env.KARASTUDIO_USE_CLOUD_ALIGN === "1"),
       cloudReachable: Boolean(cloudReachable),

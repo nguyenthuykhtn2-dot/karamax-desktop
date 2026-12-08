@@ -202,3 +202,8 @@
   font-style: italic;
   font-size: 11px;
 }
+
+/* Remove redundant quick-save floppy icon beside Template dropdown (already in Mẫu menu) */
+button[data-tpl-btn="save"] {
+  display: none !important;
+}

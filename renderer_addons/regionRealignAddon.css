@@ -1,0 +1,129 @@
+/* Karamax Region Realign Modal UX Addon — Flat Studio Dark (--ks-*) */
+
+/* Hide awkward backdrop-blocked native Playhead & seek-only Nghe buttons cleanly (no React DOM mutation) */
+[data-kmx-region-realign="true"] button[title="Gán theo vị trí Playhead hiện tại"],
+[data-kmx-region-realign="true"] button[title="Di chuyển Playhead tới mốc bắt đầu"] {
+  display: none !important;
+}
+
+/* Compact ±0.5s (Shift: ±0.1s) nudge pills */
+.kmx-rr-nudge-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.kmx-rr-nudge-btn {
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 3px;
+  border: 1px solid var(--ks-border-control, #454545);
+  background: var(--ks-bg-control, #2d2d2d);
+  color: var(--ks-text-secondary, #b5b5b5);
+  font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.kmx-rr-nudge-btn:hover {
+  background: var(--ks-bg-control-hover, #3a3a3a);
+  border-color: var(--ks-border-strong, #5a5a5a);
+  color: var(--ks-text-primary, #ececec);
+}
+
+.kmx-rr-nudge-btn:active {
+  background: var(--ks-bg-well, #1a1a1a);
+}
+
+/* Bounded Region Audio Preview Bar */
+.kmx-rr-preview-bar {
+  grid-column: 1 / -1;
+  margin-top: 2px;
+  padding-top: 10px;
+  border-top: 1px solid var(--ks-border, #333333);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.kmx-rr-preview-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.kmx-rr-play-btn {
+  height: 26px;
+  min-width: 122px;
+  padding: 0 10px;
+  border-radius: 3px;
+  border: 1px solid var(--ks-border-control, #454545);
+  background: var(--ks-bg-control, #2e2e2e);
+  color: var(--ks-text-primary, #ececec);
+  font-size: 11px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.kmx-rr-play-btn:hover {
+  background: var(--ks-bg-control-hover, #3b3b3b);
+  border-color: var(--ks-accent-border, rgba(75, 156, 245, 0.55));
+}
+
+.kmx-rr-play-btn.is-playing {
+  border-color: var(--ks-accent, #2680eb);
+  background: rgba(38, 128, 235, 0.2);
+  color: #e8f3ff;
+}
+
+.kmx-rr-track-wrap {
+  flex: 1;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+.kmx-rr-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--ks-bg-base, #111111);
+  border: 1px solid var(--ks-border, #333333);
+  overflow: hidden;
+  position: relative;
+}
+
+.kmx-rr-track-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--ks-accent, #2680eb);
+  border-radius: 2px;
+  transition: width 35ms linear;
+}
+
+.kmx-rr-time {
+  font-size: 10.5px;
+  color: var(--ks-text-secondary, #a6a6a6);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.kmx-rr-time.is-live {
+  color: var(--ks-accent-bright, #4b9cf5);
+}
+
+.kmx-rr-hint {
+  font-size: 10px;
+  color: var(--ks-text-muted, #787878);
+  line-height: 1.3;
+}

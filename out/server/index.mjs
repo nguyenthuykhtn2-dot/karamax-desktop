@@ -205,7 +205,7 @@ function getGateDisplayLabel(action) {
 // server/local/licenseGuard.mjs
 var IS_COMMERCIAL = Boolean(false);
 var PINNED_PUBKEY_PEM = true ? "".trim() : "";
-var PINNED_ALLOWED_ORIGINS = "https://161-248-146-167.sslip.io" ? "https://161-248-146-167.sslip.io".split(",").map((s) => s.trim().toLowerCase()).filter(Boolean) : [];
+var PINNED_ALLOWED_ORIGINS = "https://api.karamax.vn,http://127.0.0.1:4000,http://localhost:4000" ? "https://api.karamax.vn,http://127.0.0.1:4000,http://localhost:4000".split(",").map((s) => s.trim().toLowerCase()).filter(Boolean) : [];
 function b64uDecode(str) {
   const s = String(str || "");
   const pad = s.length % 4 === 0 ? "" : "=".repeat(4 - s.length % 4);
@@ -570,7 +570,7 @@ function writeFileAtomicUtf8(targetPath, content) {
 
 // server/local/accountStore.mjs
 var IS_COMMERCIAL_STORE = Boolean(false);
-var DEFAULT_COMMERCIAL_CLOUD_URL = "https://161-248-146-167.sslip.io" ? "https://161-248-146-167.sslip.io" : "https://api.karamax.vn";
+var DEFAULT_COMMERCIAL_CLOUD_URL = "https://api.karamax.vn" ? "https://api.karamax.vn" : "https://api.karamax.vn";
 var MAX_CLOCK_ROLLBACK_TOLERANCE_MS = 5 * 60 * 1e3;
 var CLOCK_PERSIST_INTERVAL_MS = 15 * 1e3;
 var MAX_AI_RECEIPT_ENTRIES = 80;
@@ -7997,6 +7997,7 @@ function createAccountRouter(ctx) {
     const cfg = ctx.loadConfig();
     return {
       ok: true,
+      isCommercialBuild: true ? Boolean(false) : false,
       cloudApiUrl: accountStore.getCloudApiUrl(),
       useCloudAlign: Boolean(cfg.useCloudAlign || process.env.KARASTUDIO_USE_CLOUD_ALIGN === "1"),
       cloudReachable: Boolean(cloudReachable),
