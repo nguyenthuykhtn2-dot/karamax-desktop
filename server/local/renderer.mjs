@@ -4,6 +4,7 @@ import { VIDEO_EXTENSIONS, probeMediaMeta } from "./media.mjs";
 import { normalizeLyricsTimestamps } from "./subtitles.mjs";
 import { appendLoudnormPass2, buildProAudioGraph, buildProVideoSpec, measureAudioLead, measureLoudnormPass1, resolveLoudnessSpec } from "#runtime/proExporter.mjs";
 import { prepareSkiaVideoPlan } from "#runtime/skiaVideoRenderer.mjs";
+import { buildFreeWatermarkGridFilter } from "./freeWatermarkGrid.mjs";
 import { buildSafeOutputFilePath, escapeFfmpegFilterPath } from "#runtime/userDataPaths.mjs";
 import { spawn as spawn6 } from "child_process";
 import fs14 from "fs";
@@ -226,6 +227,7 @@ async function renderKaraokeVideo(req, ctx) {
   const normalizedLyrics = normalizeLyricsTimestamps(req.lyricsLines || [], offsetSec);
   let assPath = null;
   let stagedFontsDir = null;
+  const freeWmTempFiles = [];
   try {
     let targetW = isVertical ? 1080 : 1920;
     let targetH = isVertical ? 1920 : 1080;
@@ -541,20 +543,24 @@ async function renderKaraokeVideo(req, ctx) {
       currentVideoLabel = "[vspec]";
     }
     if (forceFreeWatermark) {
-      const wmFontCandidates = [
-        path15.join(runtimeRoot, "public", "fonts", "BeVietnamPro-Bold.ttf"),
-        path15.join(runtimeRoot, "public", "fonts", "Inter-Bold.ttf"),
-        "C:\\Windows\\Fonts\\seguisb.ttf",
-        "C:\\Windows\\Fonts\\segoeui.ttf",
-        "C:\\Windows\\Fonts\\arial.ttf"
-      ];
-      const wmFont = wmFontCandidates.find((fp) => fp && fs14.existsSync(fp)) || "";
-      const wmSize = Math.max(18, Math.round(targetH * 0.024));
-      const padX = Math.max(18, Math.round(targetW * 0.02));
-      const padY = Math.max(16, Math.round(targetH * 0.02));
-      const fontArg = wmFont ? `fontfile='${escapeFfmpegFilterPath(wmFont)}':` : "";
-      filterComplex += `;${currentVideoLabel}drawtext=${fontArg}text='KARAMAX FREE':fontsize=${wmSize}:fontcolor=white@0.82:box=1:boxcolor=black@0.45:boxborderw=8:x=w-tw-${padX}:y=h-th-${padY}[vfreewm]`;
-      currentVideoLabel = "[vfreewm]";
+      const wmGrid = buildFreeWatermarkGridFilter({
+        currentVideoLabel,
+        targetW,
+        targetH,
+        nextInputIdx,
+        tempDir: ctx.tempDir,
+        runtimeRoot,
+        escapeFfmpegFilterPath
+      });
+      if (wmGrid.inputArgs.length > 0) {
+        inputArgs.push(...wmGrid.inputArgs);
+        nextInputIdx = wmGrid.nextInputIdx;
+      }
+      if (wmGrid.tempFiles.length > 0) {
+        freeWmTempFiles.push(...wmGrid.tempFiles);
+      }
+      filterComplex += wmGrid.filterFragment;
+      currentVideoLabel = wmGrid.outputLabel;
     }
     filterComplex += `;${videoSpec.videoFinalizeFilter(currentVideoLabel)}`;
     let encoderUsed = videoSpec.encoderUsed;
@@ -696,6 +702,12 @@ async function renderKaraokeVideo(req, ctx) {
     if (stagedFontsDir) {
       try {
         fs14.rmSync(stagedFontsDir, { recursive: true, force: true });
+      } catch {
+      }
+    }
+    for (const fp of freeWmTempFiles) {
+      try {
+        if (fp && fs14.existsSync(fp)) fs14.unlinkSync(fp);
       } catch {
       }
     }

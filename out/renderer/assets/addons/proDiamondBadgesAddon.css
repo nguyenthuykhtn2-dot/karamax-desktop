@@ -1,0 +1,39 @@
+/* Karamax Mini Faceted Diamond Pro Feature Badges
+   Zero-DOM-mutation CSS ::after vector diamond jewel for every Pro-tier feature. */
+
+[data-kmx-pro-badge="true"]::after {
+  content: "";
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  margin-left: 5px;
+  vertical-align: -1.5px;
+  flex-shrink: 0;
+  pointer-events: none;
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: contain;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpolygon points='6.5,3 17.5,3 22,9 12,21 2,9' fill='%23F59E0B'/%3E%3Cpolygon points='6.5,3 17.5,3 16,9 8,9' fill='%23FDE68A'/%3E%3Cpolygon points='8,9 16,9 12,21' fill='%23FBBF24'/%3E%3Cpolygon points='2,9 8,9 12,21' fill='%23D97706'/%3E%3Cpolygon points='16,9 22,9 12,21' fill='%23B45309'/%3E%3C/svg%3E");
+  filter: drop-shadow(0 0 2px rgba(245, 158, 11, 0.35));
+}
+
+/* Slightly smaller crisp jewel inside compact pills & menu items */
+.kmx-acc-plan[data-kmx-pro-badge="true"]::after,
+.kmx-ap-feat-tag[data-kmx-pro-badge="true"]::after {
+  width: 9px;
+  height: 9px;
+  margin-left: 4px;
+  vertical-align: -1px;
+}
+
+/* Ensure menu labels and prop labels don't clip the inline jewel */
+.kmx-fm-item > span[data-kmx-pro-badge="true"],
+.kmx-tm-item > span[data-kmx-pro-badge="true"] {
+  display: inline-flex;
+  align-items: center;
+}
+
+div[class*="grid-cols-[120px_1fr]"] > div[data-kmx-pro-badge="true"] {
+  display: flex;
+  align-items: center;
+}

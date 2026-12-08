@@ -4,6 +4,14 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.5.17] - 2026-12-08 (Icon Kim Cương Tính Năng Pro & Watermark Grid Chạy Liên Tục Bản Free)
+
+### Cải tiến thương mại & Giao diện
+- **Gắn biểu tượng kim cương nhỏ cạnh toàn bộ tính năng trả phí (`proDiamondBadgesAddon`)**: đánh dấu rõ ràng các tính năng Karamax Pro trên thanh menu (Xuất phụ đề `.KMX`/`.ASS`, Plugin Adobe, Tạo Sub AI, Ép nhịp vùng chọn), bảng Thuộc tính (Intro, Phổ sóng nhạc, Thanh tiến độ, Đồng hồ, Hòa trộn, Nảy chữ, Chuyển cảnh), tab Tự động (Khớp phụ đề AI), tab Xuất tệp (CapCut, 2K/4K, 60fps, Alpha/ProRes) và khu vực nâng cấp.
+- **Nâng cấp Watermark xuất video bản Free (`freeWatermarkGrid.mjs`)**: thay thế nhãn tĩnh góc phải bằng 2 lớp lưới watermark mờ nhẹ (22% & 17%) xoay góc xen kẽ, tự động chạy ngược chiều liên tục kèm gợn dọc xuyên suốt toàn khung hình video.
+
+---
+
 ## [1.5.16] - 2026-12-08 (Sửa Chuẩn Icon Windows Desktop / Shortcut & Tự Làm Mới Cache Icon)
 
 ### Sửa lỗi

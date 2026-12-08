@@ -2,7 +2,7 @@
 import cors from "cors";
 import crypto10 from "crypto";
 import express from "express";
-import fs24 from "fs";
+import fs25 from "fs";
 import path26 from "path";
 import { fileURLToPath as fileURLToPath2 } from "url";
 import { createStreamExportRouter } from "./webcodecsMuxer.mjs";
@@ -12526,6 +12526,215 @@ async function exportSeparatedAudio(req, ctx) {
 // server/local/renderer.mjs
 import { appendLoudnormPass2, buildProAudioGraph as buildProAudioGraph2, buildProVideoSpec, measureAudioLead as measureAudioLead2, measureLoudnormPass1, resolveLoudnessSpec } from "./proExporter.mjs";
 import { prepareSkiaVideoPlan } from "./skiaVideoRenderer.mjs";
+
+// server/local/freeWatermarkGrid.mjs
+import fs19 from "fs";
+import path17 from "path";
+import { createRequire } from "module";
+function loadNapiCanvasSafe(runtimeRoot) {
+  const roots = [];
+  const addRoot = (r) => {
+    if (!r) return;
+    const norm = path17.resolve(r);
+    if (!roots.includes(norm)) roots.push(norm);
+    if (/\.asar$/i.test(norm)) {
+      const unpacked = norm.replace(/\.asar$/i, ".asar.unpacked");
+      if (!roots.includes(unpacked)) roots.push(unpacked);
+    }
+  };
+  addRoot(process.env.KARASTUDIO_UNPACKED_ROOT);
+  addRoot(runtimeRoot);
+  const candidates = [];
+  for (const root of roots) {
+    candidates.push(path17.join(root, "nle_bridge", "frame_server", "node_modules", "@napi-rs", "canvas"));
+    candidates.push(path17.join(root, "node_modules", "@napi-rs", "canvas"));
+  }
+  for (const dir of candidates) {
+    if (!fs19.existsSync(dir)) continue;
+    try {
+      const req = createRequire(path17.join(dir, "package.json"));
+      const mod = req(dir);
+      if (mod && typeof mod.createCanvas === "function") return mod;
+    } catch {
+    }
+  }
+  return null;
+}
+function makeRng(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = a + 1831565813 >>> 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+function drawTiledMark(ctx, W, x, y, text, fontPx, angleRad, fillStyle) {
+  for (const shiftX of [-W, 0, W, W * 2]) {
+    const px = x + shiftX;
+    if (px < -fontPx * 8 || px > W * 2 + fontPx * 8) continue;
+    ctx.save();
+    ctx.translate(px, y);
+    ctx.rotate(angleRad);
+    ctx.font = `700 ${Math.round(fontPx)}px "Be Vietnam Pro", "Inter", "Segoe UI", Arial, sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.shadowColor = "rgba(0, 0, 0, 0.75)";
+    ctx.shadowBlur = Math.max(4, Math.round(fontPx * 0.24));
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 1;
+    ctx.fillStyle = fillStyle;
+    ctx.fillText(text, 0, 0);
+    ctx.restore();
+  }
+}
+function renderSheetPng(canvasMod, {
+  W,
+  H,
+  padY,
+  cols,
+  rows,
+  seed,
+  offsetHalfCell,
+  angleRangeDeg,
+  labels,
+  fillStyle
+}) {
+  const sheetW = W * 2;
+  const sheetH = H + padY * 2;
+  const cv = canvasMod.createCanvas(sheetW, sheetH);
+  const ctx = cv.getContext("2d");
+  const rng = makeRng(seed);
+  const cellW = W / cols;
+  const cellH = H / rows;
+  const baseFontPx = Math.max(20, Math.round(Math.min(W, H) * 0.031));
+  const [minDeg, maxDeg] = angleRangeDeg;
+  for (let r = 0; r < rows; r++) {
+    const rowShift = (r % 2 * 0.45 + (offsetHalfCell ? 0.5 : 0)) * cellW;
+    for (let c = 0; c < cols; c++) {
+      const jitterX = (rng() - 0.5) * cellW * 0.46;
+      const jitterY = (rng() - 0.5) * cellH * 0.48;
+      const rawX = (c + 0.5) * cellW + rowShift + jitterX;
+      const x = (rawX % W + W) % W;
+      const y = padY + (r + 0.5) * cellH + jitterY;
+      const scale = 0.85 + rng() * 0.28;
+      const fontPx = baseFontPx * scale;
+      let deg = minDeg + rng() * (maxDeg - minDeg);
+      if (rng() < 0.28) deg = -deg * 0.7;
+      const angleRad = deg * Math.PI / 180;
+      const label = labels[Math.floor(rng() * labels.length)];
+      drawTiledMark(ctx, W, x, y, label, fontPx, angleRad, fillStyle);
+    }
+  }
+  return cv.toBuffer("image/png");
+}
+function buildFreeWatermarkGridFilter({
+  currentVideoLabel,
+  targetW,
+  targetH,
+  nextInputIdx,
+  tempDir,
+  runtimeRoot,
+  escapeFfmpegFilterPath: escapeFfmpegFilterPath2
+}) {
+  const W = Math.max(320, Math.round(Number(targetW) || 1920));
+  const H = Math.max(240, Math.round(Number(targetH) || 1080));
+  const isVert = H > W;
+  const cols = isVert ? 3 : 4;
+  const rows = isVert ? 6 : 4;
+  const padY = 22;
+  const canvasMod = loadNapiCanvasSafe(runtimeRoot);
+  if (canvasMod && tempDir) {
+    try {
+      if (canvasMod.GlobalFonts?.registerFromPath) {
+        for (const rel of ["BeVietnamPro-Bold.ttf", "Inter-Bold.ttf"]) {
+          const fp = path17.join(runtimeRoot || "", "public", "fonts", rel);
+          if (fs19.existsSync(fp)) {
+            try {
+              canvasMod.GlobalFonts.registerFromPath(fp);
+            } catch {
+            }
+          }
+        }
+      }
+      const stamp = `${Date.now()}_${Math.floor(Math.random() * 1e5)}`;
+      const sheetAPath = path17.join(tempDir, `kmx_free_wm_a_${stamp}.png`);
+      const sheetBPath = path17.join(tempDir, `kmx_free_wm_b_${stamp}.png`);
+      const bufA = renderSheetPng(canvasMod, {
+        W,
+        H,
+        padY,
+        cols,
+        rows,
+        seed: 1263360065,
+        offsetHalfCell: false,
+        angleRangeDeg: [-26, -12],
+        labels: ["KARAMAX", "KARAMAX FREE", "◆ KARAMAX"],
+        fillStyle: "#FFFFFF"
+      });
+      const bufB = renderSheetPng(canvasMod, {
+        W,
+        H,
+        padY,
+        cols,
+        rows,
+        seed: 1263360066,
+        offsetHalfCell: true,
+        angleRangeDeg: [10, 24],
+        labels: ["KARAMAX FREE", "KARAMAX", "KARAMAX.VN"],
+        fillStyle: "#EAF4FF"
+      });
+      fs19.mkdirSync(tempDir, { recursive: true });
+      fs19.writeFileSync(sheetAPath, bufA);
+      fs19.writeFileSync(sheetBPath, bufB);
+      const idxA = nextInputIdx;
+      const idxB = nextInputIdx + 1;
+      const speedA = Math.max(46, Math.round(W * 0.038));
+      const speedB = Math.max(32, Math.round(W * 0.027));
+      const filterFragment = `;[${idxA}:v]format=rgba,colorchannelmixer=aa=0.22[wma];[${idxB}:v]format=rgba,colorchannelmixer=aa=0.17[wmb];${currentVideoLabel}[wma]overlay=x='-mod(t*${speedA},W)':y='-${padY}+round(12*sin(t*0.72))':eof_action=repeat:format=auto[vfw_a];[vfw_a][wmb]overlay=x='mod(t*${speedB},W)-W':y='-${padY}+round(14*cos(t*0.95))':eof_action=repeat:format=auto[vfreewm]`;
+      return {
+        inputArgs: ["-i", sheetAPath, "-i", sheetBPath],
+        nextInputIdx: nextInputIdx + 2,
+        filterFragment,
+        outputLabel: "[vfreewm]",
+        tempFiles: [sheetAPath, sheetBPath]
+      };
+    } catch (err) {
+      console.warn("[FreeWatermark] Canvas grid generation failed, falling back to drawtext grid:", err?.message || err);
+    }
+  }
+  const wmFontCandidates = [
+    path17.join(runtimeRoot || "", "public", "fonts", "BeVietnamPro-Bold.ttf"),
+    path17.join(runtimeRoot || "", "public", "fonts", "Inter-Bold.ttf"),
+    "C:\\Windows\\Fonts\\seguisb.ttf",
+    "C:\\Windows\\Fonts\\arial.ttf"
+  ];
+  const wmFont = wmFontCandidates.find((fp) => fp && fs19.existsSync(fp)) || "";
+  const fontArg = wmFont && typeof escapeFfmpegFilterPath2 === "function" ? `fontfile='${escapeFfmpegFilterPath2(wmFont)}':` : "";
+  const wmSize = Math.max(20, Math.round(Math.min(W, H) * 0.03));
+  const rowSpecs = [
+    { yPct: 0.14, vx: -68, amp: 14, freq: 0.7, phase: 0.2, text: "KARAMAX FREE     ◆     KARAMAX     ◆     KARAMAX FREE" },
+    { yPct: 0.32, vx: 54, amp: 16, freq: 0.9, phase: 1.5, text: "◆     KARAMAX     ◆     KARAMAX FREE     ◆     KARAMAX" },
+    { yPct: 0.52, vx: -76, amp: 12, freq: 0.6, phase: 2.8, text: "KARAMAX FREE     ◆     KARAMAX.VN     ◆     KARAMAX" },
+    { yPct: 0.72, vx: 62, amp: 15, freq: 0.85, phase: 4.1, text: "KARAMAX     ◆     KARAMAX FREE     ◆     KARAMAX" },
+    { yPct: 0.88, vx: -58, amp: 11, freq: 1, phase: 5.3, text: "◆     KARAMAX FREE     ◆     KARAMAX     ◆     KARAMAX" }
+  ];
+  const chain = rowSpecs.map((r) => {
+    const baseY = Math.round(H * r.yPct);
+    const xExpr = r.vx < 0 ? `w-mod(t*${Math.abs(r.vx)}+${Math.round(r.phase * 180)},w+tw)` : `mod(t*${r.vx}+${Math.round(r.phase * 180)},w+tw)-tw`;
+    const yExpr = `${baseY}+round(${r.amp}*sin(t*${r.freq}+${r.phase}))`;
+    return `drawtext=${fontArg}text='${r.text}':fontsize=${wmSize}:fontcolor=white@0.20:shadowcolor=black@0.35:shadowx=1:shadowy=1:x='${xExpr}':y='${yExpr}'`;
+  }).join(",");
+  return {
+    inputArgs: [],
+    nextInputIdx,
+    filterFragment: `;${currentVideoLabel}${chain}[vfreewm]`,
+    outputLabel: "[vfreewm]",
+    tempFiles: []
+  };
+}
+
+// server/local/renderer.mjs
 import { buildSafeOutputFilePath as buildSafeOutputFilePath2, escapeFfmpegFilterPath } from "./userDataPaths.mjs";
 import { spawn as spawn6 } from "child_process";
 import fs142 from "fs";
@@ -12727,6 +12936,7 @@ async function renderKaraokeVideo(req, ctx) {
   const normalizedLyrics = normalizeLyricsTimestamps(req.lyricsLines || [], offsetSec);
   let assPath = null;
   let stagedFontsDir = null;
+  const freeWmTempFiles = [];
   try {
     let targetW = isVertical ? 1080 : 1920;
     let targetH = isVertical ? 1920 : 1080;
@@ -13036,20 +13246,24 @@ async function renderKaraokeVideo(req, ctx) {
       currentVideoLabel = "[vspec]";
     }
     if (forceFreeWatermark) {
-      const wmFontCandidates = [
-        path152.join(runtimeRoot, "public", "fonts", "BeVietnamPro-Bold.ttf"),
-        path152.join(runtimeRoot, "public", "fonts", "Inter-Bold.ttf"),
-        "C:\\Windows\\Fonts\\seguisb.ttf",
-        "C:\\Windows\\Fonts\\segoeui.ttf",
-        "C:\\Windows\\Fonts\\arial.ttf"
-      ];
-      const wmFont = wmFontCandidates.find((fp) => fp && fs142.existsSync(fp)) || "";
-      const wmSize = Math.max(18, Math.round(targetH * 0.024));
-      const padX = Math.max(18, Math.round(targetW * 0.02));
-      const padY = Math.max(16, Math.round(targetH * 0.02));
-      const fontArg = wmFont ? `fontfile='${escapeFfmpegFilterPath(wmFont)}':` : "";
-      filterComplex += `;${currentVideoLabel}drawtext=${fontArg}text='KARAMAX FREE':fontsize=${wmSize}:fontcolor=white@0.82:box=1:boxcolor=black@0.45:boxborderw=8:x=w-tw-${padX}:y=h-th-${padY}[vfreewm]`;
-      currentVideoLabel = "[vfreewm]";
+      const wmGrid = buildFreeWatermarkGridFilter({
+        currentVideoLabel,
+        targetW,
+        targetH,
+        nextInputIdx,
+        tempDir: ctx.tempDir,
+        runtimeRoot,
+        escapeFfmpegFilterPath
+      });
+      if (wmGrid.inputArgs.length > 0) {
+        inputArgs.push(...wmGrid.inputArgs);
+        nextInputIdx = wmGrid.nextInputIdx;
+      }
+      if (wmGrid.tempFiles.length > 0) {
+        freeWmTempFiles.push(...wmGrid.tempFiles);
+      }
+      filterComplex += wmGrid.filterFragment;
+      currentVideoLabel = wmGrid.outputLabel;
     }
     filterComplex += `;${videoSpec.videoFinalizeFilter(currentVideoLabel)}`;
     let encoderUsed = videoSpec.encoderUsed;
@@ -13194,6 +13408,12 @@ async function renderKaraokeVideo(req, ctx) {
       } catch {
       }
     }
+    for (const fp of freeWmTempFiles) {
+      try {
+        if (fp && fs142.existsSync(fp)) fs142.unlinkSync(fp);
+      } catch {
+      }
+    }
   }
 }
 
@@ -13203,7 +13423,7 @@ import { exportProjectToCapCut, getCapCutStatus, openCapCutDesktop } from "./nle
 import { readKmxFile, writeKmxFile } from "./nle/kmxFormat.mjs";
 import { Router as Router22 } from "express";
 import fs162 from "fs";
-import path17 from "path";
+import path172 from "path";
 var LEGACY_SUBTITLE_UNSUPPORTED_ERROR = "Định dạng phụ đề cũ đã ngừng hỗ trợ. Vui lòng sử dụng định dạng .KMX, .ASS, .LRC hoặc .SRT của Karamax.";
 function createExportRouter(ctx) {
   const router = Router22();
@@ -13225,7 +13445,7 @@ function createExportRouter(ctx) {
     try {
       const { filePath, content, ext } = req.body || {};
       let raw = typeof content === "string" ? content : "";
-      let resolvedExt = String(ext || (filePath ? path17.extname(String(filePath)) : ".lrc") || ".lrc").toLowerCase();
+      let resolvedExt = String(ext || (filePath ? path172.extname(String(filePath)) : ".lrc") || ".lrc").toLowerCase();
       if (resolvedExt === ".kmx") {
         if (!filePath || !fs162.existsSync(String(filePath))) {
           return res.status(400).json({ success: false, error: "Không tìm thấy tệp .kmx." });
@@ -13245,7 +13465,7 @@ function createExportRouter(ctx) {
       }
       if (!raw && filePath && fs162.existsSync(String(filePath))) {
         raw = fs162.readFileSync(String(filePath), "utf8");
-        resolvedExt = (path17.extname(String(filePath)) || ".lrc").toLowerCase();
+        resolvedExt = (path172.extname(String(filePath)) || ".lrc").toLowerCase();
       }
       if (!raw) {
         return res.status(400).json({ success: false, error: "No subtitle content provided" });
@@ -13265,7 +13485,7 @@ function createExportRouter(ctx) {
       if (!filePath || !fs162.existsSync(filePath)) {
         return res.status(400).json({ ok: false, error: "Không tìm thấy tệp lời." });
       }
-      const ext = (path17.extname(filePath) || ".txt").toLowerCase();
+      const ext = (path172.extname(filePath) || ".txt").toLowerCase();
       if (ext === ".kmx") {
         const kmxDoc = readKmxFile(filePath);
         const lines2 = Array.isArray(kmxDoc.lyricsLines) ? kmxDoc.lyricsLines : [];
@@ -13328,7 +13548,7 @@ function createExportRouter(ctx) {
       const targetPath = String(filePath || savePath || "").trim();
       const resolvedStyle = subtitleStyle || style || {};
       const shiftedLines = normalizeLyricsTimestamps(lines, Number(syncOffsetMs || 0) / 1e3);
-      const extFromPath = targetPath ? path17.extname(targetPath).replace(/^\./, "").toLowerCase() : "";
+      const extFromPath = targetPath ? path172.extname(targetPath).replace(/^\./, "").toLowerCase() : "";
       const lowerFmt = String(format || extFromPath || "ass").toLowerCase().replace(/^\./, "");
       if (lowerFmt === "kmx") {
         if (!targetPath) {
@@ -13368,7 +13588,7 @@ function createExportRouter(ctx) {
         text = generateAssContent(shiftedLines, { ...resolvedStyle, songTitle });
       }
       if (targetPath) {
-        fs162.mkdirSync(path17.dirname(targetPath), { recursive: true });
+        fs162.mkdirSync(path172.dirname(targetPath), { recursive: true });
         fs162.writeFileSync(targetPath, text, "utf8");
       }
       return res.json({ success: true, filePath: targetPath || null, format: lowerFmt, content: text });
@@ -13781,13 +14001,13 @@ function createAiLocalRouter(ctx) {
 // server/local/cloudAlignClient.mjs
 import crypto8 from "crypto";
 import { Router as Router7 } from "express";
-import fs23 from "fs";
+import fs24 from "fs";
 import path25 from "path";
 
 // server/local/byokRegionHelper.mjs
 import { spawn as spawn7 } from "child_process";
 import crypto5 from "crypto";
-import fs19 from "fs";
+import fs20 from "fs";
 import path21 from "path";
 import { inferCloudAsrLanguageCode, resolveElevenLabsModel as resolveElevenLabsModel2, transcribeWithElevenLabsScribe } from "./parallelPipeline.mjs";
 function resolveBestVocalForWindow(targetAudio, rStart, rEnd) {
@@ -13798,7 +14018,7 @@ function resolveBestVocalForWindow(targetAudio, rStart, rEnd) {
     const ext = path21.extname(targetAudio);
     for (const candExt of [ext, ".wav", ".flac"]) {
       const sibWet = path21.join(dir, `vocals${candExt}`);
-      if (sibWet !== targetAudio && fs19.existsSync(sibWet)) {
+      if (sibWet !== targetAudio && fs20.existsSync(sibWet)) {
         const dryVa = extractSingleVocalActivityMap(targetAudio, 0.05);
         const wetVa = extractSingleVocalActivityMap(sibWet, 0.05);
         if (dryVa && wetVa) {
@@ -13840,11 +14060,11 @@ function sliceWavClip(audioPath, tempDir, clipStart, clipDur, { boostClarity = f
     const proc = spawn7(ffmpegBin, args, { windowsHide: true });
     proc.on("error", reject);
     proc.on("close", (code) => {
-      if (code === 0 && fs19.existsSync(outPath) && fs19.statSync(outPath).size > 512) {
+      if (code === 0 && fs20.existsSync(outPath) && fs20.statSync(outPath).size > 512) {
         resolve(outPath);
       } else {
         try {
-          if (fs19.existsSync(outPath)) fs19.unlinkSync(outPath);
+          if (fs20.existsSync(outPath)) fs20.unlinkSync(outPath);
         } catch {
         }
         reject(new Error(`Không thể cắt đoạn âm thanh BYOK (FFmpeg exit ${code}).`));
@@ -14048,7 +14268,7 @@ async function runByokRegionWithSelfVerify(ctx, {
   } finally {
     for (const f of tempFiles) {
       try {
-        if (fs19.existsSync(f)) fs19.unlinkSync(f);
+        if (fs20.existsSync(f)) fs20.unlinkSync(f);
       } catch {
       }
     }
@@ -14129,7 +14349,7 @@ async function verifyAndRescueFullSongByok(ctx, {
 // server/local/cloudTransport.mjs
 import { spawn as spawn8 } from "child_process";
 import crypto6 from "crypto";
-import fs20 from "fs";
+import fs21 from "fs";
 import path23 from "path";
 var MAX_CLOUD_AUDIO_BYTES = 11 * 1024 * 1024;
 var MAX_LOSSLESS_FULL_FLAC_BYTES = Math.round(6.5 * 1024 * 1024);
@@ -14146,24 +14366,24 @@ function runFfmpegAudioEncode(ffmpegBin, args, outPath, { registerProcess = null
     });
     proc.on("error", (err) => {
       try {
-        if (fs20.existsSync(outPath)) fs20.unlinkSync(outPath);
+        if (fs21.existsSync(outPath)) fs21.unlinkSync(outPath);
       } catch {
       }
       reject(err);
     });
     proc.on("close", (code) => {
       try {
-        if (code !== 0 || !fs20.existsSync(outPath)) {
+        if (code !== 0 || !fs21.existsSync(outPath)) {
           throw new Error(`FFmpeg exit ${code}: ${errTail.slice(-260)}`);
         }
-        const buf = fs20.readFileSync(outPath);
+        const buf = fs21.readFileSync(outPath);
         if (buf.length === 0) throw new Error("Tệp vocal nén rỗng.");
         resolve(buf);
       } catch (err) {
         reject(err);
       } finally {
         try {
-          if (fs20.existsSync(outPath)) fs20.unlinkSync(outPath);
+          if (fs21.existsSync(outPath)) fs21.unlinkSync(outPath);
         } catch {
         }
       }
@@ -14196,7 +14416,7 @@ function createSessionLruCache() {
 }
 function buildAudioStatKey(audioPath) {
   try {
-    const st = fs20.statSync(audioPath);
+    const st = fs21.statSync(audioPath);
     return `${path23.resolve(audioPath)}:${st.size}:${Math.trunc(st.mtimeMs)}`;
   } catch {
     return String(audioPath || "");
@@ -14210,7 +14430,7 @@ async function compressAudioToMp3Base64(audioPath, tempDir, {
   registerProcess = null,
   jobId = null
 } = {}) {
-  if (!audioPath || !fs20.existsSync(audioPath)) {
+  if (!audioPath || !fs21.existsSync(audioPath)) {
     throw new Error(`Không tìm thấy tệp âm thanh vocal: ${audioPath || "(trống)"}`);
   }
   const ffmpegBin = ensureFfmpegPath() || "ffmpeg";
@@ -14409,7 +14629,7 @@ async function callCloudJson(ctx, endpoint, payload, { timeoutMs = 42e4 } = {}) 
 // server/local/localMultilingualRunner.mjs
 import { spawn as spawn9 } from "child_process";
 import crypto7 from "crypto";
-import fs21 from "fs";
+import fs23 from "fs";
 import path24 from "path";
 var VIETNAMESE_EXCLUSIVE_RE = /[ăđơưĂĐƠƯảạấầẩẫậắằẳẵặẻẽẹếềểễệỉĩịỏọốồổỗộớờởỡợủũụứừửữựỷỹỵẢẠẤẦẨẪẬẮẰẲẴẶẺẼẸẾỀỂỄỆỈĨỊỎỌỐỒỔỖỘỚỜỞỠỢỦŨỤỨỪỬỮỰỶỸỴ]/;
 var CJK_OR_FOREIGN_SCRIPT_RE = /[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\u0400-\u04FF\u0E00-\u0E7F\u0900-\u097F]/;
@@ -14450,7 +14670,7 @@ ${songHint || ""}`.trim();
 function isLocalMultilingualPackInstalled() {
   const sharedRoot = getSharedModelsRoot();
   for (const sub of ["faster-whisper-large-v3-turbo", "faster-whisper-large-v3"]) {
-    if (fs21.existsSync(path24.join(sharedRoot, "multilingual_models", sub, "model.bin"))) return true;
+    if (fs23.existsSync(path24.join(sharedRoot, "multilingual_models", sub, "model.bin"))) return true;
   }
   const home = process.env.USERPROFILE || process.env.HOME || "";
   if (home) {
@@ -14460,10 +14680,10 @@ function isLocalMultilingualPackInstalled() {
       "models--Systran--faster-whisper-large-v3"
     ]) {
       const snapDir = path24.join(home, ".cache", "huggingface", "hub", repo, "snapshots");
-      if (fs21.existsSync(snapDir)) {
+      if (fs23.existsSync(snapDir)) {
         try {
-          for (const ent of fs21.readdirSync(snapDir)) {
-            if (fs21.existsSync(path24.join(snapDir, ent, "model.bin"))) return true;
+          for (const ent of fs23.readdirSync(snapDir)) {
+            if (fs23.existsSync(path24.join(snapDir, ent, "model.bin"))) return true;
           }
         } catch {
         }
@@ -14488,7 +14708,7 @@ function runLocalMultilingualScript(ctx, {
     const runtimeRoot = ctx.unpackedRoot || ctx.projectRoot;
     const pyBin = resolvePythonBinary(runtimeRoot, cfg.pythonBinOverride);
     const scriptPath = path24.join(runtimeRoot, "python_worker", "local_multilingual.py");
-    if (!fs21.existsSync(scriptPath)) {
+    if (!fs23.existsSync(scriptPath)) {
       return reject(new Error("Không tìm thấy tệp thực thi local_multilingual.py."));
     }
     const outJson = path24.join(ctx.tempDir, `local_ml_${Date.now()}_${crypto7.randomBytes(4).toString("hex")}.json`);
@@ -14541,15 +14761,15 @@ function runLocalMultilingualScript(ctx, {
     });
     proc.on("error", (err) => {
       try {
-        if (fs21.existsSync(outJson)) fs21.unlinkSync(outJson);
+        if (fs23.existsSync(outJson)) fs23.unlinkSync(outJson);
       } catch {
       }
       reject(err);
     });
     proc.on("close", (code) => {
       try {
-        if (fs21.existsSync(outJson)) {
-          lastJson = JSON.parse(fs21.readFileSync(outJson, "utf8"));
+        if (fs23.existsSync(outJson)) {
+          lastJson = JSON.parse(fs23.readFileSync(outJson, "utf8"));
         }
         if (lastJson?.status === "success" && Array.isArray(lastJson.lines)) {
           return resolve(lastJson);
@@ -14561,7 +14781,7 @@ function runLocalMultilingualScript(ctx, {
         reject(e);
       } finally {
         try {
-          if (fs21.existsSync(outJson)) fs21.unlinkSync(outJson);
+          if (fs23.existsSync(outJson)) fs23.unlinkSync(outJson);
         } catch {
         }
       }
@@ -14584,7 +14804,7 @@ function createCloudAlignRouter(ctx) {
     const body = req.body || {};
     const jobId = body.jobId ? String(body.jobId) : void 0;
     const targetAudio = String(body.vocalsPath || body.audioPath || "").trim();
-    if (!targetAudio || !fs23.existsSync(targetAudio)) {
+    if (!targetAudio || !fs24.existsSync(targetAudio)) {
       return res.status(400).json({ success: false, error: `Không tìm thấy file vocal: ${targetAudio}` });
     }
     const cfg = ctx.loadConfig();
@@ -14872,7 +15092,7 @@ function createCloudAlignRouter(ctx) {
       ctx.acquireExtraSecrets(reqSecrets.length > 0 ? reqSecrets : void 0);
       const t0 = Date.now();
       try {
-        if (actionName === "transcribe-region" && hasBoundedWindow && hasActiveByok && targetAudio && fs23.existsSync(targetAudio)) {
+        if (actionName === "transcribe-region" && hasBoundedWindow && hasActiveByok && targetAudio && fs24.existsSync(targetAudio)) {
           try {
             const songHint = String(body.videoTitle || body.fileName || body.songTitle || path25.basename(targetAudio)).replace(/\.[^.]+$/, "");
             const byokOut = await runByokRegionWithSelfVerify(ctx, {
@@ -14941,7 +15161,7 @@ function createCloudAlignRouter(ctx) {
         }
         const reqRegWhisper = body.whisperModel || cfg.whisperModel || "large-v3-turbo";
         const reqRegCtc = body.ctcAlignEngine || body.ctcEngine || cfg.ctcAlignEngine || cfg.ctcEngine || "wav2vec2_vi";
-        if (actionName === "transcribe-region" && hasBoundedWindow && targetAudio && fs23.existsSync(targetAudio) && isForeignMultilingualRequest({
+        if (actionName === "transcribe-region" && hasBoundedWindow && targetAudio && fs24.existsSync(targetAudio) && isForeignMultilingualRequest({
           language: body.language,
           whisperModel: reqRegWhisper,
           ctcEngine: reqRegCtc,
@@ -14971,7 +15191,7 @@ function createCloudAlignRouter(ctx) {
         const shouldSliceWindow = hasBoundedWindow && (actionName === "realign-region" || actionName === "transcribe-region");
         const isShortClip = shouldSliceWindow && rEnd - rStart < 4.5;
         let compressed = { audioBase64: "", audioFileName: "vocals.mp3", clipOffsetSec: 0 };
-        if (targetAudio && fs23.existsSync(targetAudio)) {
+        if (targetAudio && fs24.existsSync(targetAudio)) {
           compressed = await compressAudioToMp3Base64(targetAudio, ctx.tempDir, {
             ...shouldSliceWindow ? {
               startTime: rStart,
@@ -24763,7 +24983,7 @@ function createServerApp(options) {
   const projectRoot = options?.projectRoot || process.env.KARASTUDIO_PROJECT_ROOT || path26.resolve(path26.dirname(fileURLToPath2(import.meta.url)), "..");
   if (isCommercial) {
     const parentDir = path26.dirname(projectRoot);
-    if (path26.basename(projectRoot).toLowerCase() === "app.asar" && fs24.existsSync(path26.join(parentDir, "app.asar.unpacked"))) {
+    if (path26.basename(projectRoot).toLowerCase() === "app.asar" && fs25.existsSync(path26.join(parentDir, "app.asar.unpacked"))) {
       const check = verifyUnpackedIntegrity(parentDir);
       if (!check.valid) {
         console.error(`[SECURITY] Unpacked resource integrity failure (${check.reason}). Terminating.`);
@@ -24810,7 +25030,7 @@ function createServerApp(options) {
     const roots = [path26.resolve(ctx.tempDir), path26.resolve(path26.join(ctx.projectRoot, "temp"))];
     for (const rootDir of roots) {
       const full = path26.resolve(rootDir, rel);
-      if ((full === rootDir || full.startsWith(rootDir + path26.sep)) && fs24.existsSync(full)) {
+      if ((full === rootDir || full.startsWith(rootDir + path26.sep)) && fs25.existsSync(full)) {
         req.query = { ...req.query, path: full };
         return streamLocalMedia(req, res);
       }
