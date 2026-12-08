@@ -216,8 +216,15 @@ async function run() {
   assert(smoke.report.utilityPid > 0, "Backend utilityProcess PID missing");
   assert.strictEqual(smoke.report.healthNoAuth, 401, "SECURITY BREACH: KARASTUDIO_DEV_NO_AUTH=1 bypassed X-App-Token in commercial build!");
   assert.strictEqual(smoke.report.proGate4kStatus, 402, "SECURITY BREACH: KARASTUDIO_DEV_BYPASS_PRO=1 bypassed Pro 4K gate in commercial build!");
+  assert.strictEqual(smoke.report.isCommercialBuild, true, "Commercial build flag isCommercialBuild must be true!");
+  assert(
+    typeof smoke.report.cloudApiUrl === "string" &&
+      smoke.report.cloudApiUrl.startsWith("https://") &&
+      !/127\.0\.0\.1|localhost/i.test(smoke.report.cloudApiUrl),
+    `RELEASE BLOCKER: Commercial build pointed to non-HTTPS or loopback Cloud URL: ${smoke.report.cloudApiUrl}`
+  );
   console.log(
-    `[5/8 PASS] Live Packaged Boot & Anti-Bypass: asar=true, utilityPid=${smoke.report.utilityPid}, noAuth=${smoke.report.healthNoAuth} (DEV_NO_AUTH blocked!), 4K_gate=${smoke.report.proGate4kStatus}/${smoke.report.proGate4kCode} (DEV_BYPASS_PRO blocked!).`
+    `[5/8 PASS] Live Packaged Boot & Anti-Bypass: asar=true, utilityPid=${smoke.report.utilityPid}, cloud=${smoke.report.cloudApiUrl} (reachable=${smoke.report.cloudReachable}), noAuth=${smoke.report.healthNoAuth}, 4K_gate=${smoke.report.proGate4kStatus}/${smoke.report.proGate4kCode}.`
   );
 
   // 6. 1-Byte ASAR Header Tamper Rejection Test

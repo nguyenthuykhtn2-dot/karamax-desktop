@@ -4,6 +4,14 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.5.15] - 2026-12-08 (Sửa Kết Nối Máy Chủ Cloud Thương Mại & Thanh Kéo Giãn Khung Làm Việc Mảnh)
+
+### Sửa lỗi & Cải tiến
+- **Sửa triệt để lỗi kết nối máy chủ `http://127.0.0.1:4000` trên bản thương mại**: ghim mặc định địa chỉ máy chủ sản xuất `https://161-248-146-167.sslip.io` trong quy trình đóng gói, tự động bỏ qua mọi địa chỉ loopback cũ lưu trên máy khách và bổ sung kiểm duyệt kết nối Cloud tự động trong bước kiểm tra phát hành.
+- **Nâng cấp thanh kéo giãn kích thước khung làm việc (`workspaceSplitterAddon`)**: thiết kế lại đường chia khung Lời / Màn hình / Thuộc tính / Timeline thành đường mảnh 1px tinh gọn với vùng bắt chuột 9px rộng rãi, sáng viền xám bạc 2px mượt mà khi rê chuột và kéo thả.
+
+---
+
 ## [1.5.14] - 2026-12-08 (Màn Hình Khởi Động Nổi Không Viền & Đồng Bộ Toàn Diện Nhận Diện Karamax)
 
 ### Nhận diện thương hiệu & Giao diện

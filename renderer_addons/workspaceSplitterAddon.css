@@ -1,0 +1,119 @@
+/* Karamax Precision Hairline Panel Splitters
+   Matches minimalist dark NLE workstation splitters:
+   - 1px crisp dark hairline at rest (zero chunky 4px gutter clutter)
+   - Generous 9px invisible hit area centered on the hairline (effortless hover/grab)
+   - Smooth 2px neutral silver-gray guide line with subtle halo on hover & active drag (zero layout shift) */
+
+.ks-splitter-v {
+  position: relative !important;
+  width: 1px !important;
+  flex-shrink: 0 !important;
+  cursor: col-resize !important;
+  background-color: var(--ks-border-subtle, #2A2A2A) !important;
+  border: none !important;
+  overflow: visible !important;
+  z-index: 40 !important;
+  transition: background-color 110ms ease !important;
+}
+
+/* Generous 9px invisible hit target centered on the 1px vertical seam */
+.ks-splitter-v::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  right: -4px;
+  cursor: col-resize;
+  background: transparent;
+}
+
+/* Precision 2px neutral silver-gray highlight guide on hover / drag (zero layout shift) */
+.ks-splitter-v::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  background-color: transparent;
+  box-shadow: none;
+  pointer-events: none;
+  transition: background-color 110ms ease, box-shadow 110ms ease;
+}
+
+.ks-splitter-v:hover {
+  background-color: transparent !important;
+}
+
+.ks-splitter-v:hover::after {
+  background-color: #6B6B6B;
+  box-shadow: 0 0 6px rgba(185, 185, 185, 0.2);
+}
+
+.ks-splitter-v.is-dragging {
+  background-color: transparent !important;
+}
+
+.ks-splitter-v.is-dragging::after {
+  background-color: #8A8A8A;
+  box-shadow: 0 0 8px rgba(210, 210, 210, 0.28);
+}
+
+/* Horizontal Timeline Splitter (matching precision hairline style) */
+.ks-splitter-h {
+  position: relative !important;
+  height: 1px !important;
+  flex-shrink: 0 !important;
+  cursor: row-resize !important;
+  background-color: var(--ks-border-subtle, #2A2A2A) !important;
+  border: none !important;
+  overflow: visible !important;
+  z-index: 40 !important;
+  transition: background-color 110ms ease !important;
+}
+
+/* Generous 9px invisible hit target centered on the 1px horizontal seam */
+.ks-splitter-h::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -4px;
+  bottom: -4px;
+  cursor: row-resize;
+  background: transparent;
+}
+
+.ks-splitter-h::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 2px;
+  transform: translateY(-50%);
+  background-color: transparent;
+  box-shadow: none;
+  pointer-events: none;
+  transition: background-color 110ms ease, box-shadow 110ms ease;
+}
+
+.ks-splitter-h:hover {
+  background-color: transparent !important;
+}
+
+.ks-splitter-h:hover::after {
+  background-color: #6B6B6B;
+  box-shadow: 0 0 6px rgba(185, 185, 185, 0.2);
+}
+
+.ks-splitter-h.is-dragging {
+  background-color: transparent !important;
+}
+
+.ks-splitter-h.is-dragging::after {
+  background-color: #8A8A8A;
+  box-shadow: 0 0 8px rgba(210, 210, 210, 0.28);
+}

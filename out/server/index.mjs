@@ -671,14 +671,15 @@ function createAccountStore({ dataRoot, loadConfig }) {
     writeFileAtomicUtf8(accountPath, JSON.stringify(payload, null, 2));
   }
   loadFromDisk();
+  const isLoopbackUrl = (u) => /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(String(u || "").trim());
   function getCloudApiUrl() {
     if (IS_COMMERCIAL_STORE) {
-      if (state.cloudApiUrl && isAllowedCommercialApiUrl(state.cloudApiUrl)) {
+      if (state.cloudApiUrl && !isLoopbackUrl(state.cloudApiUrl) && isAllowedCommercialApiUrl(state.cloudApiUrl)) {
         return state.cloudApiUrl.replace(/\/+$/, "");
       }
       const cfg2 = typeof loadConfig === "function" ? loadConfig() : {};
       const cfgUrl2 = String(cfg2?.cloudApiUrl || "").trim();
-      if (cfgUrl2 && isAllowedCommercialApiUrl(cfgUrl2)) {
+      if (cfgUrl2 && !isLoopbackUrl(cfgUrl2) && isAllowedCommercialApiUrl(cfgUrl2)) {
         return cfgUrl2.replace(/\/+$/, "");
       }
       return DEFAULT_COMMERCIAL_CLOUD_URL.replace(/\/+$/, "");

@@ -134,8 +134,16 @@ async function run() {
   console.log(`\n=== Karamax Commercial Release Pipeline v${version} ===`);
 
   if (!skipBuild) {
+    let cloudUrlArg = readArg("--cloud-url=", "").trim();
+    if (!cloudUrlArg) {
+      try {
+        cloudUrlArg = new URL(cdnBase).origin;
+      } catch {
+        cloudUrlArg = "https://161-248-146-167.sslip.io";
+      }
+    }
     runNodeScript("build-server.mjs", ["--target=dev"]);
-    runNodeScript("build_release.mjs", [`--out=${stagingDir}`]);
+    runNodeScript("build_release.mjs", [`--out=${stagingDir}`, `--cloud-url=${cloudUrlArg}`]);
     runNodeScript("verify_release.mjs", [`--dir=${stagingDir}`]);
     runNodeScript("build_installer.mjs", [`--staging=${stagingDir}`, `--out-dir=${outDir}`, `--version=${version}`]);
   }

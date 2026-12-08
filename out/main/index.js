@@ -972,6 +972,9 @@ async function runHeadlessReleaseSmoke() {
     healthNoAuth: healthNoAuth.status,
     healthWithAuth: healthWithAuth.status,
     accountStatus: accountStatus.status,
+    cloudApiUrl: accountStatus.json?.cloudApiUrl || "",
+    cloudReachable: Boolean(accountStatus.json?.cloudReachable),
+    isCommercialBuild: Boolean(accountStatus.json?.isCommercialBuild),
     proGate4kStatus: proGate4k.status,
     proGate4kCode: proGate4k.json?.code || ""
   };

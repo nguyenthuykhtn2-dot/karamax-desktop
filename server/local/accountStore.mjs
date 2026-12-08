@@ -126,14 +126,16 @@ export function createAccountStore({ dataRoot, loadConfig }) {
 
   loadFromDisk();
 
+  const isLoopbackUrl = (u) => /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(String(u || "").trim());
+
   function getCloudApiUrl() {
     if (IS_COMMERCIAL_STORE) {
-      if (state.cloudApiUrl && isAllowedCommercialApiUrl(state.cloudApiUrl)) {
+      if (state.cloudApiUrl && !isLoopbackUrl(state.cloudApiUrl) && isAllowedCommercialApiUrl(state.cloudApiUrl)) {
         return state.cloudApiUrl.replace(/\/+$/, "");
       }
       const cfg = typeof loadConfig === "function" ? loadConfig() : {};
       const cfgUrl = String(cfg?.cloudApiUrl || "").trim();
-      if (cfgUrl && isAllowedCommercialApiUrl(cfgUrl)) {
+      if (cfgUrl && !isLoopbackUrl(cfgUrl) && isAllowedCommercialApiUrl(cfgUrl)) {
         return cfgUrl.replace(/\/+$/, "");
       }
       return DEFAULT_COMMERCIAL_CLOUD_URL.replace(/\/+$/, "");

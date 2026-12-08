@@ -56,16 +56,25 @@ export function resolveCommercialSigningMaterial({ args = [], defaultCloudEnvPat
   }
   const publicKeyPem = crypto.createPublicKey(privObj).export({ type: "spki", format: "pem" }).toString("utf8").trim();
 
-  const envPubUrl = readEnvVarFromFile(defaultCloudEnvPath, "PUBLIC_BASE_URL");
-  const defaultApiUrl = (urlArg ? urlArg.slice("--cloud-url=".length) : (process.env.KARAMAX_DEFAULT_API_URL || envPubUrl || "https://api.karamax.vn")).trim().replace(/\/+$/, "");
+  const PRODUCTION_FALLBACK_URL = "https://161-248-146-167.sslip.io";
+  const isLoopbackUrl = (u) => /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(String(u || "").trim());
 
-  const origins = new Set(["https://api.karamax.vn", "http://127.0.0.1:4000", "http://localhost:4000"]);
+  const envPubUrlRaw = readEnvVarFromFile(defaultCloudEnvPath, "PUBLIC_BASE_URL");
+  const safeEnvPubUrl = envPubUrlRaw && !isLoopbackUrl(envPubUrlRaw) ? envPubUrlRaw : "";
+  const explicitUrl = urlArg ? urlArg.slice("--cloud-url=".length).trim() : (process.env.KARAMAX_DEFAULT_API_URL || "").trim();
+  const defaultApiUrl = (explicitUrl || safeEnvPubUrl || PRODUCTION_FALLBACK_URL).trim().replace(/\/+$/, "");
+
+  const origins = new Set(["https://api.karamax.vn", PRODUCTION_FALLBACK_URL]);
   try {
-    origins.add(new URL(defaultApiUrl).origin.toLowerCase());
+    const parsedOrigin = new URL(defaultApiUrl).origin.toLowerCase();
+    if (!isLoopbackUrl(parsedOrigin)) {
+      origins.add(parsedOrigin);
+    }
   } catch {}
   if (process.env.KARAMAX_ALLOWED_API_ORIGINS) {
     for (const o of process.env.KARAMAX_ALLOWED_API_ORIGINS.split(",")) {
-      if (o.trim()) origins.add(o.trim().toLowerCase());
+      const cleanO = o.trim().toLowerCase();
+      if (cleanO && !isLoopbackUrl(cleanO)) origins.add(cleanO);
     }
   }
 
