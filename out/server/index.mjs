@@ -5961,9 +5961,20 @@ function deepCloneJsonSafe(val) {
     return isRecord(val) ? { ...val } : val;
   }
 }
+var VALID_STYLE_NESTED_KEYS = /* @__PURE__ */ new Set(["karamax", "actorStyles", "customActors"]);
+var SIGNAL_SUFFIX_RE = /^[a-z]+-(orb|star|heart|note|diamond|flower|mic|butterfly|crown|ring)$/i;
 function sanitizeTemplateSubtitleStyle(rawStyle) {
   const style = isRecord(rawStyle) ? deepCloneJsonSafe(rawStyle) : {};
   style.introCardTitle = "";
+  for (const key of Object.keys(style)) {
+    if (isRecord(style[key]) && !VALID_STYLE_NESTED_KEYS.has(key)) {
+      delete style[key];
+    }
+  }
+  if (typeof style.countdownType === "string") {
+    const m = style.countdownType.trim().match(SIGNAL_SUFFIX_RE);
+    if (m) style.countdownType = `karamax-${m[1].toLowerCase()}`;
+  }
   if (isRecord(style.karamax) && isRecord(style.karamax.decoration) && isRecord(style.karamax.decoration.introCard)) {
     if (typeof style.karamax.decoration.introCard.title === "string") {
       style.karamax.decoration.introCard.title = "";

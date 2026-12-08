@@ -4,6 +4,14 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.5.7] - 2026-12-08 (Tách Biệt 100% Hiệu Ứng Giữa Các Mẫu & Tinh Gọn Menu Tệp)
+
+### Sửa lỗi
+- **Tách biệt hoàn toàn hiệu ứng giữa các mẫu**: khi chuyển từ mẫu tùy chỉnh sang mẫu có sẵn (Karamax Tím/Xanh Cổ Điển, Quét mượt KTV...) hoặc giữa các mẫu .kstpl, tự xóa sạch hiệu ứng nảy chữ, chuyển cảnh twist, mềm biên, viền 2/3, bố cục 1 dòng và bìa intro của mẫu cũ.
+- **Tinh gọn Menu Tệp**: loại bỏ dòng trùng lặp Quản lý dự án (Thư viện) khỏi menu Tệp để thao tác gọn gàng hơn.
+
+---
+
 ## [1.5.6] - 2026-12-08 (Cô Lập 100% Dự Án Kiểu CapCut, Khóa Rò Rỉ Mẫu & Sửa Toàn Diện Menu Tệp)
 
 ### Nâng cấp & Sửa lỗi

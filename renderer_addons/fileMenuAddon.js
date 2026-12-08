@@ -460,17 +460,7 @@ function buildProFileMenu(nativeMenu) {
     }
   };
 
-  // Block 1: Project Library (CapCut-style) + New / Open
-  addDirect({
-    label: "Quản lý dự án (Thư viện)...",
-    shortcut: "Ctrl+Shift+O",
-    accent: true,
-    title: "Mở kho dự án độc lập kiểu CapCut (tìm kiếm, mở, nhân bản, xóa sạch file tạm)",
-    onClick: () => {
-      closeNativeFileMenu(nativeMenu);
-      window.dispatchEvent(new CustomEvent("karamax:openProjectManager"));
-    }
-  });
+  // Block 1: New / Open Project
   addDirect({
     label: "Dự án mới",
     shortcut: "Ctrl+N",
@@ -601,17 +591,6 @@ function buildProFileMenu(nativeMenu) {
     empty.textContent = "Chưa có tệp .ksproj lưu gần đây";
     recentItems.push(empty);
   }
-  recentItems.push(makeSep());
-  recentItems.push(
-    makeItem({
-      label: "Mở Quản lý dự án (Thư viện)...",
-      accent: true,
-      onClick: () => {
-        closeNativeFileMenu(nativeMenu);
-        window.dispatchEvent(new CustomEvent("karamax:openProjectManager"));
-      }
-    })
-  );
 
   const recentGroup = makeSubmenuGroup({
     label: "Dự án gần đây",

@@ -45,12 +45,22 @@ function deepCloneJsonSafe(val) {
     return isRecord(val) ? { ...val } : val;
   }
 }
+const VALID_STYLE_NESTED_KEYS = new Set(["karamax", "actorStyles", "customActors"]);
+const SIGNAL_SUFFIX_RE = /^[a-z]+-(orb|star|heart|note|diamond|flower|mic|butterfly|crown|ring)$/i;
+
 function sanitizeTemplateSubtitleStyle(rawStyle) {
   const style = isRecord(rawStyle) ? deepCloneJsonSafe(rawStyle) : {};
-  // Templates must NEVER carry a previous song's title across different songs.
-  // Keep all visual styling (fonts, colors, effects, intro card layout/theme/badge/logo),
-  // but clear song-specific introCardTitle so each song preserves its own title.
+  // Templates must NEVER carry a previous song's title or deprecated third-party sub-blocks.
   style.introCardTitle = "";
+  for (const key of Object.keys(style)) {
+    if (isRecord(style[key]) && !VALID_STYLE_NESTED_KEYS.has(key)) {
+      delete style[key];
+    }
+  }
+  if (typeof style.countdownType === "string") {
+    const m = style.countdownType.trim().match(SIGNAL_SUFFIX_RE);
+    if (m) style.countdownType = `karamax-${m[1].toLowerCase()}`;
+  }
   if (isRecord(style.karamax) && isRecord(style.karamax.decoration) && isRecord(style.karamax.decoration.introCard)) {
     if (typeof style.karamax.decoration.introCard.title === "string") {
       style.karamax.decoration.introCard.title = "";

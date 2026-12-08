@@ -82,12 +82,30 @@ function snapshotFromLiveState(state, existingEntry = null) {
   };
 }
 
+const VALID_STYLE_NESTED_KEYS = new Set(["karamax", "actorStyles", "customActors"]);
+const SIGNAL_SUFFIX_RE = /^[a-z]+-(orb|star|heart|note|diamond|flower|mic|butterfly|crown|ring)$/i;
+
+function stripLegacyNestedStyleBlocks(styleObj) {
+  if (!styleObj || typeof styleObj !== "object") return;
+  for (const key of Object.keys(styleObj)) {
+    const v = styleObj[key];
+    if (v && typeof v === "object" && !Array.isArray(v) && !VALID_STYLE_NESTED_KEYS.has(key)) {
+      delete styleObj[key];
+    }
+  }
+  if (typeof styleObj.countdownType === "string") {
+    const m = styleObj.countdownType.trim().match(SIGNAL_SUFFIX_RE);
+    if (m) styleObj.countdownType = `karamax-${m[1].toLowerCase()}`;
+  }
+}
+
 function stripSongTitleFromTemplate(template) {
   if (!template || typeof template !== "object") return template;
   const cloned = deepClone(template);
   const ss = cloned?.settings?.subtitleStyle;
   if (ss && typeof ss === "object") {
     ss.introCardTitle = "";
+    stripLegacyNestedStyleBlocks(ss);
     if (ss.karamax && ss.karamax.decoration && ss.karamax.decoration.introCard) {
       if (typeof ss.karamax.decoration.introCard.title === "string") {
         ss.karamax.decoration.introCard.title = "";
@@ -95,6 +113,45 @@ function stripSongTitleFromTemplate(template) {
     }
   }
   return cloned;
+}
+
+function buildCleanPresetResetStyle(prevStyle, preservedTitle) {
+  const src = prevStyle && typeof prevStyle === "object" ? prevStyle : {};
+  const rawCt = typeof src.countdownType === "string" ? src.countdownType.trim() : "";
+  const ctMatch = rawCt.match(SIGNAL_SUFFIX_RE);
+  const cleanCountdown = ctMatch ? `karamax-${ctMatch[1].toLowerCase()}` : (rawCt || "karamax-orb");
+  // Completely isolate built-in presets from ANY previous template's advanced effects:
+  // drop karamax (basic, subtitle, effects, decoration), legacy blocks, actorStyles, introCard,
+  // transformEnabled, gradientOverlayEnabled, transitionInType, showingScope, stroke2/stroke3.
+  return {
+    font: src.font || "VNI-Meli-Icon",
+    fontSize: typeof src.fontSize === "number" && src.fontSize > 0 ? src.fontSize : 24,
+    normalColor: "#FFFFFF",
+    activeColor: "#06B6D4",
+    activeColorFemale: "#EC4899",
+    activeColorDuet: "#F59E0B",
+    strokeWidth: 4,
+    strokeColor: "#000000",
+    activeStrokeColor: "",
+    shadowGlow: 0,
+    shadowColor: "#000000",
+    activeRole: src.activeRole || "Nam",
+    countdownType: cleanCountdown,
+    countdownLeadTime: typeof src.countdownLeadTime === "number" ? src.countdownLeadTime : 3.5,
+    countdownSize: typeof src.countdownSize === "number" ? src.countdownSize : 32,
+    layout: "ktv-alternate",
+    wipeStyle: "smooth",
+    verticalMargin: typeof src.verticalMargin === "number" ? src.verticalMargin : 45,
+    isBold: true,
+    isItalic: false,
+    showIntroCard: false,
+    introCardTitle: preservedTitle || "",
+    watermarkText: "",
+    watermarkPosition: "top-right",
+    watermarkOpacity: 75,
+    karamax: undefined,
+    actorStyles: undefined
+  };
 }
 
 function resolveSongFallbackTitle(state) {
@@ -332,6 +389,10 @@ function initProjectIsolation() {
       ensureBaselineForAllOtherProjects(before, pid);
       const preservedTitle = String(before.subtitleStyle?.introCardTitle || "").trim() || resolveSongFallbackTitle(before);
       const cleanTemplate = stripSongTitleFromTemplate(template);
+      const tplStyle = cleanTemplate?.settings?.subtitleStyle || {};
+      const tplHasIntro = typeof tplStyle.showIntroCard === "boolean"
+        ? tplStyle.showIntroCard
+        : Boolean(tplStyle.karamax?.decoration?.introCard);
       isRestoring = true;
       try {
         orig.applyProjectTemplate(cleanTemplate, sourceLabel, sourceFilePath);
@@ -339,7 +400,24 @@ function initProjectIsolation() {
         isRestoring = false;
       }
       const after = useStudioStore.getState();
-      deepCloneActiveSubtitleStyleInStore({ introCardTitle: preservedTitle });
+      const sanitizedStyle = deepClone(after.subtitleStyle || {});
+      stripLegacyNestedStyleBlocks(sanitizedStyle);
+      sanitizedStyle.introCardTitle = preservedTitle;
+      sanitizedStyle.showIntroCard = tplHasIntro;
+      // Guarantee zero stale karamax/actorStyles bleed if the incoming template did not define them
+      if (!tplStyle.karamax) sanitizedStyle.karamax = undefined;
+      if (!tplStyle.actorStyles) sanitizedStyle.actorStyles = undefined;
+      isRestoring = true;
+      try {
+        useStudioStore.setState({
+          subtitleStyle: sanitizedStyle,
+          projects: Array.isArray(after.projects)
+            ? after.projects.map((p) => (p && p.id === after.activeProjectId ? { ...p, subtitleStyle: deepClone(sanitizedStyle) } : p))
+            : after.projects
+        });
+      } finally {
+        isRestoring = false;
+      }
       saveActiveSnapshot(useStudioStore.getState(), after.activeProjectId);
     };
   }
@@ -347,9 +425,39 @@ function initProjectIsolation() {
   if (typeof orig.applyPreset === "function") {
     wrappedActions.applyPreset = (presetId) => {
       const before = useStudioStore.getState();
-      ensureBaselineForAllOtherProjects(before, before.activeProjectId);
-      orig.applyPreset(presetId);
-      deepCloneActiveSubtitleStyleInStore();
+      const pid = before.activeProjectId;
+      ensureBaselineForAllOtherProjects(before, pid);
+      const preservedTitle = String(before.subtitleStyle?.introCardTitle || "").trim() || resolveSongFallbackTitle(before);
+      const cleanBase = buildCleanPresetResetStyle(before.subtitleStyle, preservedTitle);
+      // Reset live subtitleStyle cleanly BEFORE running orig.applyPreset so ZERO effects
+      // (transformEnabled, gradientOverlay, twist transitions, current-rows, stroke2/3, introCard)
+      // can leak from a previously selected custom template into a built-in preset!
+      isRestoring = true;
+      try {
+        useStudioStore.setState({ subtitleStyle: cleanBase });
+        orig.applyPreset(presetId);
+      } finally {
+        isRestoring = false;
+      }
+      const after = useStudioStore.getState();
+      const finalStyle = deepClone(after.subtitleStyle || {});
+      stripLegacyNestedStyleBlocks(finalStyle);
+      delete finalStyle.karamax;
+      delete finalStyle.actorStyles;
+      finalStyle.showIntroCard = false;
+      finalStyle.introCardTitle = preservedTitle;
+      isRestoring = true;
+      try {
+        useStudioStore.setState({
+          subtitleStyle: finalStyle,
+          projects: Array.isArray(after.projects)
+            ? after.projects.map((p) => (p && p.id === after.activeProjectId ? { ...p, subtitleStyle: deepClone(finalStyle) } : p))
+            : after.projects
+        });
+      } finally {
+        isRestoring = false;
+      }
+      saveActiveSnapshot(useStudioStore.getState(), after.activeProjectId);
     };
   }
 
