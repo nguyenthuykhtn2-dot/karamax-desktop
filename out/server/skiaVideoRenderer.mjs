@@ -646,23 +646,28 @@ function convertStraightRgbaToYuva420p(rgba, width, height) {
   return out;
 }
 
-function clampEvenInBounds(val, maxVal) {
-  const maxLim = Math.max(2, Math.floor(maxVal));
-  const maxEven = Math.max(2, Math.floor(maxLim / 2) * 2);
+function clampEvenRange(val, minVal, maxVal) {
+  const lo = Math.max(0, Math.ceil(minVal / 2) * 2);
+  const hi = Math.max(lo, Math.floor(maxVal / 2) * 2);
   const rounded = Math.round(val / 2) * 2;
-  return Math.max(2, Math.min(maxEven, rounded));
+  return Math.max(lo, Math.min(hi, rounded));
 }
 
-function computeEvenFitBox(srcW, srcH, targetW, targetH, videoScalePct = 100) {
+function computeEvenFitBox(srcW, srcH, targetW, targetH, videoScalePct = 100, videoOffsetXPct = 0, videoOffsetYPct = 0) {
   const tw = Math.max(2, Math.floor(Number(targetW) / 2) * 2);
   const th = Math.max(2, Math.floor(Number(targetH) / 2) * 2);
   const sw = Number(srcW) > 0 ? Math.round(Number(srcW)) : tw;
   const sh = Number(srcH) > 0 ? Math.round(Number(srcH)) : th;
   const rawPct = Number(videoScalePct);
   const pct = Number.isFinite(rawPct) && rawPct > 0 ? Math.max(10, Math.min(400, Math.round(rawPct))) : 100;
+  const rawOffX = Number(videoOffsetXPct);
+  const rawOffY = Number(videoOffsetYPct);
+  const offXPct = Number.isFinite(rawOffX) ? Math.max(-150, Math.min(150, rawOffX)) : 0;
+  const offYPct = Number.isFinite(rawOffY) ? Math.max(-150, Math.min(150, rawOffY)) : 0;
   const userScale = pct / 100;
-  if (Math.abs(userScale - 1) < 0.001 && sw === tw && sh === th) {
+  if (Math.abs(userScale - 1) < 0.001 && Math.abs(offXPct) < 0.005 && Math.abs(offYPct) < 0.005 && sw === tw && sh === th) {
     return {
+      offscreen: false,
       needsCrop: false,
       cropW: sw,
       cropH: sh,
@@ -678,25 +683,41 @@ function computeEvenFitBox(srcW, srcH, targetW, targetH, videoScalePct = 100) {
   }
   const baseScale = Math.min(tw / sw, th / sh);
   const effScale = baseScale * userScale;
-  const idealW = sw * effScale;
-  const idealH = sh * effScale;
-  const needsCropX = idealW > tw + 0.5;
-  const needsCropY = idealH > th + 0.5;
-  const cropW = needsCropX ? clampEvenInBounds(tw / effScale, sw) : sw;
-  const cropH = needsCropY ? clampEvenInBounds(th / effScale, sh) : sh;
-  const cropX = needsCropX ? Math.max(0, Math.min(sw - cropW, Math.floor((sw - cropW) / 4) * 2)) : 0;
-  const cropY = needsCropY ? Math.max(0, Math.min(sh - cropH, Math.floor((sh - cropH) / 4) * 2)) : 0;
-  const needsCrop = cropW < sw || cropH < sh;
-  let fitW = needsCropX ? tw : clampEvenInBounds(cropW * effScale, tw);
-  let fitH = needsCropY ? th : clampEvenInBounds(cropH * effScale, th);
-  // Snap near-exact aspect ratio (within 2px) cleanly to full target frame
-  if (Math.abs(tw - fitW) <= 2) fitW = tw;
-  if (Math.abs(th - fitH) <= 2) fitH = th;
+  const drawW = sw * effScale;
+  const drawH = sh * effScale;
+  const vx0 = (tw - drawW) * 0.5 + (tw * offXPct) / 100;
+  const vy0 = (th - drawH) * 0.5 + (th * offYPct) / 100;
+  const vx1 = vx0 + drawW;
+  const vy1 = vy0 + drawH;
+
+  const visX0 = Math.max(0, vx0);
+  const visY0 = Math.max(0, vy0);
+  const visX1 = Math.min(tw, vx1);
+  const visY1 = Math.min(th, vy1);
+  if (visX1 - visX0 < 2 || visY1 - visY0 < 2) {
+    return { offscreen: true, needsCrop: false, cropW: sw, cropH: sh, cropX: 0, cropY: 0, needsScale: true, fitW: tw, fitH: th, needsPad: false, padX: 0, padY: 0 };
+  }
+  const coversFullX = visX0 <= 1 && visX1 >= tw - 1;
+  const coversFullY = visY0 <= 1 && visY1 >= th - 1;
+  const clippedX = vx0 < -0.5 || vx1 > tw + 0.5;
+  const clippedY = vy0 < -0.5 || vy1 > th + 0.5;
+
+  const cropW = clippedX ? clampEvenRange((visX1 - visX0) / effScale, 2, sw) : sw;
+  const cropH = clippedY ? clampEvenRange((visY1 - visY0) / effScale, 2, sh) : sh;
+  const cropX = clippedX ? clampEvenRange((visX0 - vx0) / effScale, 0, Math.max(0, sw - cropW)) : 0;
+  const cropY = clippedY ? clampEvenRange((visY0 - vy0) / effScale, 0, Math.max(0, sh - cropH)) : 0;
+  const needsCrop = cropW < sw || cropH < sh || cropX > 0 || cropY > 0;
+
+  let fitW = coversFullX ? tw : clampEvenRange(visX1 - visX0, 2, tw);
+  let fitH = coversFullY ? th : clampEvenRange(visY1 - visY0, 2, th);
+  if (coversFullX || (Math.abs(tw - fitW) <= 2 && visX0 <= 1)) fitW = tw;
+  if (coversFullY || (Math.abs(th - fitH) <= 2 && visY0 <= 1)) fitH = th;
+
   const needsPad = fitW < tw || fitH < th;
-  const padX = needsPad ? Math.max(0, Math.min(tw - fitW, Math.floor((tw - fitW) / 4) * 2)) : 0;
-  const padY = needsPad ? Math.max(0, Math.min(th - fitH, Math.floor((th - fitH) / 4) * 2)) : 0;
+  const padX = needsPad ? clampEvenRange(visX0, 0, Math.max(0, tw - fitW)) : 0;
+  const padY = needsPad ? clampEvenRange(visY0, 0, Math.max(0, th - fitH)) : 0;
   const needsScale = fitW !== cropW || fitH !== cropH;
-  return { needsCrop, cropW, cropH, cropX, cropY, needsScale, fitW, fitH, needsPad, padX, padY };
+  return { offscreen: false, needsCrop, cropW, cropH, cropX, cropY, needsScale, fitW, fitH, needsPad, padX, padY };
 }
 
 function waitForDrainOrExit(stream, proc) {
@@ -757,6 +778,8 @@ export async function prepareSkiaVideoPlan({
   visualWidth = 0,
   visualHeight = 0,
   videoScalePct = null,
+  videoOffsetXPct = null,
+  videoOffsetYPct = null,
   scaleFilter = "",
   useBg = false,
   bgOffset = 0,
@@ -934,17 +957,21 @@ export async function prepareSkiaVideoPlan({
 
     if (useCuda && !ffBlend) {
       const effScalePct = Number(videoScalePct ?? subtitleStyle?.karamax?.basic?.videoScalePct ?? 100) || 100;
-      const fit = computeEvenFitBox(visualWidth, visualHeight, W, H, effScalePct);
+      const effOffXPct = Number(videoOffsetXPct ?? subtitleStyle?.karamax?.basic?.videoOffsetXPct ?? 0) || 0;
+      const effOffYPct = Number(videoOffsetYPct ?? subtitleStyle?.karamax?.basic?.videoOffsetYPct ?? 0) || 0;
+      const fit = computeEvenFitBox(visualWidth, visualHeight, W, H, effScalePct, effOffXPct, effOffYPct);
       const cudaColorParams = "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709";
       const bgStages = [];
-      if (fit.needsCrop) {
+      if (fit.offscreen) {
+        bgStages.push(`scale=${W}:${H}:flags=fast_bilinear`, "drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill");
+      } else if (fit.needsCrop) {
         bgStages.push(`crop=${fit.cropW}:${fit.cropH}:${fit.cropX}:${fit.cropY}`);
       }
       bgStages.push("setsar=1", "format=yuv420p", cudaColorParams, "hwupload_cuda");
-      if (fit.needsScale) {
+      if (!fit.offscreen && fit.needsScale) {
         bgStages.push(`scale_cuda=${fit.fitW}:${fit.fitH}:format=yuv420p`, "setsar=1");
       }
-      if (fit.needsPad) {
+      if (!fit.offscreen && fit.needsPad) {
         bgStages.push(`pad_cuda=${W}:${H}:${fit.padX}:${fit.padY}:color=black`, "setsar=1");
       }
       bgStages.push(`fps=${outFps}`);

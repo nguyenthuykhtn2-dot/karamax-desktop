@@ -155,21 +155,48 @@ static std::wstring ReadRegString(HKEY root, const wchar_t* subKey, const wchar_
 	return std::wstring(buf);
 }
 
+static std::wstring ResolveInstallDirWithServer() {
+	auto checkDir = [](const std::wstring& dir) -> std::wstring {
+		if (dir.empty()) return {};
+		std::wstring script = dir + L"\\nle_bridge\\frame_server\\server.mjs";
+		if (PathFileExistsW(script.c_str())) return dir;
+		std::wstring unpacked = dir + L"\\resources\\app.asar.unpacked";
+		script = unpacked + L"\\nle_bridge\\frame_server\\server.mjs";
+		if (PathFileExistsW(script.c_str())) return unpacked;
+		return {};
+	};
+
+	std::wstring d = checkDir(ReadRegString(HKEY_CURRENT_USER, L"Software\\KaramaxStudio", L"InstallDir"));
+	if (!d.empty()) return d;
+	d = checkDir(ReadRegString(HKEY_CURRENT_USER, L"Software\\Karamax", L"InstallDir"));
+	if (!d.empty()) return d;
+	d = checkDir(ReadRegString(HKEY_LOCAL_MACHINE, L"Software\\KaramaxStudio", L"InstallDir"));
+	if (!d.empty()) return d;
+	d = checkDir(ReadRegString(HKEY_LOCAL_MACHINE, L"Software\\Karamax", L"InstallDir"));
+	if (!d.empty()) return d;
+
+	wchar_t localAppData[MAX_PATH]{};
+	if (GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH) > 0) {
+		d = checkDir(std::wstring(localAppData) + L"\\Programs\\Karamax");
+		if (!d.empty()) return d;
+	}
+	return {};
+}
+
 static bool TryStartFrameServerDaemon() {
 	static std::mutex spawnMtx;
 	static ULONGLONG lastSpawnAttemptMs = 0;
 	std::lock_guard<std::mutex> lock(spawnMtx);
 
 	ULONGLONG now = GetTickCount64();
-	if (now - lastSpawnAttemptMs < 4000ULL) {
+	if (now - lastSpawnAttemptMs < 6000ULL) {
 		return true; // Another thread just spawned it
 	}
 	lastSpawnAttemptMs = now;
 
-	std::wstring installDir = ReadRegString(HKEY_CURRENT_USER, L"Software\\KaramaxStudio", L"InstallDir");
-	if (installDir.empty()) {
-		installDir = ReadRegString(HKEY_LOCAL_MACHINE, L"Software\\KaramaxStudio", L"InstallDir");
-	}
+	std::wstring installDir = ResolveInstallDirWithServer();
+	if (installDir.empty()) return false;
+
 	std::wstring nodeExe = ReadRegString(HKEY_CURRENT_USER, L"Software\\KaramaxStudio", L"NodeExe");
 	if (nodeExe.empty() || !PathFileExistsW(nodeExe.c_str())) {
 		nodeExe = L"C:\\Program Files\\nodejs\\node.exe";
@@ -178,7 +205,6 @@ static bool TryStartFrameServerDaemon() {
 		}
 	}
 
-	if (installDir.empty()) return false;
 	std::wstring serverScript = installDir + L"\\nle_bridge\\frame_server\\server.mjs";
 	if (!PathFileExistsW(serverScript.c_str())) return false;
 
@@ -273,16 +299,29 @@ private:
 		};
 
 		pipe_ = tryOpen();
-		if (pipe_ != INVALID_HANDLE_VALUE) return true;
+		if (pipe_ != INVALID_HANDLE_VALUE) {
+			lastFailedConnectMs_ = 0;
+			return true;
+		}
 
-		// Auto-spawn Frame Server if not running yet, then wait up to 5 seconds
+		// Cooldown after a failed spawn so Premiere never stalls for seconds on every frame
+		ULONGLONG now = GetTickCount64();
+		if (lastFailedConnectMs_ != 0 && (now - lastFailedConnectMs_) < 8000ULL) {
+			return false;
+		}
+
+		// Auto-spawn Frame Server if not running yet, polling briskly (25ms) up to 2.5s
 		if (TryStartFrameServerDaemon()) {
-			for (int i = 0; i < 50; ++i) {
-				Sleep(100);
+			for (int i = 0; i < 100; ++i) {
+				Sleep(25);
 				pipe_ = tryOpen();
-				if (pipe_ != INVALID_HANDLE_VALUE) return true;
+				if (pipe_ != INVALID_HANDLE_VALUE) {
+					lastFailedConnectMs_ = 0;
+					return true;
+				}
 			}
 		}
+		lastFailedConnectMs_ = GetTickCount64();
 		return false;
 	}
 
@@ -365,6 +404,7 @@ private:
 
 	std::mutex mtx_;
 	HANDLE pipe_ = INVALID_HANDLE_VALUE;
+	ULONGLONG lastFailedConnectMs_ = 0;
 };
 
 // ---------------------------------------------------------------------------
@@ -446,7 +486,7 @@ static prMALError KmxInit(imStdParms* stdParms, imImportInfoRec* importInfo) {
 	importInfo->setupOnDblClk = kPrFalse;
 	importInfo->canSave       = kPrFalse;
 	importInfo->canDelete     = kPrFalse;
-	importInfo->canResize     = kPrFalse; // Always deliver full-resolution vector-rendered frames; let Mercury GPU scale display
+	importInfo->canResize     = kPrTrue; // Full-res on Export/Full monitor, fast 1/2 vector res for smooth 4K playback
 	importInfo->canDoContinuousTime = kPrTrue;
 	importInfo->noFile        = kPrFalse;
 	importInfo->addToMenu     = imMenuNone;
@@ -588,10 +628,22 @@ static prMALError KmxGetPreferredFrameSize(imStdParms* /*stdParms*/, imPreferred
 	int32_t baseW = inst ? inst->meta.width : 1920;
 	int32_t baseH = inst ? inst->meta.height : 1080;
 
-	// Never advertise blurry 1/2 (960x540) or 1/4 (480x270) resolutions — always render crisp full-res vector frames!
+	// Index 0: Native full resolution (used for Full preview & Final Export)
 	if (prefRec->inIndex == 0) {
 		prefRec->outWidth  = baseW;
 		prefRec->outHeight = baseH;
+		return malNoError;
+	}
+	// Index 1: Crisp 1/2 vector resolution for 2K/4K timelines (e.g. 1920x1080 for 4K = 4x faster scrubbing!)
+	if (prefRec->inIndex == 1 && baseW >= 2560) {
+		prefRec->outWidth  = (baseW / 2) & ~1;
+		prefRec->outHeight = (baseH / 2) & ~1;
+		return malNoError;
+	}
+	// Index 2: Fast 1/4 vector resolution for 4K thumbnails / 1/4 playback
+	if (prefRec->inIndex == 2 && baseW >= 3840) {
+		prefRec->outWidth  = (baseW / 4) & ~1;
+		prefRec->outHeight = (baseH / 4) & ~1;
 		return malNoError;
 	}
 	return imOtherErr;
@@ -628,16 +680,13 @@ static void CopyRgbaBandToBgraPPix(
 	for (int32_t y = 0; y < y0; ++y) {
 		std::memset(rowPtrAtTopDownY(y), 0, lineBytes);
 	}
-	// Convert RGBA straight -> BGRA straight inside active band
+	// Convert RGBA straight -> BGRA straight inside active band (fast 32-bit word swizzle)
 	for (int32_t y = y0; y < y1; ++y) {
-		const uint8_t* src = rgbaBand.data() + static_cast<size_t>(y - y0) * lineBytes;
-		uint8_t* dst = rowPtrAtTopDownY(y);
+		const uint32_t* src = reinterpret_cast<const uint32_t*>(rgbaBand.data() + static_cast<size_t>(y - y0) * lineBytes);
+		uint32_t* dst = reinterpret_cast<uint32_t*>(rowPtrAtTopDownY(y));
 		for (int32_t x = 0; x < width; ++x) {
-			const size_t o = static_cast<size_t>(x) * 4u;
-			dst[o + 0] = src[o + 2]; // B
-			dst[o + 1] = src[o + 1]; // G
-			dst[o + 2] = src[o + 0]; // R
-			dst[o + 3] = src[o + 3]; // A (straight)
+			const uint32_t px = src[x];
+			dst[x] = (px & 0xFF00FF00u) | ((px & 0x00FF0000u) >> 16) | ((px & 0x000000FFu) << 16);
 		}
 	}
 	// Zero rows below band

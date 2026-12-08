@@ -1,5 +1,5 @@
 /**
- * Karamax Studio — Native NLE Frame Server (Phase 2)
+ * Karamax Studio — Native NLE Frame Server (Phase 2 — High-Speed Self-Contained)
  *
  * Serves pixel-perfect WYSIWYG transparent RGBA karaoke frames directly to
  * Adobe Premiere Pro, After Effects, and Media Encoder via `KaramaxImporter.prm`
@@ -36,7 +36,31 @@ import net from "net";
 import os from "os";
 import path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
-import { createCanvas, GlobalFonts, Path2D as SkiaPath2D } from "@napi-rs/canvas";
+import { createCanvas, GlobalFonts, loadImage, Path2D as SkiaPath2D } from "@napi-rs/canvas";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const APP_ROOT = path.resolve(__dirname, "..", "..");
+const LOG_PATH = path.join(os.tmpdir(), "karamax_frame_server.log");
+
+function logInfo(msg) {
+  const line = `[${new Date().toISOString()}] ${msg}\n`;
+  try {
+    fs.appendFileSync(LOG_PATH, line, "utf8");
+  } catch {
+    // ignore log failures
+  }
+  if (process.env.KARAMAX_DEBUG_LOG === "1") {
+    process.stdout.write(line);
+  }
+}
+
+process.on("uncaughtException", (err) => {
+  logInfo(`FATAL uncaughtException: ${err?.stack || err}`);
+});
+process.on("unhandledRejection", (err) => {
+  logInfo(`FATAL unhandledRejection: ${err?.stack || err}`);
+});
 
 // Expose Skia's Path2D & OffscreenCanvas globally so `karaokeCanvasEngine.js` vector countdown icons
 // and zero-banding `destination-in` silky feathered sweep work identically to Chromium!
@@ -51,19 +75,32 @@ if (typeof globalThis.OffscreenCanvas === "undefined") {
   };
 }
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const APP_ROOT = path.resolve(__dirname, "..", "..");
+function resolveRuntimeModulePath(relInRuntime, relInApp) {
+  const candidates = [
+    path.join(__dirname, "runtime", relInRuntime),
+    path.join(APP_ROOT, ...relInApp)
+  ];
+  for (const cand of candidates) {
+    if (fs.existsSync(cand)) return cand;
+  }
+  throw new Error(`Missing required NLE runtime module (${relInRuntime}). Checked: ${candidates.join(" ; ")}`);
+}
 
-const engineUrl = pathToFileURL(
-  path.join(APP_ROOT, "out", "renderer", "assets", "karaokeCanvasEngine.js")
-).href;
-const kmxFormatUrl = pathToFileURL(
-  path.join(APP_ROOT, "out", "server", "nle", "kmxFormat.mjs")
-).href;
-
-const { drawKaraokeFrame, scheduleCanvasSlots } = await import(engineUrl);
-const { parseKmxContent } = await import(kmxFormatUrl);
+let drawKaraokeFrame;
+let scheduleCanvasSlots;
+let parseKmxContent;
+try {
+  const enginePath = resolveRuntimeModulePath("karaokeCanvasEngine.js", ["out", "renderer", "assets", "karaokeCanvasEngine.js"]);
+  const kmxFormatPath = resolveRuntimeModulePath("kmxFormat.mjs", ["out", "server", "nle", "kmxFormat.mjs"]);
+  const engineMod = await import(pathToFileURL(enginePath).href);
+  const kmxMod = await import(pathToFileURL(kmxFormatPath).href);
+  drawKaraokeFrame = engineMod.drawKaraokeFrame;
+  scheduleCanvasSlots = engineMod.scheduleCanvasSlots;
+  parseKmxContent = kmxMod.parseKmxContent;
+} catch (err) {
+  logInfo(`Bootstrap import error: ${err?.stack || err}`);
+  process.exit(1);
+}
 
 const PIPE_NAME = process.env.KARAMAX_FRAME_PIPE || "\\\\.\\pipe\\KaramaxFrameBridge_v1";
 const REQ_MAGIC = 0x51524d4b; // 'KMRQ'
@@ -79,33 +116,25 @@ const STATUS_ERR = 2;
 
 const IDLE_EXIT_MS = Number(process.env.KARAMAX_IDLE_EXIT_MS || 5 * 60 * 1000);
 const MAX_FRAME_CACHE_BYTES = Number(process.env.KARAMAX_CACHE_MB || 512) * 1024 * 1024;
-const LOG_PATH = path.join(os.tmpdir(), "karamax_frame_server.log");
 const loggedResKeys = new Set();
 
-function logInfo(msg) {
-  const line = `[${new Date().toISOString()}] ${msg}\n`;
-  try {
-    fs.appendFileSync(LOG_PATH, line, "utf8");
-  } catch {
-    // ignore log failures
-  }
-  if (process.env.KARAMAX_DEBUG_LOG === "1") {
-    process.stdout.write(line);
-  }
+// Exact 8.8 fixed-point unpremultiply LUT: round(255 * 256 / a) for a in [1..254]
+const INV_ALPHA_LUT = new Uint32Array(256);
+for (let a = 1; a < 255; a++) {
+  INV_ALPHA_LUT[a] = Math.round((255 * 256) / a);
 }
+INV_ALPHA_LUT[255] = 256;
 
 // ---------------------------------------------------------------------------
-// Font Discovery: Register bundled app fonts + Windows user fonts into Skia
+// Fast Font Discovery: Register bundled & app fonts on startup (<60ms);
+// lazily scan large Windows user font folder only if a .kmx needs a missing family
 // ---------------------------------------------------------------------------
-function registerAllFonts() {
-  const fontDirs = [
-    path.join(APP_ROOT, "out", "public", "fonts"),
-    path.join(APP_ROOT, "public", "fonts"),
-    path.join(process.env.APPDATA || "", "KaraStudioAI_Data", "fonts"),
-    path.join(process.env.LOCALAPPDATA || "", "Microsoft", "Windows", "Fonts")
-  ];
+let windowsUserFontsLoaded = false;
+const registeredFontPaths = new Set();
+
+function registerFontsFromDirs(dirs) {
   let added = 0;
-  for (const dir of fontDirs) {
+  for (const dir of dirs) {
     if (!dir || !fs.existsSync(dir)) continue;
     let entries;
     try {
@@ -117,27 +146,119 @@ function registerAllFonts() {
       if (!ent.isFile()) continue;
       if (!/\.(ttf|otf|ttc|woff2?)$/i.test(ent.name)) continue;
       const fp = path.join(dir, ent.name);
+      const norm = fp.toLowerCase();
+      if (registeredFontPaths.has(norm)) continue;
       try {
         GlobalFonts.registerFromPath(fp);
+        registeredFontPaths.add(norm);
         added++;
       } catch {
         // skip invalid font file
       }
     }
   }
-  logInfo(`Fonts registered: +${added} custom/user fonts (total families: ${GlobalFonts.families.length})`);
+  return added;
+}
+
+function registerFastEssentialFonts() {
+  const added = registerFontsFromDirs([
+    path.join(APP_ROOT, "out", "public", "fonts"),
+    path.join(APP_ROOT, "public", "fonts"),
+    path.join(process.env.APPDATA || "", "KaraStudioAI_Data", "fonts")
+  ]);
+  logInfo(`Fast fonts registered: +${added} bundled/custom fonts (families: ${GlobalFonts.families.length})`);
+}
+
+function ensureRequestedFontsLoaded(style) {
+  if (windowsUserFontsLoaded || !style || typeof style !== "object") return;
+  const wanted = [];
+  const pushFam = (v) => {
+    const s = String(v || "").trim();
+    if (s && s.toLowerCase() !== "auto") wanted.push(s.toLowerCase());
+  };
+  pushFam(style.font);
+  pushFam(style.karamax?.subtitle?.fontFamily);
+  pushFam(style.karamax?.subtitle?.phonetic?.fontFamily);
+  pushFam(style.karamax?.decoration?.introCard?.fontFamily);
+  pushFam(style.karamax?.decoration?.introCard?.subFontFamily);
+  if (wanted.length === 0) return;
+
+  const loadedSet = new Set(GlobalFonts.families.map((f) => String(f?.family || f || "").toLowerCase()));
+  const missing = wanted.some((fam) => !loadedSet.has(fam));
+  if (!missing) return;
+
+  windowsUserFontsLoaded = true;
+  const added = registerFontsFromDirs([
+    path.join(process.env.LOCALAPPDATA || "", "Microsoft", "Windows", "Fonts")
+  ]);
+  if (added > 0) {
+    logInfo(`Lazy-loaded Windows user fonts: +${added} (families: ${GlobalFonts.families.length})`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Optional Image Asset Cache (Intro Logo, Watermark Image, Custom Signal Icon)
+// ---------------------------------------------------------------------------
+const imageAssetCache = new Map(); // absPath -> Promise<Image | null> | Image | null
+
+function loadOptionalImageSyncReady(filePath) {
+  const p = String(filePath || "").trim();
+  if (!p || !fs.existsSync(p)) return null;
+  const key = path.resolve(p).toLowerCase();
+  const cached = imageAssetCache.get(key);
+  if (cached && typeof cached.then !== "function") return cached;
+  if (!cached) {
+    const prom = loadImage(p)
+      .then((img) => {
+        imageAssetCache.set(key, img || null);
+        return img || null;
+      })
+      .catch(() => {
+        imageAssetCache.set(key, null);
+        return null;
+      });
+    imageAssetCache.set(key, prom);
+  }
+  return null;
+}
+
+async function preloadDocImages(style) {
+  const decor = style?.karamax?.decoration || style?.decoration || {};
+  const wmPath = style?.watermarkPosition !== "none" ? decor.watermarkImagePath || style?.watermarkImagePath || "" : "";
+  const rawIntroLogo = String(decor.introCard?.logoImagePath || "").trim();
+  const introLogoPath = rawIntroLogo || (decor.introCard?.useWatermarkLogo !== false ? wmPath : "");
+  const sigPath = decor.signalMode === "pic" ? decor.signalCustomImagePath || "" : "";
+  const paths = [wmPath, introLogoPath, sigPath];
+  const loadOne = async (fp) => {
+    const p = String(fp || "").trim();
+    if (!p || !fs.existsSync(p)) return null;
+    const key = path.resolve(p).toLowerCase();
+    const existing = imageAssetCache.get(key);
+    if (existing) return typeof existing.then === "function" ? await existing : existing;
+    try {
+      const img = await loadImage(p);
+      imageAssetCache.set(key, img || null);
+      return img || null;
+    } catch {
+      imageAssetCache.set(key, null);
+      return null;
+    }
+  };
+  const [watermarkImage, introLogoImage, signalCustomImage] = await Promise.all(paths.map(loadOne));
+  return { watermarkImage, introLogoImage, signalCustomImage };
 }
 
 // ---------------------------------------------------------------------------
 // Loaded .kmx Document Cache (auto hot-reload on mtime change)
 // ---------------------------------------------------------------------------
-const docCache = new Map(); // normPath -> { mtimeMs, doc, slotSchedule, activeIntervals, alwaysVisible }
+const docCache = new Map(); // normPath -> { mtimeMs, doc, slotSchedule, activeIntervals, alwaysVisible, assets }
 
 function computeActiveIntervals(doc) {
   const style = doc.style || {};
-  const decor = style.decoration || style.karamaxConfig?.decoration || {};
+  const basic = style.karamax?.basic || {};
+  const decor = style.karamax?.decoration || style.decoration || {};
   const hasAlwaysOnOverlay = Boolean(
-    style.watermarkText ||
+    (style.watermarkPosition !== "none" && (style.watermarkText || decor.watermarkImagePath)) ||
       style.showWatermark ||
       decor.progressBarEnabled ||
       decor.timecodeEnabled ||
@@ -148,14 +269,33 @@ function computeActiveIntervals(doc) {
   }
 
   const intervals = [];
-  // Intro card window
-  if (style.showIntroCard !== false && (style.introCardTitle || doc.meta?.title)) {
-    const introDur = Math.max(2.5, Number(style.introCardDuration) || 5.0);
-    intervals.push([0, introDur + 1.0]);
+  const lines = doc.lyricsLines || [];
+  const firstLyricStart = lines.length > 0 ? Math.max(0, Number(lines[0]?.startTime) || 10) : 10;
+
+  // Intro card window (handles both auto & custom timing modes + multi-cues)
+  if (style.showIntroCard) {
+    const ic = decor.introCard || {};
+    if (ic.timingMode === "custom") {
+      const st = Math.max(0, Number.isFinite(Number(ic.startSec)) ? Number(ic.startSec) : 0.5);
+      const dur = Math.max(0.5, Number(ic.durationSec) || 6.5);
+      intervals.push([Math.max(0, st - 0.5), st + dur + 1.0]);
+      if (Array.isArray(ic.cues)) {
+        for (const c of ic.cues) {
+          const cs = Number(c?.startSec);
+          const cd = Math.max(0.5, Number(c?.durationSec) || dur);
+          if (Number.isFinite(cs) && cs >= 0) {
+            intervals.push([Math.max(0, cs - 0.5), cs + cd + 1.0]);
+          }
+        }
+      }
+    } else {
+      const introStart = Math.max(0, Number(ic.startSec ?? style.introCardStartSec) || 0.5);
+      const introDur = Math.max(3.0, Math.min(15.0, Number(ic.durationSec || style.introCardDuration) || 6.5));
+      intervals.push([0, Math.max(introStart + introDur + 1.0, Math.min(firstLyricStart, 12.0))]);
+    }
   }
 
-  const lines = doc.lyricsLines || [];
-  const lead = Math.max(1.5, Number(style.countdownLeadTime) || 3.5) + 1.2;
+  const lead = Math.max(1.5, Number(style.countdownLeadTime) || 3.5, (Number(basic.stepInMs) || 3600) / 1000) + 1.2;
   const hold = 1.2;
   for (const ln of lines) {
     if (!ln || ln.hasTiming === false) continue;
@@ -207,16 +347,26 @@ function loadKmxEntry(kmxPath, clientMtimeMs) {
   if (existing && existing.mtimeMs === diskMtime) {
     return existing;
   }
-  // File changed or newly opened -> reload & purge stale frames for this file!
   if (existing) {
     purgeFramesForDoc(normKey);
     logInfo(`Hot-reloaded .kmx: ${kmxPath} (mtime ${existing.mtimeMs} -> ${diskMtime})`);
   }
   const raw = fs.readFileSync(kmxPath, "utf8");
   const doc = parseKmxContent(raw);
+  ensureRequestedFontsLoaded(doc.style);
   const timedLines = (doc.lyricsLines || []).filter((l) => l && l.hasTiming !== false);
   const slotSchedule = scheduleCanvasSlots(timedLines, doc.style || {});
   const act = computeActiveIntervals(doc);
+  const assets = { watermarkImage: null, introLogoImage: null, signalCustomImage: null };
+  // Kick off async image asset preload (watermark/intro logo/custom signal)
+  void preloadDocImages(doc.style).then((loaded) => {
+    assets.watermarkImage = loaded.watermarkImage;
+    assets.introLogoImage = loaded.introLogoImage;
+    assets.signalCustomImage = loaded.signalCustomImage;
+    if (loaded.watermarkImage || loaded.introLogoImage || loaded.signalCustomImage) {
+      purgeFramesForDoc(normKey);
+    }
+  });
   const entry = {
     normKey,
     kmxPath,
@@ -224,7 +374,11 @@ function loadKmxEntry(kmxPath, clientMtimeMs) {
     doc,
     slotSchedule,
     alwaysVisible: act.alwaysVisible,
-    activeIntervals: act.intervals
+    activeIntervals: act.intervals,
+    assets,
+    lastReqTimeSec: -1,
+    lastReqW: 0,
+    lastReqH: 0
   };
   docCache.set(normKey, entry);
   return entry;
@@ -233,7 +387,7 @@ function loadKmxEntry(kmxPath, clientMtimeMs) {
 // ---------------------------------------------------------------------------
 // Reusable Skia Canvas Pool (keyed by "WxH") + Tight Band LRU Frame Cache
 // ---------------------------------------------------------------------------
-const canvasPool = new Map(); // "WxH" -> { canvas, ctx, lastDirtyY0, lastDirtyH }
+const canvasPool = new Map(); // "WxH" -> { canvas, ctx, hasZeroCopyData, lastDirtyY0, lastDirtyH }
 
 function getCanvasForSize(w, h) {
   const key = `${w}x${h}`;
@@ -241,7 +395,16 @@ function getCanvasForSize(w, h) {
   if (!pair) {
     const canvas = createCanvas(w, h);
     const ctx = canvas.getContext("2d");
-    pair = { canvas, ctx, lastDirtyY0: 0, lastDirtyH: 0 };
+    let hasZeroCopyData = false;
+    try {
+      if (typeof canvas.data === "function") {
+        const probe = canvas.data();
+        hasZeroCopyData = Boolean(probe && probe.length === w * h * 4);
+      }
+    } catch {
+      hasZeroCopyData = false;
+    }
+    pair = { canvas, ctx, hasZeroCopyData, lastDirtyY0: 0, lastDirtyH: 0 };
     canvasPool.set(key, pair);
     if (canvasPool.size > 6) {
       const oldest = canvasPool.keys().next().value;
@@ -284,22 +447,20 @@ function putFrameCache(cacheKey, item) {
 function getFrameCache(cacheKey) {
   const hit = frameCache.get(cacheKey);
   if (!hit) return null;
-  // Refresh LRU order
   frameCache.delete(cacheKey);
   frameCache.set(cacheKey, hit);
   return hit;
 }
 
 /**
- * Find the tight vertical bounding band [y0, y1] containing any pixel with alpha > 0.
- * Checks alpha channel via Uint32Array word scan (~0.25ms for 1920x1080!).
+ * Scan rows [y0..y1) of a full-canvas buffer for the tight non-empty alpha band.
  */
-function findNonEmptyVerticalBand(rgbaUint8, width, height) {
-  const u32 = new Uint32Array(rgbaUint8.buffer, rgbaUint8.byteOffset, width * height);
+function findNonEmptyVerticalBandRange(rgbaUint8, width, y0, y1) {
+  const u32 = new Uint32Array(rgbaUint8.buffer, rgbaUint8.byteOffset, (rgbaUint8.byteLength >> 2));
   let top = -1;
   let bottom = -1;
 
-  for (let y = 0; y < height; y++) {
+  for (let y = y0; y < y1; y++) {
     const rowOff = y * width;
     for (let x = 0; x < width; x++) {
       if ((u32[rowOff + x] & 0xff000000) !== 0) {
@@ -311,7 +472,7 @@ function findNonEmptyVerticalBand(rgbaUint8, width, height) {
   }
   if (top < 0) return null;
 
-  for (let y = height - 1; y >= top; y--) {
+  for (let y = y1 - 1; y >= top; y--) {
     const rowOff = y * width;
     for (let x = 0; x < width; x++) {
       if ((u32[rowOff + x] & 0xff000000) !== 0) {
@@ -324,7 +485,38 @@ function findNonEmptyVerticalBand(rgbaUint8, width, height) {
   return { bandY: top, bandH: bottom - top + 1 };
 }
 
-function renderFrameForRequest(kmxPath, clientMtimeMs, timeSec, reqWidth, reqHeight) {
+/**
+ * Fast single-pass Skia premultiplied RGBA -> straight RGBA band extractor.
+ * Skips ~85% transparent pixels and copies opaque pixels directly in 1 word write!
+ */
+function extractStraightRgbaBandFromPremul(premulBuf, width, absBandY, bandH) {
+  const pixelCount = width * bandH;
+  const out = Buffer.allocUnsafe(pixelCount * 4);
+  const srcU32 = new Uint32Array(premulBuf.buffer, premulBuf.byteOffset + absBandY * width * 4, pixelCount);
+  const dstU32 = new Uint32Array(out.buffer, out.byteOffset, pixelCount);
+
+  for (let i = 0; i < pixelCount; i++) {
+    const px = srcU32[i];
+    const a = px >>> 24;
+    if (a === 0) {
+      dstU32[i] = 0;
+    } else if (a === 255) {
+      dstU32[i] = px;
+    } else {
+      const inv = INV_ALPHA_LUT[a];
+      let r = ((px & 0xff) * inv + 128) >> 8;
+      let g = (((px >>> 8) & 0xff) * inv + 128) >> 8;
+      let b = (((px >>> 16) & 0xff) * inv + 128) >> 8;
+      if (r > 255) r = 255;
+      if (g > 255) g = 255;
+      if (b > 255) b = 255;
+      dstU32[i] = (a << 24) | (b << 16) | (g << 8) | r;
+    }
+  }
+  return out;
+}
+
+function renderFrameForRequest(kmxPath, clientMtimeMs, timeSec, reqWidth, reqHeight, isPrefetch = false) {
   const entry = loadKmxEntry(kmxPath, clientMtimeMs);
   const doc = entry.doc;
   const W = Math.max(16, Math.min(7680, Math.round(reqWidth || doc.meta.width || 1920)));
@@ -338,11 +530,14 @@ function renderFrameForRequest(kmxPath, clientMtimeMs, timeSec, reqWidth, reqHei
   const syncOffsetMs = Number(doc.meta?.syncOffsetMs || 0);
   const effT = Math.max(0, safeT - syncOffsetMs / 1000);
 
-  // Quantize cache key to 1ms precision (exact frame identity across 24/25/30/50/60fps)
+  // Quantize cache key to 1ms precision
   const timeMs = Math.round(safeT * 1000);
   const cacheKey = `${entry.normKey}|${entry.mtimeMs}|${W}x${H}|${timeMs}`;
   const cached = getFrameCache(cacheKey);
-  if (cached) return cached;
+  if (cached) {
+    if (!isPrefetch) scheduleSequentialPrefetch(entry, kmxPath, clientMtimeMs, safeT, W, H);
+    return cached;
+  }
 
   // Fast empty-frame skip during pure instrumental gaps (< 0.05ms!)
   if (!isTimePotentiallyActive(entry, effT)) {
@@ -357,6 +552,7 @@ function renderFrameForRequest(kmxPath, clientMtimeMs, timeSec, reqWidth, reqHei
       docKey: entry.normKey
     };
     putFrameCache(cacheKey, emptyRes);
+    if (!isPrefetch) scheduleSequentialPrefetch(entry, kmxPath, clientMtimeMs, safeT, W, H);
     return emptyRes;
   }
 
@@ -386,7 +582,10 @@ function renderFrameForRequest(kmxPath, clientMtimeMs, timeSec, reqWidth, reqHei
       isExport: false,
       durationSec: doc.meta.durationSec,
       syncOffsetMs,
-      slotSchedule: entry.slotSchedule
+      slotSchedule: entry.slotSchedule,
+      watermarkImage: entry.assets?.watermarkImage || null,
+      introLogoImage: entry.assets?.introLogoImage || null,
+      signalCustomImage: entry.assets?.signalCustomImage || null
     }
   );
 
@@ -402,53 +601,130 @@ function renderFrameForRequest(kmxPath, clientMtimeMs, timeSec, reqWidth, reqHei
       docKey: entry.normKey
     };
     putFrameCache(cacheKey, emptyRes);
+    if (!isPrefetch) scheduleSequentialPrefetch(entry, kmxPath, clientMtimeMs, safeT, W, H);
     return emptyRes;
   }
 
-  // Tight-band readback: only pull the active vertical slice from Skia instead of all 1080 rows (~2.2x faster!)
   const readY0 = bounds && Number.isFinite(bounds.dirtyMinY) ? Math.max(0, Math.min(H - 1, bounds.dirtyMinY | 0)) : 0;
   const readY1 = bounds && Number.isFinite(bounds.dirtyMaxY) ? Math.max(readY0 + 1, Math.min(H, Math.ceil(bounds.dirtyMaxY))) : H;
-  const readH = readY1 - readY0;
   pair.lastDirtyY0 = readY0;
-  pair.lastDirtyH = readH;
+  pair.lastDirtyH = readY1 - readY0;
 
-  const imgData = ctx.getImageData(0, readY0, W, readH);
-  const band = findNonEmptyVerticalBand(imgData.data, W, readH);
-  if (!band) {
-    const emptyRes = {
-      status: STATUS_OK_EMPTY,
-      width: W,
-      height: H,
-      bandY: 0,
-      bandH: 0,
-      rgbaBand: Buffer.alloc(0),
-      bytes: 64,
-      docKey: entry.normKey
-    };
-    putFrameCache(cacheKey, emptyRes);
-    return emptyRes;
+  let absBandY = 0;
+  let bandH = 0;
+  let copiedBuf = null;
+
+  if (pair.hasZeroCopyData) {
+    const rawPremul = pair.canvas.data();
+    const band = findNonEmptyVerticalBandRange(rawPremul, W, readY0, readY1);
+    if (!band) {
+      const emptyRes = {
+        status: STATUS_OK_EMPTY,
+        width: W,
+        height: H,
+        bandY: 0,
+        bandH: 0,
+        rgbaBand: Buffer.alloc(0),
+        bytes: 64,
+        docKey: entry.normKey
+      };
+      putFrameCache(cacheKey, emptyRes);
+      if (!isPrefetch) scheduleSequentialPrefetch(entry, kmxPath, clientMtimeMs, safeT, W, H);
+      return emptyRes;
+    }
+    absBandY = band.bandY;
+    bandH = band.bandH;
+    copiedBuf = extractStraightRgbaBandFromPremul(rawPremul, W, absBandY, bandH);
+  } else {
+    const readH = readY1 - readY0;
+    const imgData = ctx.getImageData(0, readY0, W, readH);
+    const band = findNonEmptyVerticalBandRange(imgData.data, W, 0, readH);
+    if (!band) {
+      const emptyRes = {
+        status: STATUS_OK_EMPTY,
+        width: W,
+        height: H,
+        bandY: 0,
+        bandH: 0,
+        rgbaBand: Buffer.alloc(0),
+        bytes: 64,
+        docKey: entry.normKey
+      };
+      putFrameCache(cacheKey, emptyRes);
+      if (!isPrefetch) scheduleSequentialPrefetch(entry, kmxPath, clientMtimeMs, safeT, W, H);
+      return emptyRes;
+    }
+    absBandY = readY0 + band.bandY;
+    bandH = band.bandH;
+    const startByte = band.bandY * W * 4;
+    const byteLen = bandH * W * 4;
+    copiedBuf = Buffer.allocUnsafe(byteLen);
+    Buffer.from(imgData.data.buffer, imgData.data.byteOffset + startByte, byteLen).copy(copiedBuf);
   }
-
-  const absBandY = readY0 + band.bandY;
-  const startByte = band.bandY * W * 4;
-  const byteLen = band.bandH * W * 4;
-  // Copy only the active non-empty rows (typically ~25% of frame height = 4x faster IPC & 4x smaller cache!)
-  const bandBuf = Buffer.from(imgData.data.buffer, imgData.data.byteOffset + startByte, byteLen);
-  const copiedBuf = Buffer.allocUnsafe(byteLen);
-  bandBuf.copy(copiedBuf);
 
   const res = {
     status: STATUS_OK_BAND,
     width: W,
     height: H,
     bandY: absBandY,
-    bandH: band.bandH,
+    bandH,
     rgbaBand: copiedBuf,
-    bytes: byteLen + 64,
+    bytes: copiedBuf.length + 64,
     docKey: entry.normKey
   };
   putFrameCache(cacheKey, res);
+  if (!isPrefetch) scheduleSequentialPrefetch(entry, kmxPath, clientMtimeMs, safeT, W, H);
   return res;
+}
+
+// ---------------------------------------------------------------------------
+// Sequential Playback Lookahead Prefetch (renders +1..+2 frames during IPC idle)
+// ---------------------------------------------------------------------------
+let pendingPrefetchTimer = null;
+
+function scheduleSequentialPrefetch(entry, kmxPath, clientMtimeMs, curT, W, H) {
+  const prevT = entry.lastReqTimeSec;
+  const sameRes = entry.lastReqW === W && entry.lastReqH === H;
+  entry.lastReqTimeSec = curT;
+  entry.lastReqW = W;
+  entry.lastReqH = H;
+  if (!sameRes || prevT < 0) return;
+
+  const dt = curT - prevT;
+  if (dt < 0.012 || dt > 0.065) return; // Only prefetch during forward playback (15–80fps)
+  const docDur = Number(entry.doc?.meta?.durationSec) || 0;
+  if (docDur > 0 && curT + dt > docDur + 0.1) return;
+
+  if (pendingPrefetchTimer) {
+    clearImmediate(pendingPrefetchTimer);
+    pendingPrefetchTimer = null;
+  }
+  const nextT1 = curT + dt;
+  const nextT2 = curT + dt * 2;
+  pendingPrefetchTimer = setImmediate(() => {
+    pendingPrefetchTimer = null;
+    try {
+      const k1 = `${entry.normKey}|${entry.mtimeMs}|${W}x${H}|${Math.round(nextT1 * 1000)}`;
+      if (!frameCache.has(k1)) {
+        renderFrameForRequest(kmxPath, clientMtimeMs, nextT1, W, H, true);
+      }
+      if (docDur <= 0 || nextT2 <= docDur + 0.1) {
+        const k2 = `${entry.normKey}|${entry.mtimeMs}|${W}x${H}|${Math.round(nextT2 * 1000)}`;
+        if (!frameCache.has(k2)) {
+          pendingPrefetchTimer = setImmediate(() => {
+            pendingPrefetchTimer = null;
+            try {
+              renderFrameForRequest(kmxPath, clientMtimeMs, nextT2, W, H, true);
+            } catch {
+              // ignore prefetch errors
+            }
+          });
+        }
+      }
+    } catch {
+      // ignore prefetch errors
+    }
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -514,7 +790,7 @@ function handleBinaryMessage(socket, msgBuf) {
 
   if (cmd === CMD_RENDER) {
     try {
-      const res = renderFrameForRequest(kmxPath, mtimeMs, timeSec, reqW, reqH);
+      const res = renderFrameForRequest(kmxPath, mtimeMs, timeSec, reqW, reqH, false);
       sendResponse(socket, res.status, res.width, res.height, res.bandY, res.bandH, res.rgbaBand);
     } catch (err) {
       logInfo(`Render error for ${kmxPath} @ ${timeSec.toFixed(3)}s: ${err instanceof Error ? err.message : String(err)}`);
@@ -526,7 +802,7 @@ function handleBinaryMessage(socket, msgBuf) {
   sendResponse(socket, STATUS_ERR, 0, 0, 0, 0);
 }
 
-registerAllFonts();
+registerFastEssentialFonts();
 
 const server = net.createServer((socket) => {
   activeConnections++;

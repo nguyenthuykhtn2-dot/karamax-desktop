@@ -527,9 +527,7 @@ export function createCloudAlignRouter(ctx) {
 
   registerRegionProxy("/api/ai/realign-region", "realign-region");
   registerRegionProxy("/api/ai/transcribe-region", "transcribe-region");
-  registerRegionProxy("/api/ai/align-stanza-anchors", "align-stanza-anchors");
   registerRegionProxy("/api/ai/forced-align", "forced-align");
-  registerRegionProxy("/api/ai/detect-section-map", "detect-section-map", "/v1/align/section-map");
 
   router.get("/api/ai/learning/status", (_req, res) => res.json({ ok: true, cloudManaged: true, songsLearned: 0 }));
   router.post("/api/ai/learning/record", (_req, res) => res.json({ ok: true, cloudManaged: true }));

@@ -1,0 +1,204 @@
+/* Karamax Unified Top Menu System (Sửa · Mẫu · Công cụ · Giao diện · Trợ giúp)
+   Matches fileMenuAddon.css — flat dark --ks-* workstation menus, crisp section headings,
+   consistent typography, hover flyouts, zero legacy color clutter. */
+
+.ks-menu[data-kmx-menu-key] {
+  min-width: 242px !important;
+  padding: 4px 0 !important;
+  overflow: visible !important;
+}
+
+.ks-menu[data-kmx-menu-key] > :not(.kmx-tm-portal) {
+  display: none !important;
+}
+
+.kmx-tm-portal {
+  display: flex;
+  flex-direction: column;
+  min-width: 242px;
+  font-family: "Inter", "Be Vietnam Pro", "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-size: 11px;
+  color: var(--ks-text-primary, #E6E6E6);
+}
+
+.kmx-tm-heading {
+  padding: 5px 12px 2px;
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--ks-text-muted, #6E6E6E);
+  user-select: none;
+}
+
+.kmx-tm-sep {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--ks-border, #353535);
+}
+
+.kmx-tm-item {
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 5px 12px;
+  text-align: left;
+  background: transparent;
+  border: none;
+  color: var(--ks-text-primary, #E6E6E6);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.35;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 60ms ease, color 60ms ease;
+}
+
+.kmx-tm-item:hover:not(:disabled),
+.kmx-tm-group.is-open > .kmx-tm-item {
+  background-color: var(--ks-accent, #2680EB) !important;
+  color: #FFFFFF !important;
+}
+
+.kmx-tm-item:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.kmx-tm-item.is-accent {
+  color: var(--ks-accent-bright, #4B9CF5);
+  font-weight: 500;
+}
+
+.kmx-tm-item.is-accent:hover:not(:disabled) {
+  color: #FFFFFF !important;
+}
+
+.kmx-tm-item.is-warn {
+  color: #E5B567;
+}
+
+.kmx-tm-item.is-warn:hover:not(:disabled) {
+  color: #FFFFFF !important;
+}
+
+.kmx-tm-item.is-danger {
+  color: #F49DA2;
+}
+
+.kmx-tm-item.is-danger:hover:not(:disabled) {
+  background-color: #B42830 !important;
+  color: #FFFFFF !important;
+}
+
+.kmx-tm-key {
+  font-family: "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 10px;
+  color: var(--ks-text-secondary, #A6A6A6);
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.kmx-tm-item:hover:not(:disabled) .kmx-tm-key,
+.kmx-tm-group.is-open > .kmx-tm-item .kmx-tm-key {
+  color: rgba(255, 255, 255, 0.88) !important;
+}
+
+.kmx-tm-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 2px;
+  font-size: 9.5px;
+  font-weight: 600;
+  background: rgba(45, 157, 120, 0.18);
+  border: 1px solid rgba(45, 157, 120, 0.45);
+  color: #6EE7B7;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.kmx-tm-item:hover:not(:disabled) .kmx-tm-badge {
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.45);
+  color: #FFFFFF;
+}
+
+.kmx-tm-check {
+  width: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ks-accent-bright, #4B9CF5);
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.kmx-tm-item:hover:not(:disabled) .kmx-tm-check {
+  color: #FFFFFF;
+}
+
+.kmx-tm-arrow {
+  font-size: 9px;
+  opacity: 0.78;
+  margin-left: auto;
+  padding-left: 8px;
+}
+
+.kmx-tm-group {
+  position: relative;
+}
+
+.kmx-tm-sub {
+  display: none;
+  position: absolute;
+  left: calc(100% - 2px);
+  top: -4px;
+  min-width: 240px;
+  max-width: min(380px, calc(100vw - 270px));
+  padding: 4px 0;
+  background-color: var(--ks-bg-panel-alt, #232323);
+  border: 1px solid var(--ks-border-control, #454545);
+  border-radius: 3px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.72);
+  z-index: 115;
+}
+
+.kmx-tm-sub::before {
+  content: "";
+  position: absolute;
+  left: -14px;
+  top: -10px;
+  bottom: -10px;
+  width: 16px;
+}
+
+.kmx-tm-group.is-open > .kmx-tm-sub {
+  display: flex;
+  flex-direction: column;
+}
+
+.kmx-tm-sub-scroll {
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.kmx-tm-trunc {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.kmx-tm-empty {
+  padding: 6px 12px;
+  color: var(--ks-text-muted, #6E6E6E);
+  font-style: italic;
+  font-size: 11px;
+}

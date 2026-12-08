@@ -461,7 +461,7 @@ function buildProFileMenu(nativeMenu) {
     }
   };
 
-  // Block 1: New / Open Project
+  // Block 1: New / Open / Recent Projects
   addDirect({
     label: "Dự án mới",
     shortcut: "Ctrl+N",
@@ -479,84 +479,7 @@ function buildProFileMenu(nativeMenu) {
       if (fp) void openProjectByPathDedup(nativeMenu, fp);
     }
   });
-  root.appendChild(makeSep());
 
-  // Block 2: Save / Save Project As
-  addDirect({
-    label: "Lưu dự án",
-    shortcut: "Ctrl+S",
-    title: "Lưu dự án hiện tại vào thư viện dự án & tệp .ksproj đã liên kết",
-    onClick: () => void performSmartSaveProject(nativeMenu)
-  });
-  addDirect({
-    label: "Lưu dự án thành (.ksproj)...",
-    onClick: () => void performSaveProjectAs(nativeMenu, native.saveProjectAs)
-  });
-  root.appendChild(makeSep());
-
-  // Block 3: Import ▸ / Export ▸
-  const importItems = [
-    makeItem({
-      label: "Tệp Video / Nhạc...",
-      shortcut: "Ctrl+O",
-      onClick: () => ensureSingleMode(() => {
-        if (native.openMedia && !native.openMedia.disabled) native.openMedia.click();
-      })
-    }),
-    makeItem({
-      label: "Tệp phụ đề (.KMX, .ASS, .LRC, .SRT)...",
-      onClick: () => ensureSingleMode(() => {
-        if (native.importSub && !native.importSub.disabled) native.importSub.click();
-      })
-    }),
-    makeItem({
-      label: "Tệp âm thanh (thêm line Timeline)...",
-      title: "Chọn file âm thanh và thêm vào Timeline dự án hiện tại",
-      onClick: () => void triggerAddAudioTrackReliable(nativeMenu)
-    }),
-    makeSep(),
-    makeItem({
-      label: "Xóa nhạc / Video khỏi dự án",
-      disabled: !hasMediaLive,
-      onClick: clickNative(native.removeMedia, () => useStudioStore.getState()?.removeProjectMedia?.())
-    })
-  ];
-  const importGroup = makeSubmenuGroup({ label: "Nhập", items: importItems, onOpenGroup: openOnlyGroup });
-  groups.push(importGroup);
-  root.appendChild(importGroup);
-
-  const exportItems = [
-    makeItem({
-      label: "Phụ đề Karamax (.KMX — Premiere / AE)...",
-      shortcut: "Ctrl+Shift+S",
-      disabled: !hasLyricsLive,
-      title: "Xuất phụ đề (.kmx) kéo thả trực tiếp vào Adobe Premiere Pro & After Effects",
-      onClick: clickNative(native.exportKmx)
-    }),
-    makeItem({
-      label: "Phụ đề chuẩn (.ASS / .LRC / .SRT)...",
-      disabled: !hasLyricsLive,
-      title: "Xuất phụ đề karaoke chuẩn .ASS, .LRC hoặc .SRT",
-      onClick: clickNative(native.exportSubAss || native.exportKmx)
-    }),
-    makeSep(),
-    makeItem({
-      label: "Video Karaoke (MP4 / MOV Alpha)...",
-      title: "Mở bảng Xuất tệp Video (MP4 / MOV / ProRes Alpha)",
-      onClick: () => triggerOpenVideoExportPanel(nativeMenu)
-    }),
-    makeItem({
-      label: "Dự án CapCut PC...",
-      title: "Mở khu vực xuất trực tiếp sang CapCut Desktop PC",
-      onClick: () => triggerOpenCapCutExport(nativeMenu)
-    })
-  ];
-  const exportGroup = makeSubmenuGroup({ label: "Xuất", items: exportItems, onOpenGroup: openOnlyGroup });
-  groups.push(exportGroup);
-  root.appendChild(exportGroup);
-  root.appendChild(makeSep());
-
-  // Block 4: Recent .ksproj Projects ▸
   const recentPaths = loadRecentProjects();
   const recentItems = [];
   if (recentPaths.length > 0) {
@@ -603,20 +526,100 @@ function buildProFileMenu(nativeMenu) {
   root.appendChild(recentGroup);
   root.appendChild(makeSep());
 
-  // Block 5: Adobe Plugin + Close Project
+  // Block 2: Save / Save Project As
   addDirect({
-    label: "Cài Plugin Adobe (Premiere / AE)...",
-    onClick: clickNative(native.installAdobe)
+    label: "Lưu dự án",
+    shortcut: "Ctrl+S",
+    title: "Lưu dự án hiện tại vào thư viện dự án & tệp .ksproj đã liên kết",
+    onClick: () => void performSmartSaveProject(nativeMenu)
   });
+  addDirect({
+    label: "Lưu dự án thành (.ksproj)...",
+    onClick: () => void performSaveProjectAs(nativeMenu, native.saveProjectAs)
+  });
+  root.appendChild(makeSep());
+
+  // Block 3: Import ▸ / Export ▸ / Open Output Folder
+  const importItems = [
+    makeItem({
+      label: "Tệp Video / Nhạc...",
+      shortcut: "Ctrl+O",
+      onClick: () => ensureSingleMode(() => {
+        if (native.openMedia && !native.openMedia.disabled) native.openMedia.click();
+      })
+    }),
+    makeItem({
+      label: "Tệp phụ đề (.KMX, .ASS, .LRC, .SRT)...",
+      onClick: () => ensureSingleMode(() => {
+        if (native.importSub && !native.importSub.disabled) native.importSub.click();
+      })
+    }),
+    makeItem({
+      label: "Tệp âm thanh (thêm line Timeline)...",
+      title: "Chọn file âm thanh và thêm vào Timeline dự án hiện tại",
+      onClick: () => void triggerAddAudioTrackReliable(nativeMenu)
+    }),
+    makeSep(),
+    makeItem({
+      label: "Xóa nhạc / Video khỏi dự án",
+      disabled: !hasMediaLive,
+      onClick: clickNative(native.removeMedia, () => useStudioStore.getState()?.removeProjectMedia?.())
+    })
+  ];
+  const importGroup = makeSubmenuGroup({ label: "Nhập", items: importItems, onOpenGroup: openOnlyGroup });
+  groups.push(importGroup);
+  root.appendChild(importGroup);
+
+  const exportItems = [
+    makeItem({
+      label: "Video Karaoke (MP4 / MOV Alpha)...",
+      title: "Mở bảng Xuất tệp Video (MP4 / MOV / ProRes Alpha)",
+      onClick: () => triggerOpenVideoExportPanel(nativeMenu)
+    }),
+    makeItem({
+      label: "Xuất sang CapCut...",
+      title: "Mở khu vực xuất trực tiếp sang CapCut Desktop PC",
+      onClick: () => triggerOpenCapCutExport(nativeMenu)
+    }),
+    makeSep(),
+    makeItem({
+      label: "Phụ đề Karamax (.KMX — Premiere / AE)...",
+      shortcut: "Ctrl+Shift+S",
+      disabled: !hasLyricsLive,
+      title: "Xuất phụ đề (.kmx) kéo thả trực tiếp vào Adobe Premiere Pro & After Effects",
+      onClick: clickNative(native.exportKmx)
+    }),
+    makeItem({
+      label: "Phụ đề chuẩn (.ASS / .LRC / .SRT)...",
+      disabled: !hasLyricsLive,
+      title: "Xuất phụ đề karaoke chuẩn .ASS, .LRC hoặc .SRT",
+      onClick: clickNative(native.exportSubAss || native.exportKmx)
+    })
+  ];
+  const exportGroup = makeSubmenuGroup({ label: "Xuất", items: exportItems, onOpenGroup: openOnlyGroup });
+  groups.push(exportGroup);
+  root.appendChild(exportGroup);
+
+  const exportDirPath = st?.exportDir || "";
+  addDirect({
+    label: "Mở thư mục xuất Video",
+    disabled: !exportDirPath,
+    title: exportDirPath ? `Mở thư mục: ${exportDirPath}` : "Chưa có thư mục xuất Video",
+    onClick: () => {
+      closeNativeFileMenu(nativeMenu);
+      const target = useStudioStore.getState()?.exportDir;
+      if (target) void window.electronAPI?.openExplorer?.(target);
+    }
+  });
+  root.appendChild(makeSep());
+
+  // Block 4: Close Project & Quit
   addDirect({
     label: "Đóng / Xóa dự án hiện tại",
     shortcut: "Ctrl+W",
     danger: true,
     onClick: clickNative(native.closeProject)
   });
-  root.appendChild(makeSep());
-
-  // Block 6: Quit
   addDirect({
     label: "Thoát Karamax",
     shortcut: "Alt+F4",

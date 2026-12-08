@@ -80,6 +80,23 @@ function createServerApp(options) {
   app.use(express.text({ limit: "50mb", type: "text/plain" }));
   app.use(express.urlencoded({ extended: true, limit: "50mb" }));
 
+  // Hard-lock hidden Batch Auto-Pilot endpoints in backend (403 AUTOPILOT_LOCKED)
+  const AUTOPILOT_BACKEND_LOCKED = true;
+  if (AUTOPILOT_BACKEND_LOCKED) {
+    app.use("/api", (req, res, next) => {
+      const reqPath = String(req.path || "").toLowerCase();
+      if (reqPath === "/batch" || reqPath.startsWith("/batch/") || Boolean(req.body && typeof req.body === "object" && req.body.isBatch === true)) {
+        return res.status(403).json({
+          ok: false,
+          success: false,
+          code: "AUTOPILOT_LOCKED",
+          error: "Tính năng Auto-Pilot (Xử lý hàng loạt) hiện đang tạm khóa."
+        });
+      }
+      return next();
+    });
+  }
+
   app.use("/temp", (req, res, next) => {
     if (req.method !== "GET" || !req.headers.range) return next();
     const rel = decodeURIComponent(String(req.path || "").replace(/^\/+/, ""));

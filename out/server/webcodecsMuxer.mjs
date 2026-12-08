@@ -58,40 +58,60 @@ function probeVideoStreamMeta(filePath) {
   }
 }
 
-function buildFastPathBgFilter(srcW, srcH, targetW, targetH, bgFitMode, videoScalePct) {
+function buildFastPathBgFilter(srcW, srcH, targetW, targetH, bgFitMode, videoScalePct, videoOffsetXPct = 0, videoOffsetYPct = 0) {
   const pctRaw = Number(videoScalePct);
   const pct = Number.isFinite(pctRaw) && pctRaw > 0 ? Math.max(10, Math.min(400, Math.round(pctRaw))) : 100;
+  const rawOffX = Number(videoOffsetXPct);
+  const rawOffY = Number(videoOffsetYPct);
+  const offXPct = Number.isFinite(rawOffX) ? Math.max(-150, Math.min(150, rawOffX)) : 0;
+  const offYPct = Number.isFinite(rawOffY) ? Math.max(-150, Math.min(150, rawOffY)) : 0;
   const userScale = pct / 100;
   const isContain = bgFitMode !== "cover";
   const sw = Number(srcW) > 0 ? Math.round(Number(srcW)) : targetW;
   const sh = Number(srcH) > 0 ? Math.round(Number(srcH)) : targetH;
-  if (Math.abs(userScale - 1) < 0.001) {
+  if (Math.abs(userScale - 1) < 0.001 && Math.abs(offXPct) < 0.005 && Math.abs(offYPct) < 0.005) {
     return isContain
       ? `scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease,pad=${targetW}:${targetH}:(ow-iw)/2:(oh-ih)/2`
       : `scale=${targetW}:${targetH}:force_original_aspect_ratio=increase,crop=${targetW}:${targetH}`;
   }
   const baseScale = isContain ? Math.min(targetW / sw, targetH / sh) : Math.max(targetW / sw, targetH / sh);
   const effScale = baseScale * userScale;
-  const clampEven = (val, maxLim) => {
-    const m = Math.max(2, Math.floor(maxLim / 2) * 2);
-    return Math.max(2, Math.min(m, Math.round(val / 2) * 2));
+  const clampEvenRange = (val, minVal, maxLim) => {
+    const lo = Math.max(0, Math.ceil(minVal / 2) * 2);
+    const hi = Math.max(lo, Math.floor(maxLim / 2) * 2);
+    return Math.max(lo, Math.min(hi, Math.round(val / 2) * 2));
   };
-  const needsCropX = sw * effScale > targetW + 0.5;
-  const needsCropY = sh * effScale > targetH + 0.5;
-  const cropW = needsCropX ? clampEven(targetW / effScale, sw) : sw;
-  const cropH = needsCropY ? clampEven(targetH / effScale, sh) : sh;
-  const cropX = needsCropX ? Math.max(0, Math.min(sw - cropW, Math.floor((sw - cropW) / 4) * 2)) : 0;
-  const cropY = needsCropY ? Math.max(0, Math.min(sh - cropH, Math.floor((sh - cropH) / 4) * 2)) : 0;
-  let fitW = needsCropX ? targetW : clampEven(cropW * effScale, targetW);
-  let fitH = needsCropY ? targetH : clampEven(cropH * effScale, targetH);
-  if (Math.abs(targetW - fitW) <= 2) fitW = targetW;
-  if (Math.abs(targetH - fitH) <= 2) fitH = targetH;
+  const drawW = sw * effScale;
+  const drawH = sh * effScale;
+  const vx0 = (targetW - drawW) * 0.5 + (targetW * offXPct) / 100;
+  const vy0 = (targetH - drawH) * 0.5 + (targetH * offYPct) / 100;
+  const vx1 = vx0 + drawW;
+  const vy1 = vy0 + drawH;
+  const visX0 = Math.max(0, vx0);
+  const visY0 = Math.max(0, vy0);
+  const visX1 = Math.min(targetW, vx1);
+  const visY1 = Math.min(targetH, vy1);
+  if (visX1 - visX0 < 2 || visY1 - visY0 < 2) {
+    return `scale=${targetW}:${targetH}:flags=fast_bilinear,drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill`;
+  }
+  const coversFullX = visX0 <= 1 && visX1 >= targetW - 1;
+  const coversFullY = visY0 <= 1 && visY1 >= targetH - 1;
+  const clippedX = vx0 < -0.5 || vx1 > targetW + 0.5;
+  const clippedY = vy0 < -0.5 || vy1 > targetH + 0.5;
+  const cropW = clippedX ? clampEvenRange((visX1 - visX0) / effScale, 2, sw) : sw;
+  const cropH = clippedY ? clampEvenRange((visY1 - visY0) / effScale, 2, sh) : sh;
+  const cropX = clippedX ? clampEvenRange((visX0 - vx0) / effScale, 0, Math.max(0, sw - cropW)) : 0;
+  const cropY = clippedY ? clampEvenRange((visY0 - vy0) / effScale, 0, Math.max(0, sh - cropH)) : 0;
+  let fitW = coversFullX ? targetW : clampEvenRange(visX1 - visX0, 2, targetW);
+  let fitH = coversFullY ? targetH : clampEvenRange(visY1 - visY0, 2, targetH);
+  if (coversFullX || (Math.abs(targetW - fitW) <= 2 && visX0 <= 1)) fitW = targetW;
+  if (coversFullY || (Math.abs(targetH - fitH) <= 2 && visY0 <= 1)) fitH = targetH;
   const stages = [];
-  if (cropW < sw || cropH < sh) stages.push(`crop=${cropW}:${cropH}:${cropX}:${cropY}`);
+  if (cropW < sw || cropH < sh || cropX > 0 || cropY > 0) stages.push(`crop=${cropW}:${cropH}:${cropX}:${cropY}`);
   if (fitW !== cropW || fitH !== cropH) stages.push(`scale=${fitW}:${fitH}:flags=bicubic`);
   if (fitW < targetW || fitH < targetH) {
-    const padX = Math.max(0, Math.min(targetW - fitW, Math.floor((targetW - fitW) / 4) * 2));
-    const padY = Math.max(0, Math.min(targetH - fitH, Math.floor((targetH - fitH) / 4) * 2));
+    const padX = clampEvenRange(visX0, 0, Math.max(0, targetW - fitW));
+    const padY = clampEvenRange(visY0, 0, Math.max(0, targetH - fitH));
     stages.push(`pad=${targetW}:${targetH}:${padX}:${padY}:color=black`);
   }
   return stages.length > 0 ? stages.join(",") : "null";
@@ -857,13 +877,17 @@ export function createStreamExportRouter(ctx = {}) {
 
           const bgFitMode = body.bgFit === "cover" ? "cover" : "contain";
           const videoScalePct = body.videoScalePct ?? body.subtitleStyle?.karamax?.basic?.videoScalePct ?? 100;
+          const videoOffsetXPct = body.videoOffsetXPct ?? body.subtitleStyle?.karamax?.basic?.videoOffsetXPct ?? 0;
+          const videoOffsetYPct = body.videoOffsetYPct ?? body.subtitleStyle?.karamax?.basic?.videoOffsetYPct ?? 0;
           const bgFit = buildFastPathBgFilter(
             visualMeta.width,
             visualMeta.height,
             width,
             height,
             bgFitMode,
-            videoScalePct
+            videoScalePct,
+            videoOffsetXPct,
+            videoOffsetYPct
           );
           filterParts.push(`[${bgIdx}:v]${bgFit},fps=${fps},setsar=1,format=rgba[bg]`);
         } else {

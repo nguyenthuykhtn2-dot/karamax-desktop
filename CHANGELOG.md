@@ -4,6 +4,17 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.5.9] - 2026-12-08 (Sửa Triệt Để .KMX Trên Premiere Pro, Biến Đổi Vị Trí & Làm Mới Menu / Hộp Thoại)
+
+### Sửa lỗi & Cải tiến
+- **Sửa lỗi .KMX nền đen không hiện chữ & giật trên Premiere Pro**: đóng gói đủ runtime Skia cho Frame Server, tăng tốc zero-copy (~171 fps 1080p, ~45 fps 4K), phân giải thích ứng 1/2 & 1/4 và tự cập nhật plugin MediaCore.
+- **Gom Xuất sang CapCut vào Chức năng xuất & dời Tỷ lệ điểm ảnh**: gộp đủ 3 chế độ (Xuất Video, Xuất sang CapCut, Xuất Âm thanh) vào hộp thoại xổ xuống và dời Tỷ lệ điểm ảnh sang khu vực Xuất Video.
+- **Điều chỉnh Vị trí (X, Y) & kéo chuột trực tiếp trên màn hình**: thêm ô X/Y dưới mục Biến đổi, hỗ trợ kéo thả video trực tiếp kèm căn giữa nam châm, đồng bộ 1:1 giữa xem trước và xuất video.
+- **Sắp xếp lại 6 thanh menu & thiết kế mới 3 hộp thoại**: tổ chức khoa học Tệp, Sửa, Mẫu, Công cụ, Giao diện, Trợ giúp; làm mới bảng Phím tắt (tìm kiếm + 2 cột), Giới thiệu Karamax và Tài khoản & Bản quyền.
+- **Tinh gọn Công cụ & khóa Auto-Pilot backend**: gỡ bỏ Bản đồ Khổ Hát và Chấm Mốc Đầu Khổ trên cả giao diện lẫn backend; khóa cứng các API Auto-Pilot đang tạm ẩn.
+
+---
+
 ## [1.5.8] - 2026-12-08 (Thanh Tỷ Lệ Biến Đổi Video, Gọn Tab Xuất Tệp & Cấu Hình Engine Mặc Định VN Pro)
 
 ### Tính năng & Cải tiến

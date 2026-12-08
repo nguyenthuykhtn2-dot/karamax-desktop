@@ -1,23 +1,130 @@
-// Karamax Export Tab Dropdown Mode Selector Addon
-// Converts the stacked vertical sections in "Xuất tệp" (Thiết lập Xuất Video,
-// Xuất sang CapCut PC, Xuất Âm thanh rời) into a clean flat-dark dropdown selector
-// so the user picks the export function they need with zero scrolling clutter.
+// Karamax Export Tab Dropdown Mode Selector & Pixel Aspect Ratio Relocator Addon
+// 1) Converts ALL stacked vertical sections in "Xuất tệp" (Thiết lập Xuất Video,
+//    Xuất sang CapCut, Xuất Âm thanh rời) into a clean flat-dark dropdown selector.
+// 2) Moves "Tỷ lệ điểm ảnh" (Pixel Aspect Ratio) out of "Màn hình (Screen)" and into
+//    "Xuất Video" right above the Export button, synced 1:1 with Zustand store per project.
+
+import { u as useStudioStore } from "../index-BMfrwukX.js";
 
 const STORAGE_KEY = "karamax_export_mode_v1";
+const DEFAULT_ACTOR_KEY = "[Default]";
 
-function classifySectionGroup(groupEl, index) {
+const PIXEL_ASPECT_RATIOS = [
+  { value: "square", label: "Square Pixel (1.0)" },
+  { value: "dv-pal", label: "D1/DV PAL (1.094)" },
+  { value: "dv-ntsc", label: "D1/DV NTSC (0.909)" },
+  { value: "hdv-1080", label: "HDV 1080 (1.333)" },
+  { value: "anamorphic", label: "Anamorphic 2:1 (2.0)" }
+];
+
+function readPixelAspectRatio(state) {
+  const v = state?.subtitleStyle?.karamax?.basic?.pixelAspectRatio;
+  return PIXEL_ASPECT_RATIOS.some((o) => o.value === v) ? v : "square";
+}
+
+function writePixelAspectRatio(val) {
+  const safe = PIXEL_ASPECT_RATIOS.some((o) => o.value === val) ? val : "square";
+  const st = useStudioStore.getState();
+  if (!st) return;
+  if (typeof st.setKaramaxProperty === "function") {
+    st.setKaramaxProperty(DEFAULT_ACTOR_KEY, "basic.pixelAspectRatio", safe);
+  } else {
+    const prev = st.subtitleStyle && typeof st.subtitleStyle === "object" ? st.subtitleStyle : {};
+    const prevK = prev.karamax && typeof prev.karamax === "object" ? prev.karamax : {};
+    const prevB = prevK.basic && typeof prevK.basic === "object" ? prevK.basic : {};
+    useStudioStore.setState({
+      subtitleStyle: {
+        ...prev,
+        karamax: {
+          ...prevK,
+          basic: {
+            ...prevB,
+            pixelAspectRatio: safe
+          }
+        }
+      }
+    });
+  }
+}
+
+function ensureParInExportVideo(videoGroupEl) {
+  if (!videoGroupEl) return;
+  const submitBtn = videoGroupEl.querySelector('[data-export-submit-btn="true"]');
+  if (!submitBtn || !submitBtn.parentElement) return;
+
+  let wrap = videoGroupEl.querySelector('[data-kmx-export-par-wrap="true"]');
+  let sel = wrap ? wrap.querySelector("select") : null;
+  if (!wrap) {
+    wrap = document.createElement("label");
+    wrap.className = "block space-y-0.5 min-w-0 kmx-par-export-wrap";
+    wrap.setAttribute("data-kmx-export-par-wrap", "true");
+
+    const titleSpan = document.createElement("span");
+    titleSpan.className = "block text-[10px] text-[var(--ks-text-secondary)] truncate";
+    titleSpan.textContent = "Tỷ lệ điểm ảnh";
+
+    sel = document.createElement("select");
+    sel.className = "w-full min-w-0 ks-select";
+    sel.setAttribute("data-export-par-select", "true");
+    sel.setAttribute("aria-label", "Tỷ lệ điểm ảnh");
+    for (const optDef of PIXEL_ASPECT_RATIOS) {
+      const opt = document.createElement("option");
+      opt.value = optDef.value;
+      opt.textContent = optDef.label;
+      sel.appendChild(opt);
+    }
+    sel.addEventListener("change", () => {
+      writePixelAspectRatio(sel.value);
+    });
+    sel.addEventListener("keydown", (ev) => {
+      ev.stopPropagation();
+    });
+
+    wrap.appendChild(titleSpan);
+    wrap.appendChild(sel);
+    submitBtn.parentElement.insertBefore(wrap, submitBtn);
+  }
+
+  if (sel) {
+    const curVal = readPixelAspectRatio(useStudioStore.getState());
+    if (sel.value !== curVal) sel.value = curVal;
+  }
+}
+
+function findSectionGroupInChild(childEl) {
+  if (!childEl || childEl.nodeType !== 1) return null;
+  if (childEl.getAttribute("data-kmx-export-mode-bar") === "true") return null;
+  if (childEl.classList.contains("ks-group")) return childEl;
+  return childEl.querySelector(":scope > .ks-group") || childEl.querySelector(".ks-group");
+}
+
+function classifyExportSection(wrapperEl, groupEl, index) {
   const headerBtn = groupEl?.firstElementChild;
   const rawTitle = String(headerBtn?.textContent || "").trim();
   if (/Thiết lập Xuất Video/i.test(rawTitle)) {
     return { id: "video", label: "Xuất Video (MP4 / Alpha / Chroma)", title: rawTitle };
   }
-  if (/Xuất sang CapCut/i.test(rawTitle)) {
-    return { id: "capcut", label: "Xuất sang CapCut PC", title: rawTitle };
+  if (wrapperEl?.getAttribute("data-capcut-export-section") === "true" || /Xuất sang CapCut/i.test(rawTitle)) {
+    return { id: "capcut", label: "Xuất sang CapCut", title: rawTitle };
   }
   if (/Xuất Âm thanh/i.test(rawTitle)) {
     return { id: "audio", label: "Xuất Âm thanh rời (Beat / Vocal / Bản trộn)", title: rawTitle };
   }
   return { id: `section_${index}`, label: rawTitle || `Chức năng xuất #${index + 1}`, title: rawTitle };
+}
+
+function normalizeCapCutButtonLabel(groupEl) {
+  if (!groupEl) return;
+  const btns = groupEl.querySelectorAll("button");
+  for (const btn of btns) {
+    const walker = document.createTreeWalker(btn, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      if (node.nodeValue && /Đẩy sang CapCut PC/i.test(node.nodeValue)) {
+        node.nodeValue = node.nodeValue.replace(/Đẩy sang CapCut PC/gi, "Xuất sang CapCut");
+      }
+    }
+  }
 }
 
 function loadSavedMode() {
@@ -79,15 +186,18 @@ function initExportModeDropdown() {
   function applyExportMode(container, forcedMode = null) {
     if (!container || !container.isConnected) return;
 
-    const groups = Array.from(container.children).filter(
-      (el) => el && el.classList && el.classList.contains("ks-group")
-    );
-    if (groups.length === 0) return;
-
-    const descriptors = groups.map((el, idx) => ({
-      el,
-      ...classifySectionGroup(el, idx)
-    }));
+    const descriptors = [];
+    let idx = 0;
+    for (const child of Array.from(container.children)) {
+      const groupEl = findSectionGroupInChild(child);
+      if (!groupEl) continue;
+      descriptors.push({
+        wrapperEl: child,
+        groupEl,
+        ...classifyExportSection(child, groupEl, idx++)
+      });
+    }
+    if (descriptors.length === 0) return;
 
     if (forcedMode && descriptors.some((d) => d.id === forcedMode)) {
       activeMode = forcedMode;
@@ -146,10 +256,15 @@ function initExportModeDropdown() {
 
     for (const d of descriptors) {
       const isActive = d.id === activeMode;
-      d.el.classList.toggle("kmx-expmode-hidden", !isActive);
-      d.el.classList.toggle("kmx-expmode-active", isActive);
+      d.wrapperEl.classList.toggle("kmx-expmode-hidden", !isActive);
+      d.groupEl.classList.toggle("kmx-expmode-active", isActive);
+      if (d.id === "video") {
+        ensureParInExportVideo(d.groupEl);
+      } else if (d.id === "capcut") {
+        normalizeCapCutButtonLabel(d.groupEl);
+      }
       if (isActive) {
-        ensureGroupExpanded(d.el);
+        ensureGroupExpanded(d.groupEl);
       }
     }
   }
@@ -187,6 +302,15 @@ function initExportModeDropdown() {
       syncExportTab(null);
     });
   }
+
+  useStudioStore.subscribe((state, prev) => {
+    if (
+      state?.activeProjectId !== prev?.activeProjectId ||
+      readPixelAspectRatio(state) !== readPixelAspectRatio(prev)
+    ) {
+      scheduleSync();
+    }
+  });
 
   const observer = new MutationObserver(() => {
     if (lastContainer && !lastContainer.isConnected) {

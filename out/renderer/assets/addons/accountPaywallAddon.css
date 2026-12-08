@@ -468,3 +468,402 @@
 .kmx-ap-details[open] summary {
   margin-bottom: 7px;
 }
+
+/* Redesigned Account & License Modal (Pro Flat Workstation) */
+.kmx-ap-modal.is-account {
+  width: 520px;
+}
+
+.kmx-ap-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--ks-text-secondary, #A6A6A6);
+}
+
+.kmx-ap-btn-ghost {
+  background: transparent;
+  border-color: var(--ks-border, #353535);
+  color: var(--ks-text-secondary, #BFBFBF);
+}
+
+.kmx-ap-btn-ghost:hover:not(:disabled) {
+  background: var(--ks-bg-control, #313131);
+  border-color: var(--ks-border-control, #454545);
+  color: var(--ks-text-primary, #E6E6E6);
+}
+
+.kmx-ap-icon-btn {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 3px;
+  border: 1px solid var(--ks-border, #353535);
+  background: var(--ks-bg-panel-alt, #232323);
+  color: var(--ks-text-secondary, #B4B4B4);
+  font-size: 10px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+
+.kmx-ap-icon-btn:hover:not(:disabled) {
+  background: var(--ks-bg-control-hover, #3C3C3C);
+  color: var(--ks-text-primary, #E6E6E6);
+}
+
+.kmx-ap-icon-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Profile Hero Card */
+.kmx-acc-hero {
+  border: 1px solid var(--ks-border, #353535);
+  background: var(--ks-bg-well, #161616);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.kmx-acc-hero.is-pro {
+  border-color: rgba(75, 156, 245, 0.32);
+}
+
+.kmx-acc-hero-top {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 12px 12px 11px;
+}
+
+.kmx-acc-avatar {
+  width: 38px;
+  height: 38px;
+  border-radius: 4px;
+  border: 1px solid var(--ks-border-control, #454545);
+  background: var(--ks-bg-control, #2A2A2A);
+  color: var(--ks-text-primary, #E6E6E6);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.kmx-acc-avatar.is-pro {
+  border-color: var(--ks-accent-border, rgba(75, 156, 245, 0.55));
+  background: var(--ks-accent-soft, rgba(38, 128, 235, 0.16));
+  color: var(--ks-accent-bright, #4B9CF5);
+}
+
+.kmx-acc-ident {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.kmx-acc-display {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ks-text-primary, #EFEFEF);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kmx-acc-email {
+  font-size: 10.5px;
+  color: var(--ks-text-secondary, #9E9E9E);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kmx-acc-hero-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.kmx-acc-plan-lg {
+  height: 18px;
+  padding: 0 7px;
+  font-size: 9.5px;
+}
+
+.kmx-acc-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-top: 1px solid var(--ks-border-subtle, #282828);
+  background: var(--ks-bg-panel-alt, #212121);
+}
+
+.kmx-acc-metric {
+  padding: 8px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  border-right: 1px solid var(--ks-border-subtle, #282828);
+  min-width: 0;
+}
+
+.kmx-acc-metric:last-child {
+  border-right: none;
+}
+
+.kmx-acc-metric-k {
+  font-size: 9.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ks-text-muted, #767676);
+}
+
+.kmx-acc-metric-v {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ks-text-primary, #E6E6E6);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kmx-acc-code-btn {
+  align-self: flex-start;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--ks-accent-bright, #4B9CF5);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+.kmx-acc-code-btn:hover {
+  text-decoration: underline;
+}
+
+/* Section Headers */
+.kmx-acc-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.kmx-acc-count-pill {
+  padding: 1px 6px;
+  border-radius: 2px;
+  border: 1px solid var(--ks-border, #353535);
+  background: var(--ks-bg-panel-alt, #232323);
+  color: var(--ks-text-secondary, #A6A6A6);
+  font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  font-size: 9.5px;
+}
+
+.kmx-acc-conn-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 7px;
+  border-radius: 2px;
+  border: 1px solid var(--ks-border, #353535);
+  background: var(--ks-bg-panel-alt, #232323);
+  font-size: 10px;
+  color: var(--ks-text-secondary, #A6A6A6);
+}
+
+.kmx-acc-conn-pill.is-ok {
+  border-color: rgba(45, 157, 120, 0.42);
+  background: rgba(45, 157, 120, 0.12);
+  color: #8DE0C3;
+}
+
+/* Devices List */
+.kmx-acc-dev-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.kmx-acc-dev-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 9px;
+  border-radius: 3px;
+  border: 1px solid var(--ks-border-subtle, #2B2B2B);
+  background: var(--ks-bg-panel, #1F1F1F);
+}
+
+.kmx-acc-dev-item.is-current {
+  border-color: rgba(45, 157, 120, 0.32);
+}
+
+.kmx-acc-dev-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.kmx-acc-dev-info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.kmx-acc-dev-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.kmx-acc-dev-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ks-text-primary, #E6E6E6);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kmx-acc-this-pill {
+  padding: 1px 5px;
+  border-radius: 2px;
+  border: 1px solid rgba(45, 157, 120, 0.45);
+  background: rgba(45, 157, 120, 0.16);
+  color: #7EE2C0;
+  font-size: 9.5px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.kmx-acc-dev-meta {
+  font-size: 10px;
+  color: var(--ks-text-muted, #7A7A7A);
+}
+
+/* Custom Flat Toggle Switch */
+.kmx-acc-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 9px;
+  border-radius: 3px;
+  border: 1px solid var(--ks-border-subtle, #2B2B2B);
+  background: var(--ks-bg-panel, #1F1F1F);
+}
+
+.kmx-acc-toggle-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.kmx-acc-toggle-title {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ks-text-primary, #E6E6E6);
+}
+
+.kmx-acc-toggle-sub {
+  font-size: 10px;
+  color: var(--ks-text-muted, #808080);
+  line-height: 1.3;
+}
+
+.kmx-ap-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 34px;
+  height: 18px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.kmx-ap-switch input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.kmx-ap-switch-track {
+  position: relative;
+  width: 34px;
+  height: 18px;
+  border-radius: 9999px;
+  border: 1px solid var(--ks-border-control, #4A4A4A);
+  background: var(--ks-bg-well, #141414);
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.kmx-ap-switch-track::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  background: #A6A6A6;
+  transition: transform 140ms ease, background-color 140ms ease;
+}
+
+.kmx-ap-switch input:checked + .kmx-ap-switch-track {
+  background: var(--ks-accent, #2680EB);
+  border-color: var(--ks-accent-bright, #4B9CF5);
+}
+
+.kmx-ap-switch input:checked + .kmx-ap-switch-track::after {
+  transform: translateX(16px);
+  background: #FFFFFF;
+}
+
+/* Collapsible Advanced Server Config */
+.kmx-acc-adv {
+  padding-top: 2px;
+}
+
+.kmx-acc-adv summary {
+  font-size: 10px;
+  color: var(--ks-text-muted, #7A7A7A);
+  padding: 2px 0;
+}
+
+.kmx-acc-adv summary:hover {
+  color: var(--ks-text-secondary, #B0B0B0);
+}
+
+.kmx-acc-adv-body {
+  padding-top: 4px;
+}
+
+/* Balanced Account Footer */
+.kmx-acc-foot {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.kmx-acc-foot-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}

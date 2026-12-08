@@ -415,6 +415,20 @@ async function run() {
     path.join(appStagingDir, "nle_bridge", "frame_server"),
     (_p, ent) => !ent.isFile() || !/\.(?:d\.ts|map|md)$/i.test(ent.name) || /license/i.test(ent.name)
   );
+  // Bundle self-contained ES modules required by unpacked nle_bridge/frame_server/server.mjs
+  // so plain node.exe spawned by Adobe Premiere Pro never fails trying to read inside app.asar!
+  const frameServerRuntimeDir = path.join(appStagingDir, "nle_bridge", "frame_server", "runtime");
+  fs.mkdirSync(frameServerRuntimeDir, { recursive: true });
+  for (const [srcRel, dstName] of [
+    [["out", "renderer", "assets", "karaokeCanvasEngine.js"], "karaokeCanvasEngine.js"],
+    [["out", "renderer", "assets", "actorTagIconsData.js"], "actorTagIconsData.js"],
+    [["out", "renderer", "assets", "introCardEngine.js"], "introCardEngine.js"],
+    [["out", "server", "nle", "kmxFormat.mjs"], "kmxFormat.mjs"]
+  ]) {
+    const srcFile = path.join(APP_ROOT, ...srcRel);
+    if (!fs.existsSync(srcFile)) throw new Error(`Missing NLE frame_server runtime file: ${srcFile}`);
+    writeUtf8NoBom(path.join(frameServerRuntimeDir, dstName), fs.readFileSync(srcFile, "utf8"));
+  }
 
   copyDirFiltered(path.join(APP_ROOT, "public", "fonts"), path.join(appStagingDir, "public", "fonts"));
   if (fs.existsSync(path.join(APP_ROOT, "THIRD_PARTY_LICENSES.txt"))) {

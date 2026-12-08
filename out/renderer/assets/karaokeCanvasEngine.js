@@ -1081,8 +1081,12 @@ function drawBackgroundLayer(ctx, width, height, opts) {
   const scale = baseScale * userScale;
   const dw = sw * scale;
   const dh = sh * scale;
-  const dx = (width - dw) * 0.5;
-  const dy = (height - dh) * 0.5;
+  const rawOffX = Number(opts.videoOffsetXPct);
+  const rawOffY = Number(opts.videoOffsetYPct);
+  const offXPct = Number.isFinite(rawOffX) ? Math.max(-150, Math.min(150, rawOffX)) : 0;
+  const offYPct = Number.isFinite(rawOffY) ? Math.max(-150, Math.min(150, rawOffY)) : 0;
+  const dx = (width - dw) * 0.5 + (width * offXPct) / 100;
+  const dy = (height - dh) * 0.5 + (height * offYPct) / 100;
   try {
     ctx.drawImage(opts.bgSource, dx, dy, dw, dh);
   } catch {
@@ -3572,9 +3576,15 @@ export function drawKaraokeFrame(ctx, state = {}, t = 0, width = 1920, height = 
   if ("filter" in ctx) ctx.filter = "none";
 
   // 1. Background / Chroma Key / Alpha clear
-  const bgOpts = opts.videoScalePct !== undefined
-    ? opts
-    : { ...opts, videoScalePct: style?.karamax?.basic?.videoScalePct ?? 100 };
+  const bgOpts =
+    opts.videoScalePct !== undefined && opts.videoOffsetXPct !== undefined && opts.videoOffsetYPct !== undefined
+      ? opts
+      : {
+          ...opts,
+          videoScalePct: opts.videoScalePct ?? style?.karamax?.basic?.videoScalePct ?? 100,
+          videoOffsetXPct: opts.videoOffsetXPct ?? style?.karamax?.basic?.videoOffsetXPct ?? 0,
+          videoOffsetYPct: opts.videoOffsetYPct ?? style?.karamax?.basic?.videoOffsetYPct ?? 0
+        };
   drawBackgroundLayer(ctx, W, H, bgOpts);
 
   // 2. Audio spectrum bars

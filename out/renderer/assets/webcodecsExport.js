@@ -265,6 +265,10 @@ export async function exportKaraokeCanvasStream({
   const videoScalePct = Number.isFinite(rawVideoScalePct) && rawVideoScalePct > 0
     ? Math.max(10, Math.min(400, Math.round(rawVideoScalePct)))
     : 100;
+  const rawOffX = Number(style?.karamax?.basic?.videoOffsetXPct ?? audioOpts?.videoOffsetXPct);
+  const rawOffY = Number(style?.karamax?.basic?.videoOffsetYPct ?? audioOpts?.videoOffsetYPct);
+  const videoOffsetXPct = Number.isFinite(rawOffX) ? Math.max(-150, Math.min(150, rawOffX)) : 0;
+  const videoOffsetYPct = Number.isFinite(rawOffY) ? Math.max(-150, Math.min(150, rawOffY)) : 0;
   const resolvedBgFit = audioOpts?.bgFit || "contain";
   const decor = style?.karamax?.decoration || {};
   const wmUrl = decor.watermarkImagePath
@@ -375,6 +379,8 @@ export async function exportKaraokeCanvasStream({
             frameFormat,
             bgFit: resolvedBgFit,
             videoScalePct,
+            videoOffsetXPct,
+            videoOffsetYPct,
             ...audioOpts
           },
           signal
@@ -462,6 +468,8 @@ export async function exportKaraokeCanvasStream({
             bgSource,
             bgFit: resolvedBgFit,
             videoScalePct,
+            videoOffsetXPct,
+            videoOffsetYPct,
             isExport: true,
             fps: rate,
             durationSec: dur,

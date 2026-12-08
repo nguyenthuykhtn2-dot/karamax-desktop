@@ -65,7 +65,9 @@ const SCREEN_LAYOUT_BASIC_KEYS = [
   "pixelAspectRatio",
   "screenWidth",
   "screenHeight",
-  "videoScalePct"
+  "videoScalePct",
+  "videoOffsetXPct",
+  "videoOffsetYPct"
 ];
 
 function extractPreservedScreenBasic(styleObj) {
@@ -81,7 +83,9 @@ function extractPreservedScreenBasic(styleObj) {
         (k === "pixelAspectRatio" && b[k] !== "square") ||
         (k === "screenWidth" && Number(b[k]) > 0) ||
         (k === "screenHeight" && Number(b[k]) > 0) ||
-        (k === "videoScalePct" && Number(b[k]) > 0 && Number(b[k]) !== 100)
+        (k === "videoScalePct" && Number(b[k]) > 0 && Number(b[k]) !== 100) ||
+        (k === "videoOffsetXPct" && Math.abs(Number(b[k]) || 0) >= 0.01) ||
+        (k === "videoOffsetYPct" && Math.abs(Number(b[k]) || 0) >= 0.01)
       ) {
         hasCustom = true;
       }
@@ -572,6 +576,13 @@ function initProjectIsolation() {
         schedulePersist();
       }
     };
+  }
+
+  if (typeof initSt.setIsSectionMapOpen === "function") {
+    wrappedActions.setIsSectionMapOpen = () => {};
+  }
+  if (typeof initSt.setIsStanzaAnchorOpen === "function") {
+    wrappedActions.setIsStanzaAnchorOpen = () => {};
   }
 
   if (Object.keys(wrappedActions).length > 0) {

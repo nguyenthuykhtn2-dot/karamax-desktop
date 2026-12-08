@@ -1,4 +1,4 @@
-/* Karamax Video Transform (Scale) Addon — Flat Dark Workstation Styling */
+/* Karamax Video Transform (Scale + Position X/Y + Direct Screen Drag) — Flat Dark Workstation UI */
 
 .kmx-vt-section {
   border-top: 1px solid var(--ks-border-subtle, rgba(255, 255, 255, 0.08));
@@ -73,6 +73,9 @@
 
 .kmx-vt-body {
   padding: 8px 10px 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
 }
 
 .kmx-vt-section.is-collapsed .kmx-vt-body {
@@ -83,7 +86,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 6px;
+  margin-bottom: 5px;
 }
 
 .kmx-vt-label {
@@ -217,9 +220,158 @@
   border-top: 1px solid var(--ks-border-subtle, rgba(255, 255, 255, 0.08));
 }
 
-/* Rock-solid Live Preview video scaling clipped cleanly inside the canvas frame */
-[data-preview-canvas-frame="true"][data-kmx-video-scaled="true"] > video {
-  transform: scale(var(--kmx-video-scale, 1)) translateZ(0) !important;
+/* Position X / Y row */
+.kmx-vt-pos-row {
+  display: grid;
+  grid-template-columns: 44px 1fr 1fr;
+  align-items: center;
+  gap: 6px;
+}
+
+.kmx-vt-pos-box {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  height: 24px;
+  background: var(--ks-bg-input, #111114);
+  border: 1px solid var(--ks-border-control, rgba(255, 255, 255, 0.14));
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.kmx-vt-pos-box:focus-within {
+  border-color: var(--ks-accent, #3b82f6);
+}
+
+.kmx-vt-axis-tag {
+  flex: 0 0 19px;
+  height: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ks-text-muted, #8e8e98);
+  cursor: ew-resize;
+  user-select: none;
+  border-right: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.kmx-vt-axis-tag:hover {
+  color: var(--ks-text-primary, #f4f4f5);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.kmx-vt-pos-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0 5px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--ks-text-primary, #f4f4f5);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  user-select: text;
+}
+
+.kmx-vt-drag-tip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10px;
+  color: var(--ks-text-muted, #71717a);
+  line-height: 1.3;
+  user-select: none;
+}
+
+.kmx-vt-center-btn {
+  flex: 0 0 auto;
+  padding: 2px 6px;
+  border: 1px solid var(--ks-border-control, rgba(255, 255, 255, 0.14));
+  border-radius: 3px;
+  background: var(--ks-bg-panel-alt, #1f1f23);
+  color: var(--ks-text-secondary, #d4d4d8);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.kmx-vt-center-btn:hover:not(:disabled) {
+  background: var(--ks-bg-hover, rgba(255, 255, 255, 0.1));
+  color: #ffffff;
+}
+
+.kmx-vt-center-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* Rock-solid Live Preview video scaling + translation clipped cleanly inside the canvas frame */
+[data-preview-canvas-frame="true"][data-kmx-video-transformed="true"] > video {
+  transform: translate3d(var(--kmx-video-tx, 0%), var(--kmx-video-ty, 0%), 0) scale(var(--kmx-video-scale, 1)) !important;
   transform-origin: center center !important;
 }
 
+[data-preview-canvas-frame="true"][data-kmx-video-dragging="true"] {
+  cursor: grabbing !important;
+}
+
+[data-preview-canvas-frame="true"][data-kmx-video-dragging="true"] > video {
+  cursor: grabbing !important;
+}
+
+/* Live drag crosshair guides + position HUD inside preview frame */
+.kmx-vt-guide-x,
+.kmx-vt-guide-y {
+  position: absolute;
+  pointer-events: none;
+  z-index: 40;
+  display: none;
+}
+
+.kmx-vt-guide-x {
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 1px;
+  background: rgba(56, 189, 248, 0.85);
+}
+
+.kmx-vt-guide-y {
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  background: rgba(56, 189, 248, 0.85);
+}
+
+.kmx-vt-guide-x.is-visible,
+.kmx-vt-guide-y.is-visible {
+  display: block;
+}
+
+.kmx-vt-drag-hud {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 45;
+  pointer-events: none;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: rgba(15, 15, 18, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #f4f4f5;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  display: none;
+}
+
+.kmx-vt-drag-hud.is-visible {
+  display: block;
+}

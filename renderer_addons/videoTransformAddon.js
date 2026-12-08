@@ -1,7 +1,10 @@
-// Karamax Video Transform (Scale) Addon
-// Adds CapCut-style "Biến đổi -> Tỷ lệ" slider under "Thuộc tính -> Bố cục -> Màn hình (Screen) -> Chiều cao"
-// and applies 1:1 WYSIWYG centered scale transform to the live preview video inside the clipped canvas frame.
-// Persisted per project at `subtitleStyle.karamax.basic.videoScalePct` (default 100%).
+// Karamax Video Transform (Scale + Position X/Y + Direct Screen Drag) Addon
+// Adds CapCut-style "Biến đổi -> Tỷ lệ & Vị trí (X, Y)" under "Thuộc tính -> Bố cục -> Màn hình (Screen)"
+// and supports direct left-mouse dragging right on the preview screen to reposition the video freely.
+// Persisted per project at:
+//   - subtitleStyle.karamax.basic.videoScalePct    (10..400, default 100)
+//   - subtitleStyle.karamax.basic.videoOffsetXPct  (-150..150, default 0, % of canvas width)
+//   - subtitleStyle.karamax.basic.videoOffsetYPct  (-150..150, default 0, % of canvas height)
 
 import { u as useStudioStore } from "../index-BMfrwukX.js";
 
@@ -10,6 +13,8 @@ const MIN_SCALE_PCT = 10;
 const MAX_SLIDER_PCT = 350;
 const MAX_INPUT_PCT = 400;
 const DEFAULT_SCALE_PCT = 100;
+const MAX_OFFSET_PCT = 150;
+const SNAP_THRESHOLD_PCT = 1.25;
 
 function clampScalePct(raw, maxCap = MAX_INPUT_PCT) {
   const n = Number(raw);
@@ -17,23 +22,63 @@ function clampScalePct(raw, maxCap = MAX_INPUT_PCT) {
   return Math.max(MIN_SCALE_PCT, Math.min(maxCap, Math.round(n)));
 }
 
-function readVideoScalePct(state) {
-  const raw = state?.subtitleStyle?.karamax?.basic?.videoScalePct;
-  if (raw === undefined || raw === null || raw === "") return DEFAULT_SCALE_PCT;
-  return clampScalePct(raw, MAX_INPUT_PCT);
+function clampOffsetPct(raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return 0;
+  const clamped = Math.max(-MAX_OFFSET_PCT, Math.min(MAX_OFFSET_PCT, n));
+  return Math.abs(clamped) < 0.005 ? 0 : Math.round(clamped * 100) / 100;
 }
 
-function writeVideoScalePct(nextPct) {
-  const pct = clampScalePct(nextPct, MAX_INPUT_PCT);
+function readVideoTransform(state) {
+  const basic = state?.subtitleStyle?.karamax?.basic || {};
+  const scalePct =
+    basic.videoScalePct === undefined || basic.videoScalePct === null || basic.videoScalePct === ""
+      ? DEFAULT_SCALE_PCT
+      : clampScalePct(basic.videoScalePct, MAX_INPUT_PCT);
+  const offsetXPct = clampOffsetPct(basic.videoOffsetXPct);
+  const offsetYPct = clampOffsetPct(basic.videoOffsetYPct);
+  return { scalePct, offsetXPct, offsetYPct };
+}
+
+function getEffectiveCanvasDims(state) {
+  const basic = state?.subtitleStyle?.karamax?.basic || {};
+  const cw = Number(basic.screenWidth) || 0;
+  const ch = Number(basic.screenHeight) || 0;
+  if (cw >= 320 && ch >= 240) return { w: Math.round(cw), h: Math.round(ch) };
+  const vid = state?.useBackgroundVideo && state?.backgroundVideo ? state.backgroundVideo : state?.currentVideo;
+  const vw = Number(vid?.width) || 0;
+  const vh = Number(vid?.height) || 0;
+  if (vw >= 320 && vh >= 240) return { w: Math.round(vw), h: Math.round(vh) };
+  return { w: 1920, h: 1080 };
+}
+
+function pctToPx(pct, dim) {
+  return Math.round((clampOffsetPct(pct) / 100) * Math.max(1, dim));
+}
+
+function pxToPct(px, dim) {
+  const n = Number(px);
+  if (!Number.isFinite(n)) return 0;
+  return clampOffsetPct((n / Math.max(1, dim)) * 100);
+}
+
+function writeVideoTransformPatch(patch) {
   const st = useStudioStore.getState();
-  if (!st) return pct;
-  const cur = readVideoScalePct(st);
-  if (cur === pct && st.subtitleStyle?.karamax?.basic?.videoScalePct === pct) {
-    applyPreviewVideoTransform(pct);
-    return pct;
-  }
+  if (!st) return readVideoTransform(st);
+  const cur = readVideoTransform(st);
+  const nextScale = patch.scalePct !== undefined ? clampScalePct(patch.scalePct, MAX_INPUT_PCT) : cur.scalePct;
+  const nextX = patch.offsetXPct !== undefined ? clampOffsetPct(patch.offsetXPct) : cur.offsetXPct;
+  const nextY = patch.offsetYPct !== undefined ? clampOffsetPct(patch.offsetYPct) : cur.offsetYPct;
+
+  const updates = [];
+  if (patch.scalePct !== undefined) updates.push(["basic.videoScalePct", nextScale]);
+  if (patch.offsetXPct !== undefined) updates.push(["basic.videoOffsetXPct", nextX]);
+  if (patch.offsetYPct !== undefined) updates.push(["basic.videoOffsetYPct", nextY]);
+
   if (typeof st.setKaramaxProperty === "function") {
-    st.setKaramaxProperty(DEFAULT_ACTOR_KEY, "basic.videoScalePct", pct);
+    for (const [k, v] of updates) {
+      st.setKaramaxProperty(DEFAULT_ACTOR_KEY, k, v);
+    }
   } else {
     const prevStyle = st.subtitleStyle && typeof st.subtitleStyle === "object" ? st.subtitleStyle : {};
     const prevKaramax = prevStyle.karamax && typeof prevStyle.karamax === "object" ? prevStyle.karamax : {};
@@ -45,31 +90,44 @@ function writeVideoScalePct(nextPct) {
           ...prevKaramax,
           basic: {
             ...prevBasic,
-            videoScalePct: pct
+            videoScalePct: nextScale,
+            videoOffsetXPct: nextX,
+            videoOffsetYPct: nextY
           }
         }
       }
     });
   }
-  applyPreviewVideoTransform(pct);
-  return pct;
+  const next = { scalePct: nextScale, offsetXPct: nextX, offsetYPct: nextY };
+  applyPreviewVideoTransform(next);
+  return next;
 }
 
-function applyPreviewVideoTransform(pct) {
-  const scalePct = clampScalePct(pct, MAX_INPUT_PCT);
+function applyPreviewVideoTransform(tf) {
+  const scalePct = clampScalePct(tf?.scalePct ?? DEFAULT_SCALE_PCT, MAX_INPUT_PCT);
+  const offsetXPct = clampOffsetPct(tf?.offsetXPct ?? 0);
+  const offsetYPct = clampOffsetPct(tf?.offsetYPct ?? 0);
   const factor = scalePct / 100;
-  const isIdentity = Math.abs(factor - 1) < 0.0005;
-  const transformVal = isIdentity ? "translateZ(0)" : `scale(${factor.toFixed(4)}) translateZ(0)`;
+  const isIdentity = Math.abs(factor - 1) < 0.0005 && Math.abs(offsetXPct) < 0.005 && Math.abs(offsetYPct) < 0.005;
+  const txStr = `${offsetXPct.toFixed(3)}%`;
+  const tyStr = `${offsetYPct.toFixed(3)}%`;
+  const transformVal = isIdentity
+    ? "translateZ(0)"
+    : `translate3d(${txStr}, ${tyStr}, 0) scale(${factor.toFixed(4)})`;
 
   const stageFrames = document.querySelectorAll('[data-preview-canvas-frame="true"]');
   if (stageFrames.length > 0) {
     for (const frame of stageFrames) {
       if (isIdentity) {
-        frame.removeAttribute("data-kmx-video-scaled");
+        frame.removeAttribute("data-kmx-video-transformed");
         frame.style.removeProperty("--kmx-video-scale");
+        frame.style.removeProperty("--kmx-video-tx");
+        frame.style.removeProperty("--kmx-video-ty");
       } else {
-        frame.setAttribute("data-kmx-video-scaled", "true");
+        frame.setAttribute("data-kmx-video-transformed", "true");
         frame.style.setProperty("--kmx-video-scale", factor.toFixed(4));
+        frame.style.setProperty("--kmx-video-tx", txStr);
+        frame.style.setProperty("--kmx-video-ty", tyStr);
       }
       const vids = frame.querySelectorAll("video");
       for (const vid of vids) {
@@ -80,6 +138,8 @@ function applyPreviewVideoTransform(pct) {
           vid.style.transform = transformVal;
         }
         vid.dataset.kmxVideoScalePct = String(scalePct);
+        vid.dataset.kmxVideoOffsetX = String(offsetXPct);
+        vid.dataset.kmxVideoOffsetY = String(offsetYPct);
       }
     }
     return;
@@ -89,7 +149,6 @@ function applyPreviewVideoTransform(pct) {
   if (mainVideo) {
     mainVideo.style.transformOrigin = "center center";
     mainVideo.style.transform = transformVal;
-    mainVideo.dataset.kmxVideoScalePct = String(scalePct);
   }
 }
 
@@ -116,7 +175,6 @@ function buildChevronSvg(up) {
 function findScreenHeightRow() {
   const presetEl = document.querySelector('[data-basic-screen-preset="true"]');
   if (!presetEl) return null;
-  // Walk up to the KaramaxTreeGroup body (div containing the property rows)
   let container = presetEl.parentElement;
   for (let depth = 0; depth < 6 && container; depth++) {
     const directChildren = Array.from(container.children || []);
@@ -134,6 +192,28 @@ function findScreenHeightRow() {
   return null;
 }
 
+function ensureFrameGuides(frame) {
+  let guideX = frame.querySelector(".kmx-vt-guide-x");
+  let guideY = frame.querySelector(".kmx-vt-guide-y");
+  let hud = frame.querySelector(".kmx-vt-drag-hud");
+  if (!guideX) {
+    guideX = document.createElement("div");
+    guideX.className = "kmx-vt-guide-x";
+    frame.appendChild(guideX);
+  }
+  if (!guideY) {
+    guideY = document.createElement("div");
+    guideY.className = "kmx-vt-guide-y";
+    frame.appendChild(guideY);
+  }
+  if (!hud) {
+    hud = document.createElement("div");
+    hud.className = "kmx-vt-drag-hud";
+    frame.appendChild(hud);
+  }
+  return { guideX, guideY, hud };
+}
+
 function initVideoTransformAddon() {
   if (window.__karamaxVideoTransformInstalled) return;
   window.__karamaxVideoTransformInstalled = true;
@@ -142,30 +222,198 @@ function initVideoTransformAddon() {
   let mountedRoot = null;
   let sliderEl = null;
   let inputEl = null;
+  let posXInputEl = null;
+  let posYInputEl = null;
   let resetBtnEl = null;
+  let centerBtnEl = null;
   let hintEl = null;
-  let isEditingInput = false;
+  let editingField = null; // null | "scale" | "x" | "y"
+  let suppressClickUntil = 0;
 
   function syncUiFromStore() {
-    const pct = readVideoScalePct(useStudioStore.getState());
-    applyPreviewVideoTransform(pct);
+    const st = useStudioStore.getState();
+    const tf = readVideoTransform(st);
+    const dims = getEffectiveCanvasDims(st);
+    applyPreviewVideoTransform(tf);
     if (!mountedRoot || !mountedRoot.isConnected) return;
 
-    const sliderVal = Math.min(MAX_SLIDER_PCT, Math.max(MIN_SCALE_PCT, pct));
+    const sliderVal = Math.min(MAX_SLIDER_PCT, Math.max(MIN_SCALE_PCT, tf.scalePct));
     const fillPct = ((sliderVal - MIN_SCALE_PCT) / (MAX_SLIDER_PCT - MIN_SCALE_PCT)) * 100;
     if (sliderEl) {
       sliderEl.value = String(sliderVal);
       sliderEl.style.setProperty("--kmx-vt-pct", `${fillPct.toFixed(2)}%`);
     }
-    if (inputEl && !isEditingInput) {
-      inputEl.value = String(pct);
+    if (inputEl && editingField !== "scale") {
+      inputEl.value = String(tf.scalePct);
     }
+    const pxX = pctToPx(tf.offsetXPct, dims.w);
+    const pxY = pctToPx(tf.offsetYPct, dims.h);
+    if (posXInputEl && editingField !== "x") {
+      posXInputEl.value = String(pxX);
+    }
+    if (posYInputEl && editingField !== "y") {
+      posYInputEl.value = String(pxY);
+    }
+    const isAllDefault = tf.scalePct === DEFAULT_SCALE_PCT && pxX === 0 && pxY === 0;
     if (resetBtnEl) {
-      resetBtnEl.disabled = pct === DEFAULT_SCALE_PCT;
+      resetBtnEl.disabled = isAllDefault;
+    }
+    if (centerBtnEl) {
+      centerBtnEl.disabled = pxX === 0 && pxY === 0;
     }
     if (hintEl) {
-      hintEl.textContent = pct === 100 ? "Mặc định" : pct > 100 ? `Phóng to ${pct}%` : `Thu nhỏ ${pct}%`;
+      hintEl.textContent =
+        tf.scalePct === 100 ? "Mặc định" : tf.scalePct > 100 ? `Phóng to ${tf.scalePct}%` : `Thu nhỏ ${tf.scalePct}%`;
     }
+  }
+
+  function buildAxisBox(axis) {
+    const isX = axis === "x";
+    const box = document.createElement("div");
+    box.className = "kmx-vt-pos-box";
+
+    const tag = document.createElement("span");
+    tag.className = "kmx-vt-axis-tag";
+    tag.textContent = isX ? "X" : "Y";
+    tag.title = `Kéo ngang để chỉnh vị trí ${isX ? "X" : "Y"} (nhấp đúp để về 0)`;
+
+    tag.addEventListener("dblclick", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      writeVideoTransformPatch(isX ? { offsetXPct: 0 } : { offsetYPct: 0 });
+      syncUiFromStore();
+    });
+
+    tag.addEventListener("pointerdown", (ev) => {
+      if (ev.button !== 0) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const st0 = useStudioStore.getState();
+      const dims = getEffectiveCanvasDims(st0);
+      const refDim = isX ? dims.w : dims.h;
+      const startX = ev.clientX;
+      const tf0 = readVideoTransform(st0);
+      const startPx = pctToPx(isX ? tf0.offsetXPct : tf0.offsetYPct, refDim);
+
+      const onMove = (mv) => {
+        const mult = mv.shiftKey ? 5 : 1;
+        const deltaPx = Math.round((mv.clientX - startX) * mult);
+        const nextPct = pxToPct(startPx + deltaPx, refDim);
+        writeVideoTransformPatch(isX ? { offsetXPct: nextPct } : { offsetYPct: nextPct });
+        syncUiFromStore();
+      };
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    });
+
+    const input = document.createElement("input");
+    input.type = "text";
+    input.inputMode = "numeric";
+    input.className = "kmx-vt-pos-input";
+    input.setAttribute("aria-label", `Vị trí ${isX ? "X" : "Y"} (px)`);
+
+    const commitPos = () => {
+      editingField = null;
+      const cleaned = String(input.value || "").replace(/[^\d.-]/g, "");
+      if (cleaned === "" || cleaned === "-" || !Number.isFinite(parseFloat(cleaned))) {
+        syncUiFromStore();
+        return;
+      }
+      const dims = getEffectiveCanvasDims(useStudioStore.getState());
+      const refDim = isX ? dims.w : dims.h;
+      const nextPct = pxToPct(parseFloat(cleaned), refDim);
+      writeVideoTransformPatch(isX ? { offsetXPct: nextPct } : { offsetYPct: nextPct });
+      syncUiFromStore();
+    };
+
+    input.addEventListener("focus", () => {
+      editingField = axis;
+      window.setTimeout(() => {
+        try {
+          input.select();
+        } catch {
+          // ignore
+        }
+      }, 0);
+    });
+    input.addEventListener("blur", commitPos);
+    input.addEventListener("keydown", (ev) => {
+      ev.stopPropagation();
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        commitPos();
+        input.blur();
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        editingField = null;
+        syncUiFromStore();
+        input.blur();
+      } else if (ev.key === "ArrowUp" || ev.key === "ArrowDown") {
+        ev.preventDefault();
+        const st = useStudioStore.getState();
+        const dims = getEffectiveCanvasDims(st);
+        const refDim = isX ? dims.w : dims.h;
+        const tf = readVideoTransform(st);
+        const curPx = pctToPx(isX ? tf.offsetXPct : tf.offsetYPct, refDim);
+        const delta = (ev.key === "ArrowUp" ? 1 : -1) * (ev.shiftKey ? 10 : 1);
+        const nextPct = pxToPct(curPx + delta, refDim);
+        writeVideoTransformPatch(isX ? { offsetXPct: nextPct } : { offsetYPct: nextPct });
+        input.value = String(pctToPx(nextPct, refDim));
+        syncUiFromStore();
+      }
+    });
+
+    const stepper = document.createElement("div");
+    stepper.className = "kmx-vt-stepper";
+
+    const nudge = (dir, big) => {
+      const st = useStudioStore.getState();
+      const dims = getEffectiveCanvasDims(st);
+      const refDim = isX ? dims.w : dims.h;
+      const tf = readVideoTransform(st);
+      const curPx = pctToPx(isX ? tf.offsetXPct : tf.offsetYPct, refDim);
+      const nextPct = pxToPct(curPx + dir * (big ? 10 : 1), refDim);
+      writeVideoTransformPatch(isX ? { offsetXPct: nextPct } : { offsetYPct: nextPct });
+      syncUiFromStore();
+    };
+
+    const upBtn = document.createElement("button");
+    upBtn.type = "button";
+    upBtn.className = "kmx-vt-step-btn";
+    upBtn.tabIndex = -1;
+    upBtn.title = `Tăng ${isX ? "X" : "Y"} (+1 px, giữ Shift +10 px)`;
+    upBtn.innerHTML = buildChevronSvg(true);
+    upBtn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      nudge(1, ev.shiftKey);
+    });
+
+    const downBtn = document.createElement("button");
+    downBtn.type = "button";
+    downBtn.className = "kmx-vt-step-btn";
+    downBtn.tabIndex = -1;
+    downBtn.title = `Giảm ${isX ? "X" : "Y"} (-1 px, giữ Shift -10 px)`;
+    downBtn.innerHTML = buildChevronSvg(false);
+    downBtn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      nudge(-1, ev.shiftKey);
+    });
+
+    stepper.appendChild(upBtn);
+    stepper.appendChild(downBtn);
+
+    box.appendChild(tag);
+    box.appendChild(input);
+    box.appendChild(stepper);
+    return { box, input };
   }
 
   function createTransformSection() {
@@ -191,13 +439,13 @@ function initVideoTransformAddon() {
     const resetBtn = document.createElement("button");
     resetBtn.type = "button";
     resetBtn.className = "kmx-vt-reset";
-    resetBtn.title = "Đặt lại tỷ lệ video về 100%";
+    resetBtn.title = "Đặt lại tỷ lệ (100%) và vị trí (0, 0)";
     resetBtn.innerHTML = buildResetSvg();
     resetBtn.addEventListener("click", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
-      isEditingInput = false;
-      writeVideoScalePct(DEFAULT_SCALE_PCT);
+      editingField = null;
+      writeVideoTransformPatch({ scalePct: DEFAULT_SCALE_PCT, offsetXPct: 0, offsetYPct: 0 });
       syncUiFromStore();
     });
 
@@ -205,10 +453,12 @@ function initVideoTransformAddon() {
     header.appendChild(resetBtn);
     root.appendChild(header);
 
-    // Body: Label row + Slider + Numeric % box with up/down stepper
+    // Body: Scale row + Position X/Y row + Drag hint
     const body = document.createElement("div");
     body.className = "kmx-vt-body";
 
+    // Block 1: Tỷ lệ (Scale)
+    const scaleBlock = document.createElement("div");
     const labelRow = document.createElement("div");
     labelRow.className = "kmx-vt-label-row";
 
@@ -217,7 +467,7 @@ function initVideoTransformAddon() {
     lbl.textContent = "Tỷ lệ";
     lbl.title = "Nhấp đúp để đặt lại về 100%";
     lbl.addEventListener("dblclick", () => {
-      writeVideoScalePct(DEFAULT_SCALE_PCT);
+      writeVideoTransformPatch({ scalePct: DEFAULT_SCALE_PCT });
       syncUiFromStore();
     });
 
@@ -227,7 +477,7 @@ function initVideoTransformAddon() {
 
     labelRow.appendChild(lbl);
     labelRow.appendChild(hint);
-    body.appendChild(labelRow);
+    scaleBlock.appendChild(labelRow);
 
     const controlRow = document.createElement("div");
     controlRow.className = "kmx-vt-control-row";
@@ -244,11 +494,11 @@ function initVideoTransformAddon() {
     slider.setAttribute("aria-label", "Tỷ lệ biến đổi video (%)");
     slider.addEventListener("input", () => {
       const v = clampScalePct(slider.value, MAX_SLIDER_PCT);
-      writeVideoScalePct(v);
+      writeVideoTransformPatch({ scalePct: v });
       syncUiFromStore();
     });
     slider.addEventListener("dblclick", () => {
-      writeVideoScalePct(DEFAULT_SCALE_PCT);
+      writeVideoTransformPatch({ scalePct: DEFAULT_SCALE_PCT });
       syncUiFromStore();
     });
     slider.addEventListener("keydown", (ev) => {
@@ -267,20 +517,20 @@ function initVideoTransformAddon() {
     input.className = "kmx-vt-input";
     input.setAttribute("aria-label", "Phần trăm tỷ lệ video");
 
-    const commitInput = () => {
-      isEditingInput = false;
+    const commitScale = () => {
+      editingField = null;
       const cleaned = String(input.value || "").replace(/[^\d.]/g, "");
       if (!cleaned) {
         syncUiFromStore();
         return;
       }
       const next = clampScalePct(parseFloat(cleaned), MAX_INPUT_PCT);
-      writeVideoScalePct(next);
+      writeVideoTransformPatch({ scalePct: next });
       syncUiFromStore();
     };
 
     input.addEventListener("focus", () => {
-      isEditingInput = true;
+      editingField = "scale";
       window.setTimeout(() => {
         try {
           input.select();
@@ -289,24 +539,24 @@ function initVideoTransformAddon() {
         }
       }, 0);
     });
-    input.addEventListener("blur", commitInput);
+    input.addEventListener("blur", commitScale);
     input.addEventListener("keydown", (ev) => {
       ev.stopPropagation();
       if (ev.key === "Enter") {
         ev.preventDefault();
-        commitInput();
+        commitScale();
         input.blur();
       } else if (ev.key === "Escape") {
         ev.preventDefault();
-        isEditingInput = false;
+        editingField = null;
         syncUiFromStore();
         input.blur();
       } else if (ev.key === "ArrowUp" || ev.key === "ArrowDown") {
         ev.preventDefault();
         const delta = (ev.key === "ArrowUp" ? 1 : -1) * (ev.shiftKey ? 10 : 1);
-        const cur = readVideoScalePct(useStudioStore.getState());
+        const cur = readVideoTransform(useStudioStore.getState()).scalePct;
         const next = clampScalePct(cur + delta, MAX_INPUT_PCT);
-        writeVideoScalePct(next);
+        writeVideoTransformPatch({ scalePct: next });
         input.value = String(next);
         syncUiFromStore();
       }
@@ -328,8 +578,8 @@ function initVideoTransformAddon() {
     upBtn.addEventListener("click", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
-      const cur = readVideoScalePct(useStudioStore.getState());
-      writeVideoScalePct(cur + (ev.shiftKey ? 10 : 1));
+      const cur = readVideoTransform(useStudioStore.getState()).scalePct;
+      writeVideoTransformPatch({ scalePct: cur + (ev.shiftKey ? 10 : 1) });
       syncUiFromStore();
     });
 
@@ -342,8 +592,8 @@ function initVideoTransformAddon() {
     downBtn.addEventListener("click", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
-      const cur = readVideoScalePct(useStudioStore.getState());
-      writeVideoScalePct(cur - (ev.shiftKey ? 10 : 1));
+      const cur = readVideoTransform(useStudioStore.getState()).scalePct;
+      writeVideoTransformPatch({ scalePct: cur - (ev.shiftKey ? 10 : 1) });
       syncUiFromStore();
     });
 
@@ -354,22 +604,194 @@ function initVideoTransformAddon() {
     numBox.appendChild(unit);
     numBox.appendChild(stepper);
     controlRow.appendChild(numBox);
+    scaleBlock.appendChild(controlRow);
+    body.appendChild(scaleBlock);
 
-    body.appendChild(controlRow);
+    // Block 2: Vị trí (X, Y)
+    const posRow = document.createElement("div");
+    posRow.className = "kmx-vt-pos-row";
+
+    const posLbl = document.createElement("span");
+    posLbl.className = "kmx-vt-label";
+    posLbl.textContent = "Vị trí";
+    posLbl.title = "Nhấp đúp để căn giữa (X=0, Y=0)";
+    posLbl.addEventListener("dblclick", () => {
+      writeVideoTransformPatch({ offsetXPct: 0, offsetYPct: 0 });
+      syncUiFromStore();
+    });
+
+    const xCtrl = buildAxisBox("x");
+    const yCtrl = buildAxisBox("y");
+
+    posRow.appendChild(posLbl);
+    posRow.appendChild(xCtrl.box);
+    posRow.appendChild(yCtrl.box);
+    body.appendChild(posRow);
+
+    // Subtle tip + quick center button
+    const tipRow = document.createElement("div");
+    tipRow.className = "kmx-vt-drag-tip";
+
+    const tipTxt = document.createElement("span");
+    tipTxt.textContent = "Kéo trực tiếp màn hình để dời video";
+
+    const centerBtn = document.createElement("button");
+    centerBtn.type = "button";
+    centerBtn.className = "kmx-vt-center-btn";
+    centerBtn.textContent = "Căn giữa";
+    centerBtn.title = "Đưa video về chính giữa (X=0, Y=0)";
+    centerBtn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      writeVideoTransformPatch({ offsetXPct: 0, offsetYPct: 0 });
+      syncUiFromStore();
+    });
+
+    tipRow.appendChild(tipTxt);
+    tipRow.appendChild(centerBtn);
+    body.appendChild(tipRow);
+
     root.appendChild(body);
 
     mountedRoot = root;
     sliderEl = slider;
     inputEl = input;
+    posXInputEl = xCtrl.input;
+    posYInputEl = yCtrl.input;
     resetBtnEl = resetBtn;
+    centerBtnEl = centerBtn;
     hintEl = hint;
 
     return root;
   }
 
+  // Direct Mouse Drag on the Preview Screen to reposition video freely (CapCut-style)
+  function installDirectScreenDrag() {
+    if (window.__karamaxVideoScreenDragInstalled) return;
+    window.__karamaxVideoScreenDragInstalled = true;
+
+    // Swallow trailing click right after finishing a drag so video doesn't play/pause
+    document.addEventListener(
+      "click",
+      (ev) => {
+        if (performance.now() < suppressClickUntil) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          ev.stopImmediatePropagation();
+        }
+      },
+      true
+    );
+
+    document.addEventListener(
+      "pointerdown",
+      (ev) => {
+        if (ev.button !== 0) return;
+        const target = ev.target;
+        if (!(target instanceof Element)) return;
+        const frame = target.closest('[data-preview-canvas-frame="true"]');
+        if (!frame) return;
+        // Ignore clicks on buttons, inputs, missing-media card, or HUD overlays
+        if (target.closest("button, input, select, textarea, a, [data-stage-hud], [data-missing-media-stage]")) return;
+
+        // Do not clash with Record mode or manual viewport zoom panning (>100%)
+        const st0 = useStudioStore.getState();
+        if (st0?.recordSession?.active) return;
+        const vpMode = frame.getAttribute("data-viewport-mode") || "fit";
+        const vpZoom = Number(frame.getAttribute("data-viewport-zoom") || 100);
+        if (vpMode === "manual" && vpZoom > 101 && !ev.altKey) return;
+
+        // Require at least one visible video inside the frame
+        const hasVideo = Boolean(frame.querySelector("video"));
+        if (!hasVideo) return;
+
+        const rect = frame.getBoundingClientRect();
+        if (rect.width < 20 || rect.height < 20) return;
+
+        const startClientX = ev.clientX;
+        const startClientY = ev.clientY;
+        const tf0 = readVideoTransform(st0);
+        const dims = getEffectiveCanvasDims(st0);
+        let moved = false;
+        let guides = null;
+
+        const onMove = (mv) => {
+          const dxPxScreen = mv.clientX - startClientX;
+          const dyPxScreen = mv.clientY - startClientY;
+          if (!moved) {
+            if (Math.hypot(dxPxScreen, dyPxScreen) < 4) return;
+            moved = true;
+            frame.setAttribute("data-kmx-video-dragging", "true");
+            guides = ensureFrameGuides(frame);
+          }
+          mv.preventDefault();
+
+          let effDx = dxPxScreen;
+          let effDy = dyPxScreen;
+          if (mv.shiftKey) {
+            if (Math.abs(effDx) >= Math.abs(effDy)) effDy = 0;
+            else effDx = 0;
+          }
+
+          let nextX = clampOffsetPct(tf0.offsetXPct + (effDx / rect.width) * 100);
+          let nextY = clampOffsetPct(tf0.offsetYPct + (effDy / rect.height) * 100);
+
+          let snapX = false;
+          let snapY = false;
+          if (!mv.altKey) {
+            if (Math.abs(nextX) <= SNAP_THRESHOLD_PCT) {
+              nextX = 0;
+              snapX = true;
+            }
+            if (Math.abs(nextY) <= SNAP_THRESHOLD_PCT) {
+              nextY = 0;
+              snapY = true;
+            }
+          }
+
+          writeVideoTransformPatch({ offsetXPct: nextX, offsetYPct: nextY });
+          syncUiFromStore();
+
+          if (guides) {
+            guides.guideY.classList.toggle("is-visible", snapX);
+            guides.guideX.classList.toggle("is-visible", snapY);
+            const pxX = pctToPx(nextX, dims.w);
+            const pxY = pctToPx(nextY, dims.h);
+            const signX = pxX > 0 ? `+${pxX}` : String(pxX);
+            const signY = pxY > 0 ? `+${pxY}` : String(pxY);
+            guides.hud.textContent = `X: ${signX} px · Y: ${signY} px · ${tf0.scalePct}%`;
+            guides.hud.classList.add("is-visible");
+          }
+        };
+
+        const cleanup = () => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onUp);
+          if (moved) {
+            frame.removeAttribute("data-kmx-video-dragging");
+            if (guides) {
+              guides.guideX.classList.remove("is-visible");
+              guides.guideY.classList.remove("is-visible");
+              guides.hud.classList.remove("is-visible");
+            }
+            suppressClickUntil = performance.now() + 260;
+          }
+        };
+
+        const onUp = () => cleanup();
+
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
+      },
+      true
+    );
+  }
+
   function ensureMounted() {
-    const pct = readVideoScalePct(useStudioStore.getState());
-    applyPreviewVideoTransform(pct);
+    const tf = readVideoTransform(useStudioStore.getState());
+    applyPreviewVideoTransform(tf);
 
     const found = findScreenHeightRow();
     if (!found) return;
@@ -400,12 +822,19 @@ function initVideoTransformAddon() {
     });
   }
 
-  // React to store changes (project switch, undo/redo, template/preset change, scale edit)
+  installDirectScreenDrag();
+
   useStudioStore.subscribe((state, prev) => {
-    const nextPct = readVideoScalePct(state);
-    const prevPct = readVideoScalePct(prev);
+    const nextTf = readVideoTransform(state);
+    const prevTf = readVideoTransform(prev);
+    const nextDims = getEffectiveCanvasDims(state);
+    const prevDims = getEffectiveCanvasDims(prev);
     if (
-      nextPct !== prevPct ||
+      nextTf.scalePct !== prevTf.scalePct ||
+      nextTf.offsetXPct !== prevTf.offsetXPct ||
+      nextTf.offsetYPct !== prevTf.offsetYPct ||
+      nextDims.w !== prevDims.w ||
+      nextDims.h !== prevDims.h ||
       state?.activeProjectId !== prev?.activeProjectId ||
       state?.currentVideo?.videoUrl !== prev?.currentVideo?.videoUrl ||
       state?.backgroundVideo?.videoUrl !== prev?.backgroundVideo?.videoUrl ||
@@ -415,7 +844,6 @@ function initVideoTransformAddon() {
     }
   });
 
-  // React to DOM mounts when user switches to Thuộc tính -> Bố cục or video element re-mounts
   const observer = new MutationObserver(() => {
     scheduleEnsure();
   });
@@ -428,7 +856,6 @@ function initVideoTransformAddon() {
     });
   }
 
-  // Initial sync
   scheduleEnsure();
   window.setTimeout(scheduleEnsure, 400);
 }

@@ -10661,6 +10661,8 @@ function createDefaultKaramaxBasic(base) {
     screenWidth: 0,
     screenHeight: 0,
     videoScalePct: 100,
+    videoOffsetXPct: 0,
+    videoOffsetYPct: 0,
     layoutMode: base?.wipeStyle === "center-zoom" ? "one-row" : isCenter ? "center" : "two-rows",
     row1Align: isCenter ? "center" : "left",
     row1OffsetX: 0,
@@ -12525,27 +12527,36 @@ function parseFfmpegTimeToSec(line) {
   if (!m) return null;
   return parseInt(m[1], 10) * 3600 + parseInt(m[2], 10) * 60 + parseFloat(m[3]);
 }
-function clampEvenBound(val, maxVal) {
-  const maxLim = Math.max(2, Math.floor(maxVal));
-  const maxEven = Math.max(2, Math.floor(maxLim / 2) * 2);
+function clampEvenRange(val, minVal, maxVal) {
+  const lo = Math.max(0, Math.ceil(minVal / 2) * 2);
+  const hi = Math.max(lo, Math.floor(maxVal / 2) * 2);
   const rounded = Math.round(val / 2) * 2;
-  return Math.max(2, Math.min(maxEven, rounded));
+  return Math.max(lo, Math.min(hi, rounded));
 }
 function normalizeVideoScalePct(raw) {
   const n = Number(raw);
   if (!Number.isFinite(n) || n <= 0) return 100;
   return Math.max(10, Math.min(400, Math.round(n)));
 }
-function computeScaledVideoBox(srcW, srcH, targetW, targetH, videoScalePct = 100) {
+function normalizeVideoOffsetPct(raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return 0;
+  const clamped = Math.max(-150, Math.min(150, n));
+  return Math.abs(clamped) < 5e-3 ? 0 : clamped;
+}
+function computeScaledVideoBox(srcW, srcH, targetW, targetH, videoScalePct = 100, videoOffsetXPct = 0, videoOffsetYPct = 0) {
   const tw = Math.max(2, Math.floor(Number(targetW) / 2) * 2);
   const th = Math.max(2, Math.floor(Number(targetH) / 2) * 2);
   const sw = Number(srcW) > 0 ? Math.round(Number(srcW)) : tw;
   const sh = Number(srcH) > 0 ? Math.round(Number(srcH)) : th;
   const pct = normalizeVideoScalePct(videoScalePct);
+  const offXPct = normalizeVideoOffsetPct(videoOffsetXPct);
+  const offYPct = normalizeVideoOffsetPct(videoOffsetYPct);
   const userScale = pct / 100;
-  const isIdentityScale = Math.abs(userScale - 1) < 1e-3;
-  if (isIdentityScale && sw === tw && sh === th) {
+  const isIdentity = Math.abs(userScale - 1) < 1e-3 && Math.abs(offXPct) < 5e-3 && Math.abs(offYPct) < 5e-3;
+  if (isIdentity && sw === tw && sh === th) {
     return {
+      offscreen: false,
       needsCrop: false,
       cropW: sw,
       cropH: sh,
@@ -12561,38 +12572,73 @@ function computeScaledVideoBox(srcW, srcH, targetW, targetH, videoScalePct = 100
   }
   const baseScale = Math.min(tw / sw, th / sh);
   const effScale = baseScale * userScale;
-  const idealW = sw * effScale;
-  const idealH = sh * effScale;
-  const needsCropX = idealW > tw + 0.5;
-  const needsCropY = idealH > th + 0.5;
-  const cropW = needsCropX ? clampEvenBound(tw / effScale, sw) : sw;
-  const cropH = needsCropY ? clampEvenBound(th / effScale, sh) : sh;
-  const cropX = needsCropX ? Math.max(0, Math.min(sw - cropW, Math.floor((sw - cropW) / 4) * 2)) : 0;
-  const cropY = needsCropY ? Math.max(0, Math.min(sh - cropH, Math.floor((sh - cropH) / 4) * 2)) : 0;
-  const needsCrop = cropW < sw || cropH < sh;
-  let fitW = needsCropX ? tw : clampEvenBound(cropW * effScale, tw);
-  let fitH = needsCropY ? th : clampEvenBound(cropH * effScale, th);
-  if (Math.abs(tw - fitW) <= 2) fitW = tw;
-  if (Math.abs(th - fitH) <= 2) fitH = th;
+  const drawW = sw * effScale;
+  const drawH = sh * effScale;
+  const vx0 = (tw - drawW) * 0.5 + tw * offXPct / 100;
+  const vy0 = (th - drawH) * 0.5 + th * offYPct / 100;
+  const vx1 = vx0 + drawW;
+  const vy1 = vy0 + drawH;
+  const visX0 = Math.max(0, vx0);
+  const visY0 = Math.max(0, vy0);
+  const visX1 = Math.min(tw, vx1);
+  const visY1 = Math.min(th, vy1);
+  if (visX1 - visX0 < 2 || visY1 - visY0 < 2) {
+    return {
+      offscreen: true,
+      needsCrop: false,
+      cropW: sw,
+      cropH: sh,
+      cropX: 0,
+      cropY: 0,
+      needsScale: true,
+      fitW: tw,
+      fitH: th,
+      needsPad: false,
+      padX: 0,
+      padY: 0
+    };
+  }
+  const coversFullX = visX0 <= 1 && visX1 >= tw - 1;
+  const coversFullY = visY0 <= 1 && visY1 >= th - 1;
+  const clippedLeftOrRight = vx0 < -0.5 || vx1 > tw + 0.5;
+  const clippedTopOrBottom = vy0 < -0.5 || vy1 > th + 0.5;
+  const srcX0 = (visX0 - vx0) / effScale;
+  const srcY0 = (visY0 - vy0) / effScale;
+  const srcCropW = (visX1 - visX0) / effScale;
+  const srcCropH = (visY1 - visY0) / effScale;
+  const cropW = clippedLeftOrRight ? clampEvenRange(srcCropW, 2, sw) : sw;
+  const cropH = clippedTopOrBottom ? clampEvenRange(srcCropH, 2, sh) : sh;
+  const cropX = clippedLeftOrRight ? clampEvenRange(srcX0, 0, Math.max(0, sw - cropW)) : 0;
+  const cropY = clippedTopOrBottom ? clampEvenRange(srcY0, 0, Math.max(0, sh - cropH)) : 0;
+  const needsCrop = cropW < sw || cropH < sh || cropX > 0 || cropY > 0;
+  let fitW = coversFullX ? tw : clampEvenRange(visX1 - visX0, 2, tw);
+  let fitH = coversFullY ? th : clampEvenRange(visY1 - visY0, 2, th);
+  if (coversFullX || Math.abs(tw - fitW) <= 2 && visX0 <= 1) fitW = tw;
+  if (coversFullY || Math.abs(th - fitH) <= 2 && visY0 <= 1) fitH = th;
   const needsPad = fitW < tw || fitH < th;
-  const padX = needsPad ? Math.max(0, Math.min(tw - fitW, Math.floor((tw - fitW) / 4) * 2)) : 0;
-  const padY = needsPad ? Math.max(0, Math.min(th - fitH, Math.floor((th - fitH) / 4) * 2)) : 0;
+  const padX = needsPad ? clampEvenRange(visX0, 0, Math.max(0, tw - fitW)) : 0;
+  const padY = needsPad ? clampEvenRange(visY0, 0, Math.max(0, th - fitH)) : 0;
   const needsScale = fitW !== cropW || fitH !== cropH;
-  return { needsCrop, cropW, cropH, cropX, cropY, needsScale, fitW, fitH, needsPad, padX, padY };
+  return { offscreen: false, needsCrop, cropW, cropH, cropX, cropY, needsScale, fitW, fitH, needsPad, padX, padY };
 }
-function buildCpuVideoScaleFilter(srcW, srcH, targetW, targetH, videoScalePct = 100) {
+function buildCpuVideoScaleFilter(srcW, srcH, targetW, targetH, videoScalePct = 100, videoOffsetXPct = 0, videoOffsetYPct = 0) {
   const pct = normalizeVideoScalePct(videoScalePct);
+  const offX = normalizeVideoOffsetPct(videoOffsetXPct);
+  const offY = normalizeVideoOffsetPct(videoOffsetYPct);
   const hasDims = Number(srcW) > 0 && Number(srcH) > 0;
-  if (!hasDims && pct === 100) {
+  if (!hasDims && pct === 100 && offX === 0 && offY === 0) {
     return `scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=${targetW}:${targetH}:(ow-iw)/2:(oh-ih)/2,setsar=1`;
   }
-  const box = computeScaledVideoBox(hasDims ? srcW : targetW, hasDims ? srcH : targetH, targetW, targetH, pct);
+  const box = computeScaledVideoBox(hasDims ? srcW : targetW, hasDims ? srcH : targetH, targetW, targetH, pct, offX, offY);
+  if (box.offscreen) {
+    return `scale=${targetW}:${targetH}:flags=fast_bilinear,drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill,setsar=1`;
+  }
   const stages = [];
   if (box.needsCrop) {
     stages.push(`crop=${box.cropW}:${box.cropH}:${box.cropX}:${box.cropY}`);
   }
   if (box.needsScale) {
-    const flags = pct !== 100 ? "bicubic" : "fast_bilinear";
+    const flags = pct !== 100 || offX !== 0 || offY !== 0 ? "bicubic" : "fast_bilinear";
     stages.push(`scale=${box.fitW}:${box.fitH}:flags=${flags}`);
   }
   if (box.needsPad) {
@@ -12715,7 +12761,9 @@ async function renderKaraokeVideo(req, ctx) {
       }
     }
     const videoScalePct = normalizeVideoScalePct(req.subtitleStyle?.karamax?.basic?.videoScalePct);
-    const scaleFilter = hasVisualVideo ? buildCpuVideoScaleFilter(visualMeta.width, visualMeta.height, targetW, targetH, videoScalePct) : "";
+    const videoOffsetXPct = normalizeVideoOffsetPct(req.subtitleStyle?.karamax?.basic?.videoOffsetXPct);
+    const videoOffsetYPct = normalizeVideoOffsetPct(req.subtitleStyle?.karamax?.basic?.videoOffsetYPct);
+    const scaleFilter = hasVisualVideo ? buildCpuVideoScaleFilter(visualMeta.width, visualMeta.height, targetW, targetH, videoScalePct, videoOffsetXPct, videoOffsetYPct) : "";
     const outFps = Number(req.fps) > 0 ? Number(req.fps) : Math.round(visualMeta.fps || 30) || 30;
     const runtimeRoot = ctx.unpackedRoot || ctx.projectRoot;
     const safeCwd = ctx.safeCwd || runtimeRoot;
@@ -12783,6 +12831,8 @@ async function renderKaraokeVideo(req, ctx) {
       visualWidth: visualMeta.width || targetW,
       visualHeight: visualMeta.height || targetH,
       videoScalePct,
+      videoOffsetXPct,
+      videoOffsetYPct,
       scaleFilter,
       useBg,
       bgOffset: Number(req.backgroundVideoOffset) || 0,
@@ -14922,9 +14972,7 @@ function createCloudAlignRouter(ctx) {
   };
   registerRegionProxy("/api/ai/realign-region", "realign-region");
   registerRegionProxy("/api/ai/transcribe-region", "transcribe-region");
-  registerRegionProxy("/api/ai/align-stanza-anchors", "align-stanza-anchors");
   registerRegionProxy("/api/ai/forced-align", "forced-align");
-  registerRegionProxy("/api/ai/detect-section-map", "detect-section-map", "/v1/align/section-map");
   router.get("/api/ai/learning/status", (_req, res) => res.json({ ok: true, cloudManaged: true, songsLearned: 0 }));
   router.post("/api/ai/learning/record", (_req, res) => res.json({ ok: true, cloudManaged: true }));
   router.post("/api/ai/learning/distill-cloud", (_req, res) => res.json({ ok: true, cloudManaged: true }));
@@ -19137,59 +19185,6 @@ function createAiWorkerRunners(ctx) {
 }
 
 // server/brain/sectionMapParser.mjs
-function parseLyricsToSectionStanzas(rawText, maxLinesPerStanza = 6) {
-  const cleaned = (rawText || "").replace(/\r\n/g, "\n").trim();
-  if (!cleaned) return [];
-  const songChunks = cleaned.split(/\n\s*(?:---+|\={3,}|\*{3,})\s*\n/g).map((s) => s.trim()).filter(Boolean);
-  const stanzas = [];
-  for (let sIdx = 0; sIdx < songChunks.length; sIdx++) {
-    const songNum = sIdx + 1;
-    let songBody = songChunks[sIdx];
-    let songLabel = songChunks.length > 1 ? `Bài ${songNum}` : "Lời bài hát";
-    const firstNl = songBody.indexOf("\n");
-    const firstLine = (firstNl >= 0 ? songBody.slice(0, firstNl) : songBody).trim();
-    const headerMatch = firstLine.match(/^(?:#+\s*|\[(?:bài|song|track)\s*\d*[:.\-\s]*)(.+?)\]?$/i);
-    if (headerMatch && headerMatch[1].trim().length >= 2 && firstNl >= 0) {
-      songLabel = headerMatch[1].trim().slice(0, 36);
-      songBody = songBody.slice(firstNl + 1).trim();
-    }
-    const rawBlocks = songBody.split(/\n\s*\n+/).map((blk) => {
-      const chordClean = stripChordNotationFromText(blk) || blk;
-      return chordClean.split("\n").map((l) => l.replace(/^\[[^\]]+\]\s*/, "").trim()).filter(
-        (l) => l && !/^[-=*]{3,}$/.test(l) && !/^(?:verse|chorus|điệp khúc|pre-chorus|bridge|outro|intro|rap)\s*\d*:?$/i.test(l)
-      );
-    }).filter((lines) => lines.length > 0);
-    let localStanzaNum = 0;
-    for (const blk of rawBlocks) {
-      if (blk.length > maxLinesPerStanza + 2) {
-        for (let i = 0; i < blk.length; i += maxLinesPerStanza) {
-          const slice = blk.slice(i, i + maxLinesPerStanza);
-          if (slice.length === 0) continue;
-          localStanzaNum++;
-          const preview = slice[0].split(/\s+/).slice(0, 5).join(" ");
-          stanzas.push({
-            stanzaIndex: stanzas.length,
-            songIndex: songNum,
-            songLabel,
-            label: `${songLabel} · Khổ ${localStanzaNum} (${preview}…)`,
-            lines: slice
-          });
-        }
-      } else {
-        localStanzaNum++;
-        const preview = blk[0].split(/\s+/).slice(0, 5).join(" ");
-        stanzas.push({
-          stanzaIndex: stanzas.length,
-          songIndex: songNum,
-          songLabel,
-          label: `${songLabel} · Khổ ${localStanzaNum} (${preview}…)`,
-          lines: blk
-        });
-      }
-    }
-  }
-  return stanzas;
-}
 function buildPhraseSpotterCandidates(pool) {
   const out = [];
   const seenPerSong = /* @__PURE__ */ new Map();
@@ -21165,118 +21160,6 @@ function registerAiRegionRoutes(router, ctx, runners) {
           }
         }
       }
-    }
-  });
-  router.post("/api/ai/detect-section-map", async (req, res) => {
-    req.setTimeout(3e5);
-    res.setTimeout(3e5);
-    let sessionRef = null;
-    try {
-      const cfg = ctx.loadConfig();
-      const {
-        vocalsPath,
-        audioPath,
-        customLyricsText = "",
-        lyricsLines = [],
-        ctcEngine,
-        enableDryVocal,
-        vocalEngine,
-        jobId
-      } = req.body || {};
-      const targetAudio = String(vocalsPath || audioPath || "");
-      if (!targetAudio || !fs75.existsSync(targetAudio)) {
-        return res.status(400).json({ success: false, error: `Không tìm thấy file giọng hát: ${targetAudio}` });
-      }
-      sessionRef = ctx.acquireActiveSession(targetAudio);
-      const seedText = String(customLyricsText || "").trim() || (Array.isArray(lyricsLines) ? lyricsLines.map((l) => String(l?.text || "").trim()).filter(Boolean).join("\n") : "");
-      const stanzas = parseLyricsToSectionStanzas(seedText, 6);
-      if (stanzas.length === 0) {
-        return res.status(400).json({
-          success: false,
-          error: "Chưa có lời bài hát để phân tích Bản đồ Khổ. Hãy dán lời trước rồi quét lại."
-        });
-      }
-      const useDry = enableDryVocal !== void 0 ? Boolean(enableDryVocal) : cfg.enableDryVocal !== false;
-      const effectiveVocalEngine = vocalEngine || cfg.vocalEngine || "auto";
-      const aiAudio = await ensureDryVocalsForAi(targetAudio, useDry, jobId, effectiveVocalEngine);
-      const effectiveEngine = ctcEngine || cfg.ctcEngine || "auto";
-      const tStart = Date.now();
-      const mapRes = await runCtcPhraseSpotter(aiAudio, "section-map", { stanzas }, effectiveEngine, jobId);
-      if (!mapRes || !Array.isArray(mapRes.blocks)) {
-        return res.status(500).json({
-          success: false,
-          error: "Không thể phân tích Bản đồ Khổ từ file giọng hát này."
-        });
-      }
-      return res.json({
-        success: true,
-        elapsedSeconds: ((Date.now() - tStart) / 1e3).toFixed(1),
-        engine: mapRes.engine || effectiveEngine,
-        duration: mapRes.duration || 0,
-        stanzas,
-        blocks: mapRes.blocks
-      });
-    } catch (err) {
-      return res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
-    } finally {
-      ctx.releaseActiveSession(sessionRef);
-    }
-  });
-  router.post("/api/ai/align-stanza-anchors", async (req, res) => {
-    req.setTimeout(6e5);
-    res.setTimeout(6e5);
-    let sessionRef = null;
-    try {
-      const cfg = ctx.loadConfig();
-      const { vocalsPath, audioPath, stanzas, ctcEngine, ktvLeadMs, enableDryVocal, vocalEngine, jobId } = req.body || {};
-      const targetAudio = String(vocalsPath || audioPath || "");
-      if (!targetAudio || !fs75.existsSync(targetAudio)) {
-        return res.status(400).json({ success: false, error: `Không tìm thấy file giọng hát: ${targetAudio}` });
-      }
-      sessionRef = ctx.acquireActiveSession(targetAudio);
-      if (!Array.isArray(stanzas) || stanzas.length === 0) {
-        return res.status(400).json({ success: false, error: "Chưa có mốc khổ nào để ép nhịp." });
-      }
-      const cleanedStanzas = stanzas.map((s) => {
-        const sRole = typeof s?.role === "string" && s.role.trim() && s.role.trim() !== "[Default]" ? s.role.trim() : "Nam";
-        return {
-          startTime: Number(s?.startTime ?? 0),
-          endTime: Number(s?.endTime ?? 0),
-          role: sRole,
-          lines: Array.isArray(s?.lines) ? s.lines.map((l) => String(l || "").trim()).filter(Boolean) : []
-        };
-      }).filter((s) => Number.isFinite(s.startTime) && Number.isFinite(s.endTime) && s.endTime > s.startTime + 0.25 && s.lines.length > 0);
-      if (cleanedStanzas.length === 0) {
-        return res.status(400).json({ success: false, error: "Các mốc khổ chưa có thời gian hoặc lời hợp lệ." });
-      }
-      const useDry = enableDryVocal !== void 0 ? Boolean(enableDryVocal) : cfg.enableDryVocal !== false;
-      const effectiveVocalEngine = vocalEngine || cfg.vocalEngine || "auto";
-      const aiAudio = await ensureDryVocalsForAi(targetAudio, useDry, jobId, effectiveVocalEngine);
-      const effectiveLead = ktvLeadMs !== void 0 && Number.isFinite(Number(ktvLeadMs)) ? Number(ktvLeadMs) : cfg.ktvLeadMs ?? 15;
-      const effectiveEngine = ctcEngine || cfg.ctcEngine || "auto";
-      const tStart = Date.now();
-      const beatAudioPath = resolveBeatAudioPath(req.body, targetAudio);
-      const aligned = await runCtcForcedAligner(aiAudio, [], "stanzas", effectiveLead, jobId, void 0, {
-        ctcEngine: effectiveEngine,
-        stanzas: cleanedStanzas,
-        beatAudioPath,
-        disableBeatSnap: Boolean(req.body?.disableBeatSnap),
-        disableAcousticOnset: Boolean(req.body?.disableAcousticOnset)
-      });
-      if (!aligned || aligned.length === 0) {
-        return res.status(500).json({ success: false, error: "Ép nhịp theo mốc khổ thất bại." });
-      }
-      const normalized = normalizeLyricsTimestamps(splitLongLyricLines(aligned, 7));
-      return res.json({
-        success: true,
-        elapsedSeconds: ((Date.now() - tStart) / 1e3).toFixed(1),
-        modelUsed: `Karamax Stanza Sync (${effectiveEngine === "wav2vec2_en" ? "Karamax Sync Global" : "Karamax Sync Pro"} ±14ms)`,
-        lines: normalized
-      });
-    } catch (err) {
-      return res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
-    } finally {
-      ctx.releaseActiveSession(sessionRef);
     }
   });
   router.post("/api/ai/forced-align", async (req, res) => {
@@ -24855,6 +24738,21 @@ function createServerApp(options) {
   app.use(express.json({ limit: "50mb" }));
   app.use(express.text({ limit: "50mb", type: "text/plain" }));
   app.use(express.urlencoded({ extended: true, limit: "50mb" }));
+  const AUTOPILOT_BACKEND_LOCKED = true;
+  if (AUTOPILOT_BACKEND_LOCKED) {
+    app.use("/api", (req, res, next) => {
+      const reqPath = String(req.path || "").toLowerCase();
+      if (reqPath === "/batch" || reqPath.startsWith("/batch/") || Boolean(req.body && typeof req.body === "object" && req.body.isBatch === true)) {
+        return res.status(403).json({
+          ok: false,
+          success: false,
+          code: "AUTOPILOT_LOCKED",
+          error: "Tính năng Auto-Pilot (Xử lý hàng loạt) hiện đang tạm khóa."
+        });
+      }
+      return next();
+    });
+  }
   app.use("/temp", (req, res, next) => {
     if (req.method !== "GET" || !req.headers.range) return next();
     const rel = decodeURIComponent(String(req.path || "").replace(/^\/+/, ""));

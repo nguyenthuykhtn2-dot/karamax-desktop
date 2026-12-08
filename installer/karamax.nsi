@@ -263,6 +263,12 @@ Section "Karamax Core" SecMain
   IntFmt $0 "0x%08X" $0
 
   WriteRegStr HKCU "${REG_APP_KEY}" "InstallDir" "$INSTDIR"
+  ; Keep Adobe Premiere/AE KaramaxImporter.prm pointing to the exact unpacked frame_server directory
+  WriteRegStr HKCU "Software\KaramaxStudio" "InstallDir" "$INSTDIR\resources\app.asar.unpacked"
+  ; If Adobe MediaCore plugin was previously installed, silently refresh KaramaxImporter.prm when unlocked
+  IfFileExists "$PROGRAMFILES64\Adobe\Common\Plug-ins\7.0\MediaCore\KaramaxImporter.prm" 0 skip_adobe_prm_refresh
+    CopyFiles /SILENT "$INSTDIR\resources\app.asar.unpacked\nle_bridge\adobe_prm\build\KaramaxImporter.prm" "$PROGRAMFILES64\Adobe\Common\Plug-ins\7.0\MediaCore\KaramaxImporter.prm"
+  skip_adobe_prm_refresh:
   WriteRegStr HKCU "${REG_APP_KEY}" "Version" "${APP_VERSION}"
   WriteRegStr HKCU "${REG_APP_KEY}" "CreatedShortcuts" "0"
 

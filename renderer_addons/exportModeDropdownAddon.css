@@ -42,3 +42,14 @@
 .kmx-expmode-active > button:first-child {
   display: none !important;
 }
+
+/* Hide "Tỷ lệ điểm ảnh" row inside Thuộc tính -> Bố cục -> Màn hình (Screen) — moved to Xuất Video */
+div.grid:has(> div > [data-basic-par="true"]),
+div.grid:has(> [data-basic-par="true"]) {
+  display: none !important;
+}
+
+.kmx-par-export-wrap {
+  display: block;
+}
+

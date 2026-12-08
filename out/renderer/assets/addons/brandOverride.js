@@ -163,6 +163,15 @@
 
   function processElementAttrs(el) {
     if (!el || el.nodeType !== Node.ELEMENT_NODE || SKIP_TAGS.has(el.tagName)) return;
+    if (el.tagName === "BUTTON") {
+      const btnTxt = String(el.textContent || "").trim();
+      if (/Bản đồ Khổ Hát|Chấm Mốc Đầu Khổ/i.test(btnTxt)) {
+        if (!el.hidden) el.hidden = true;
+        if (!el.disabled) el.disabled = true;
+        if (el.style.display !== "none") el.style.display = "none";
+        return;
+      }
+    }
     if (el.tagName === "SELECT") {
       sanitizeSelectElement(el);
       return;

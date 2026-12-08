@@ -14,27 +14,36 @@ function parseFfmpegTimeToSec(line) {
   if (!m) return null;
   return parseInt(m[1], 10) * 3600 + parseInt(m[2], 10) * 60 + parseFloat(m[3]);
 }
-function clampEvenBound(val, maxVal) {
-  const maxLim = Math.max(2, Math.floor(maxVal));
-  const maxEven = Math.max(2, Math.floor(maxLim / 2) * 2);
+function clampEvenRange(val, minVal, maxVal) {
+  const lo = Math.max(0, Math.ceil(minVal / 2) * 2);
+  const hi = Math.max(lo, Math.floor(maxVal / 2) * 2);
   const rounded = Math.round(val / 2) * 2;
-  return Math.max(2, Math.min(maxEven, rounded));
+  return Math.max(lo, Math.min(hi, rounded));
 }
 function normalizeVideoScalePct(raw) {
   const n = Number(raw);
   if (!Number.isFinite(n) || n <= 0) return 100;
   return Math.max(10, Math.min(400, Math.round(n)));
 }
-function computeScaledVideoBox(srcW, srcH, targetW, targetH, videoScalePct = 100) {
+function normalizeVideoOffsetPct(raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return 0;
+  const clamped = Math.max(-150, Math.min(150, n));
+  return Math.abs(clamped) < 0.005 ? 0 : clamped;
+}
+function computeScaledVideoBox(srcW, srcH, targetW, targetH, videoScalePct = 100, videoOffsetXPct = 0, videoOffsetYPct = 0) {
   const tw = Math.max(2, Math.floor(Number(targetW) / 2) * 2);
   const th = Math.max(2, Math.floor(Number(targetH) / 2) * 2);
   const sw = Number(srcW) > 0 ? Math.round(Number(srcW)) : tw;
   const sh = Number(srcH) > 0 ? Math.round(Number(srcH)) : th;
   const pct = normalizeVideoScalePct(videoScalePct);
+  const offXPct = normalizeVideoOffsetPct(videoOffsetXPct);
+  const offYPct = normalizeVideoOffsetPct(videoOffsetYPct);
   const userScale = pct / 100;
-  const isIdentityScale = Math.abs(userScale - 1) < 0.001;
-  if (isIdentityScale && sw === tw && sh === th) {
+  const isIdentity = Math.abs(userScale - 1) < 0.001 && Math.abs(offXPct) < 0.005 && Math.abs(offYPct) < 0.005;
+  if (isIdentity && sw === tw && sh === th) {
     return {
+      offscreen: false,
       needsCrop: false,
       cropW: sw,
       cropH: sh,
@@ -50,38 +59,79 @@ function computeScaledVideoBox(srcW, srcH, targetW, targetH, videoScalePct = 100
   }
   const baseScale = Math.min(tw / sw, th / sh);
   const effScale = baseScale * userScale;
-  const idealW = sw * effScale;
-  const idealH = sh * effScale;
-  const needsCropX = idealW > tw + 0.5;
-  const needsCropY = idealH > th + 0.5;
-  const cropW = needsCropX ? clampEvenBound(tw / effScale, sw) : sw;
-  const cropH = needsCropY ? clampEvenBound(th / effScale, sh) : sh;
-  const cropX = needsCropX ? Math.max(0, Math.min(sw - cropW, Math.floor((sw - cropW) / 4) * 2)) : 0;
-  const cropY = needsCropY ? Math.max(0, Math.min(sh - cropH, Math.floor((sh - cropH) / 4) * 2)) : 0;
-  const needsCrop = cropW < sw || cropH < sh;
-  let fitW = needsCropX ? tw : clampEvenBound(cropW * effScale, tw);
-  let fitH = needsCropY ? th : clampEvenBound(cropH * effScale, th);
-  if (Math.abs(tw - fitW) <= 2) fitW = tw;
-  if (Math.abs(th - fitH) <= 2) fitH = th;
+  const drawW = sw * effScale;
+  const drawH = sh * effScale;
+  const vx0 = (tw - drawW) * 0.5 + (tw * offXPct) / 100;
+  const vy0 = (th - drawH) * 0.5 + (th * offYPct) / 100;
+  const vx1 = vx0 + drawW;
+  const vy1 = vy0 + drawH;
+
+  const visX0 = Math.max(0, vx0);
+  const visY0 = Math.max(0, vy0);
+  const visX1 = Math.min(tw, vx1);
+  const visY1 = Math.min(th, vy1);
+  if (visX1 - visX0 < 2 || visY1 - visY0 < 2) {
+    return {
+      offscreen: true,
+      needsCrop: false,
+      cropW: sw,
+      cropH: sh,
+      cropX: 0,
+      cropY: 0,
+      needsScale: true,
+      fitW: tw,
+      fitH: th,
+      needsPad: false,
+      padX: 0,
+      padY: 0
+    };
+  }
+
+  const coversFullX = visX0 <= 1 && visX1 >= tw - 1;
+  const coversFullY = visY0 <= 1 && visY1 >= th - 1;
+  const clippedLeftOrRight = vx0 < -0.5 || vx1 > tw + 0.5;
+  const clippedTopOrBottom = vy0 < -0.5 || vy1 > th + 0.5;
+
+  const srcX0 = (visX0 - vx0) / effScale;
+  const srcY0 = (visY0 - vy0) / effScale;
+  const srcCropW = (visX1 - visX0) / effScale;
+  const srcCropH = (visY1 - visY0) / effScale;
+
+  const cropW = clippedLeftOrRight ? clampEvenRange(srcCropW, 2, sw) : sw;
+  const cropH = clippedTopOrBottom ? clampEvenRange(srcCropH, 2, sh) : sh;
+  const cropX = clippedLeftOrRight ? clampEvenRange(srcX0, 0, Math.max(0, sw - cropW)) : 0;
+  const cropY = clippedTopOrBottom ? clampEvenRange(srcY0, 0, Math.max(0, sh - cropH)) : 0;
+  const needsCrop = cropW < sw || cropH < sh || cropX > 0 || cropY > 0;
+
+  let fitW = coversFullX ? tw : clampEvenRange(visX1 - visX0, 2, tw);
+  let fitH = coversFullY ? th : clampEvenRange(visY1 - visY0, 2, th);
+  if (coversFullX || Math.abs(tw - fitW) <= 2 && visX0 <= 1) fitW = tw;
+  if (coversFullY || Math.abs(th - fitH) <= 2 && visY0 <= 1) fitH = th;
+
   const needsPad = fitW < tw || fitH < th;
-  const padX = needsPad ? Math.max(0, Math.min(tw - fitW, Math.floor((tw - fitW) / 4) * 2)) : 0;
-  const padY = needsPad ? Math.max(0, Math.min(th - fitH, Math.floor((th - fitH) / 4) * 2)) : 0;
+  const padX = needsPad ? clampEvenRange(visX0, 0, Math.max(0, tw - fitW)) : 0;
+  const padY = needsPad ? clampEvenRange(visY0, 0, Math.max(0, th - fitH)) : 0;
   const needsScale = fitW !== cropW || fitH !== cropH;
-  return { needsCrop, cropW, cropH, cropX, cropY, needsScale, fitW, fitH, needsPad, padX, padY };
+  return { offscreen: false, needsCrop, cropW, cropH, cropX, cropY, needsScale, fitW, fitH, needsPad, padX, padY };
 }
-function buildCpuVideoScaleFilter(srcW, srcH, targetW, targetH, videoScalePct = 100) {
+function buildCpuVideoScaleFilter(srcW, srcH, targetW, targetH, videoScalePct = 100, videoOffsetXPct = 0, videoOffsetYPct = 0) {
   const pct = normalizeVideoScalePct(videoScalePct);
+  const offX = normalizeVideoOffsetPct(videoOffsetXPct);
+  const offY = normalizeVideoOffsetPct(videoOffsetYPct);
   const hasDims = Number(srcW) > 0 && Number(srcH) > 0;
-  if (!hasDims && pct === 100) {
+  if (!hasDims && pct === 100 && offX === 0 && offY === 0) {
     return `scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=${targetW}:${targetH}:(ow-iw)/2:(oh-ih)/2,setsar=1`;
   }
-  const box = computeScaledVideoBox(hasDims ? srcW : targetW, hasDims ? srcH : targetH, targetW, targetH, pct);
+  const box = computeScaledVideoBox(hasDims ? srcW : targetW, hasDims ? srcH : targetH, targetW, targetH, pct, offX, offY);
+  if (box.offscreen) {
+    return `scale=${targetW}:${targetH}:flags=fast_bilinear,drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill,setsar=1`;
+  }
   const stages = [];
   if (box.needsCrop) {
     stages.push(`crop=${box.cropW}:${box.cropH}:${box.cropX}:${box.cropY}`);
   }
   if (box.needsScale) {
-    const flags = pct !== 100 ? "bicubic" : "fast_bilinear";
+    const flags = pct !== 100 || offX !== 0 || offY !== 0 ? "bicubic" : "fast_bilinear";
     stages.push(`scale=${box.fitW}:${box.fitH}:flags=${flags}`);
   }
   if (box.needsPad) {
@@ -218,8 +268,10 @@ async function renderKaraokeVideo(req, ctx) {
       }
     }
     const videoScalePct = normalizeVideoScalePct(req.subtitleStyle?.karamax?.basic?.videoScalePct);
+    const videoOffsetXPct = normalizeVideoOffsetPct(req.subtitleStyle?.karamax?.basic?.videoOffsetXPct);
+    const videoOffsetYPct = normalizeVideoOffsetPct(req.subtitleStyle?.karamax?.basic?.videoOffsetYPct);
     const scaleFilter = hasVisualVideo
-      ? buildCpuVideoScaleFilter(visualMeta.width, visualMeta.height, targetW, targetH, videoScalePct)
+      ? buildCpuVideoScaleFilter(visualMeta.width, visualMeta.height, targetW, targetH, videoScalePct, videoOffsetXPct, videoOffsetYPct)
       : "";
     const outFps = Number(req.fps) > 0 ? Number(req.fps) : Math.round(visualMeta.fps || 30) || 30;
     const runtimeRoot = ctx.unpackedRoot || ctx.projectRoot;
@@ -292,6 +344,8 @@ async function renderKaraokeVideo(req, ctx) {
       visualWidth: visualMeta.width || targetW,
       visualHeight: visualMeta.height || targetH,
       videoScalePct,
+      videoOffsetXPct,
+      videoOffsetYPct,
       scaleFilter,
       useBg,
       bgOffset: Number(req.backgroundVideoOffset) || 0,

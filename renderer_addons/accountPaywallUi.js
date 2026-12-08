@@ -19,6 +19,55 @@ function formatDateVi(iso) {
   return d.toLocaleDateString("vi-VN");
 }
 
+function getInitials(name, email) {
+  const src = String(name || "").trim();
+  if (src) {
+    const words = src.split(/\s+/).filter(Boolean);
+    if (words.length >= 2) {
+      return (words[0][0] + words[words.length - 1][0]).toUpperCase();
+    }
+    return src.slice(0, 2).toUpperCase();
+  }
+  const mail = String(email || "").trim();
+  return mail ? mail.slice(0, 2).toUpperCase() : "KM";
+}
+
+function formatPlatformLabel(rawPlatform) {
+  const p = String(rawPlatform || "").trim().toLowerCase();
+  if (p === "win32" || p === "windows") return "Windows";
+  if (p === "darwin" || p === "macos") return "macOS";
+  if (p === "linux") return "Linux";
+  return rawPlatform ? String(rawPlatform) : "Desktop";
+}
+
+function isolateInputHotkeys(inputEl) {
+  if (!inputEl) return;
+  for (const evt of ["keydown", "keyup", "keypress"]) {
+    inputEl.addEventListener(evt, (ev) => {
+      if (evt === "keydown" && ev.key === "Escape") return;
+      ev.stopPropagation();
+    });
+  }
+}
+
+function makeInlineSvg(pathsHtml, size = 13) {
+  const span = el("span", "kmx-ap-ico");
+  span.innerHTML = `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${pathsHtml}</svg>`;
+  return span;
+}
+
+function makeToggleSwitch(checked, onChange) {
+  const label = el("label", "kmx-ap-switch");
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  input.checked = Boolean(checked);
+  const track = el("span", "kmx-ap-switch-track");
+  input.addEventListener("change", () => onChange(input.checked, input));
+  label.appendChild(input);
+  label.appendChild(track);
+  return { label, input };
+}
+
 export function createTitlebarAccountButton(onClick) {
   const host = el("div");
   host.id = "kmx-account-bar-host";
@@ -170,6 +219,7 @@ export function renderAuthModal({ status, reasonMsg = "", onClose, actions }) {
   const nameInput = el("input", "kmx-ap-input");
   nameInput.type = "text";
   nameInput.placeholder = "VD: Studio Nguyễn";
+  isolateInputHotkeys(nameInput);
   nameField.appendChild(nameInput);
 
   const emailField = el("div", "kmx-ap-field");
@@ -178,6 +228,7 @@ export function renderAuthModal({ status, reasonMsg = "", onClose, actions }) {
   emailInput.type = "email";
   emailInput.required = true;
   emailInput.placeholder = "ban@example.com";
+  isolateInputHotkeys(emailInput);
   emailField.appendChild(emailInput);
 
   const passField = el("div", "kmx-ap-field");
@@ -187,6 +238,7 @@ export function renderAuthModal({ status, reasonMsg = "", onClose, actions }) {
   passInput.required = true;
   passInput.minLength = 6;
   passInput.placeholder = "••••••";
+  isolateInputHotkeys(passInput);
   passField.appendChild(passInput);
 
   const submitBtn = el("button", "kmx-ap-btn kmx-ap-btn-lg", "Đăng nhập bằng Email");
@@ -233,6 +285,7 @@ export function renderAuthModal({ status, reasonMsg = "", onClose, actions }) {
   const urlInput = el("input", "kmx-ap-input is-mono");
   urlInput.style.flex = "1";
   urlInput.value = status?.cloudApiUrl || "http://127.0.0.1:4000";
+  isolateInputHotkeys(urlInput);
   const saveUrlBtn = el("button", "kmx-ap-btn kmx-ap-btn-sm", "Lưu URL");
   saveUrlBtn.type = "button";
   saveUrlBtn.addEventListener("click", async () => {
@@ -271,12 +324,14 @@ export function renderAuthModal({ status, reasonMsg = "", onClose, actions }) {
 export function renderAccountModal({ status, onClose, actions }) {
   const user = status?.user || {};
   const isPro = Boolean(status?.isPro);
+  const cloudOk = Boolean(status?.cloudReachable);
   const { backdrop, modal, body } = makeModalBackdrop(
     "Tài khoản & Bản quyền Karamax",
-    isPro ? String(status.plan || "PRO").toUpperCase() : "FREE",
+    "",
     onClose,
     true
   );
+  modal.classList.add("is-account");
 
   const feedbackEl = el("div", "kmx-ap-alert");
   feedbackEl.style.display = "none";
@@ -286,64 +341,125 @@ export function renderAccountModal({ status, onClose, actions }) {
     feedbackEl.style.display = txt ? "block" : "none";
   };
 
-  // Profile summary
-  const profSec = el("div", "kmx-ap-section");
-  const row1 = el("div", "kmx-ap-row");
-  row1.appendChild(el("strong", "", user.displayName || user.email || "Người dùng Karamax"));
-  row1.appendChild(el("span", `kmx-acc-plan ${isPro ? "is-pro" : ""}`, isPro ? "KARAMAX PRO" : "MIỄN PHÍ"));
-  profSec.appendChild(row1);
-  profSec.appendChild(el("div", "kmx-ap-sub", `${user.email || ""} · Mã gói: ${user.shortOrderCode || "—"}`));
+  // 1) Profile & License Hero Card
+  const heroCard = el("div", `kmx-acc-hero${isPro ? " is-pro" : ""}`);
+  const heroTop = el("div", "kmx-acc-hero-top");
 
-  const metaRow = el("div", "kmx-ap-row");
-  const expiryText = isPro
-    ? `Hạn gói: ${formatDateVi(status?.license?.planExpiresAt || user.planExpiresAt)} · Offline: còn ${status?.license?.offlineDaysLeft ?? 0} ngày`
-    : `AI Đồng bộ hôm nay: ${Number(user.aiUsedToday || 0)} / ${user.freeAiDailyLimit || 20} bài dùng thử`;
-  metaRow.appendChild(el("span", "kmx-ap-sub kmx-ap-mono", expiryText));
-  profSec.appendChild(metaRow);
-  body.appendChild(profSec);
+  const avatar = el("div", `kmx-acc-avatar${isPro ? " is-pro" : ""}`, getInitials(user.displayName, user.email));
+  const ident = el("div", "kmx-acc-ident");
+  ident.appendChild(el("div", "kmx-acc-display", user.displayName || user.email || "Người dùng Karamax"));
+  if (user.email) {
+    ident.appendChild(el("div", "kmx-acc-email", user.email));
+  }
 
-  // Cloud AI Sync Mode toggle (for hybrid Local RTX vs Cloud testing)
-  const modeSec = el("div", "kmx-ap-section");
-  modeSec.appendChild(el("div", "kmx-ap-section-title", "Kết nối máy chủ AI & Bản quyền"));
-  const modeRow = el("div", "kmx-ap-row");
-  modeRow.appendChild(el("span", "", "Chạy AI Đồng bộ qua Karamax Cloud Server"));
-  const cloudToggle = document.createElement("input");
-  cloudToggle.type = "checkbox";
-  cloudToggle.checked = Boolean(status?.useCloudAlign);
-  cloudToggle.addEventListener("change", async () => {
-    await actions.saveCloudConfig({ useCloudAlign: cloudToggle.checked });
-    showMsg(cloudToggle.checked ? "Đã bật chế độ AI Đồng bộ qua Cloud Server." : "Đã chuyển về chế độ AI cục bộ (Dev).", "ok");
+  const heroRight = el("div", "kmx-acc-hero-right");
+  heroRight.appendChild(
+    el("span", `kmx-acc-plan kmx-acc-plan-lg ${isPro ? "is-pro" : ""}`, isPro ? "KARAMAX PRO" : "MIỄN PHÍ")
+  );
+  const refreshBtn = el("button", "kmx-ap-icon-btn");
+  refreshBtn.type = "button";
+  refreshBtn.title = "Làm mới trạng thái gói từ máy chủ";
+  refreshBtn.appendChild(
+    makeInlineSvg('<path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/>', 12)
+  );
+  refreshBtn.appendChild(el("span", "", "Làm mới"));
+  refreshBtn.addEventListener("click", async () => {
+    refreshBtn.disabled = true;
+    const r = await actions.refreshAccount();
+    refreshBtn.disabled = false;
+    if (r?.ok) {
+      onClose();
+      actions.openAccountModal();
+    } else {
+      showMsg(r?.message || "Không thể làm mới thông tin bản quyền.", "err");
+    }
   });
-  modeRow.appendChild(cloudToggle);
-  modeSec.appendChild(modeRow);
+  heroRight.appendChild(refreshBtn);
 
-  const urlRow = el("div", "kmx-ap-row");
-  const urlInput = el("input", "kmx-ap-input is-mono");
-  urlInput.style.flex = "1";
-  urlInput.value = status?.cloudApiUrl || "http://127.0.0.1:4000";
-  const saveUrlBtn = el("button", "kmx-ap-btn kmx-ap-btn-sm", "Lưu URL");
-  saveUrlBtn.type = "button";
-  saveUrlBtn.addEventListener("click", async () => {
-    const out = await actions.saveCloudConfig({ cloudApiUrl: urlInput.value.trim() });
-    showMsg(out?.cloudReachable ? "Máy chủ sẵn sàng." : "Đã lưu URL nhưng chưa kết nối được máy chủ.", out?.cloudReachable ? "ok" : "err");
-  });
-  urlRow.appendChild(urlInput);
-  urlRow.appendChild(saveUrlBtn);
-  modeSec.appendChild(urlRow);
-  body.appendChild(modeSec);
+  heroTop.appendChild(avatar);
+  heroTop.appendChild(ident);
+  heroTop.appendChild(heroRight);
+  heroCard.appendChild(heroTop);
 
-  // Active Devices
-  const devSec = el("div", "kmx-ap-section");
-  devSec.appendChild(el("div", "kmx-ap-section-title", `Thiết bị đang kích hoạt (${(status?.devices || []).length})`));
+  // 3-Column License Metrics Strip
+  const metrics = el("div", "kmx-acc-metrics");
+
+  const codeCell = el("div", "kmx-acc-metric");
+  codeCell.appendChild(el("span", "kmx-acc-metric-k", "Mã gói"));
+  const orderCode = String(user.shortOrderCode || "").trim();
+  if (orderCode) {
+    const codeBtn = el("button", "kmx-acc-code-btn kmx-ap-mono", orderCode);
+    codeBtn.type = "button";
+    codeBtn.title = "Bấm để sao chép mã gói";
+    codeBtn.addEventListener("click", () => {
+      navigator.clipboard?.writeText(orderCode).catch(() => {});
+      const prev = codeBtn.textContent;
+      codeBtn.textContent = "Đã chép ✓";
+      setTimeout(() => { codeBtn.textContent = prev; }, 1300);
+    });
+    codeCell.appendChild(codeBtn);
+  } else {
+    codeCell.appendChild(el("span", "kmx-acc-metric-v kmx-ap-mono", "—"));
+  }
+
+  const expiryCell = el("div", "kmx-acc-metric");
+  if (isPro) {
+    expiryCell.appendChild(el("span", "kmx-acc-metric-k", "Hạn sử dụng"));
+    expiryCell.appendChild(
+      el("span", "kmx-acc-metric-v kmx-ap-mono", formatDateVi(status?.license?.planExpiresAt || user.planExpiresAt))
+    );
+  } else {
+    expiryCell.appendChild(el("span", "kmx-acc-metric-k", "AI hôm nay"));
+    expiryCell.appendChild(
+      el("span", "kmx-acc-metric-v kmx-ap-mono", `${Number(user.aiUsedToday || 0)} / ${user.freeAiDailyLimit || 20} bài`)
+    );
+  }
+
+  const offlineCell = el("div", "kmx-acc-metric");
+  offlineCell.appendChild(el("span", "kmx-acc-metric-k", "Chế độ Offline"));
+  const daysLeft = Number(status?.license?.offlineDaysLeft);
+  const offlineVal = isPro
+    ? (Number.isFinite(daysLeft) && daysLeft > 0 ? `Còn ${daysLeft} ngày` : "Cần đồng bộ")
+    : "Yêu cầu mạng";
+  offlineCell.appendChild(el("span", "kmx-acc-metric-v kmx-ap-mono", offlineVal));
+
+  metrics.appendChild(codeCell);
+  metrics.appendChild(expiryCell);
+  metrics.appendChild(offlineCell);
+  heroCard.appendChild(metrics);
+  body.appendChild(heroCard);
+
+  // 2) Active Devices Card
   const devs = Array.isArray(status?.devices) ? status.devices : [];
+  const devSec = el("div", "kmx-ap-section");
+  const devHead = el("div", "kmx-acc-sec-head");
+  devHead.appendChild(el("span", "kmx-ap-section-title", "Thiết bị đang kích hoạt"));
+  devHead.appendChild(el("span", "kmx-acc-count-pill", `${devs.length} thiết bị`));
+  devSec.appendChild(devHead);
+
   if (devs.length === 0) {
     devSec.appendChild(el("div", "kmx-ap-sub", "Chưa có thiết bị nào được đồng bộ."));
   } else {
+    const devList = el("div", "kmx-acc-dev-list");
     for (const d of devs) {
-      const dRow = el("div", "kmx-ap-row");
       const isCur = d.device_hash === status?.deviceHash;
-      dRow.appendChild(el("span", "kmx-ap-mono", `${d.device_name || "Windows PC"}${isCur ? " (Máy này)" : ""}`));
-      const revBtn = el("button", "kmx-ap-btn kmx-ap-btn-sm", "Gỡ máy");
+      const item = el("div", `kmx-acc-dev-item${isCur ? " is-current" : ""}`);
+
+      const left = el("div", "kmx-acc-dev-left");
+      left.appendChild(
+        makeInlineSvg('<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>', 14)
+      );
+      const info = el("div", "kmx-acc-dev-info");
+      const nameRow = el("div", "kmx-acc-dev-name-row");
+      nameRow.appendChild(el("span", "kmx-acc-dev-name", d.device_name || "Windows PC"));
+      if (isCur) {
+        nameRow.appendChild(el("span", "kmx-acc-this-pill", "Máy này"));
+      }
+      info.appendChild(nameRow);
+      info.appendChild(el("span", "kmx-acc-dev-meta", formatPlatformLabel(d.platform)));
+      left.appendChild(info);
+
+      const revBtn = el("button", "kmx-ap-btn kmx-ap-btn-sm kmx-ap-btn-ghost", "Gỡ máy");
       revBtn.type = "button";
       revBtn.addEventListener("click", async () => {
         revBtn.disabled = true;
@@ -356,60 +472,106 @@ export function renderAccountModal({ status, onClose, actions }) {
           showMsg(r?.message || "Không thể gỡ thiết bị.", "err");
         }
       });
-      dRow.appendChild(revBtn);
-      devSec.appendChild(dRow);
+
+      item.appendChild(left);
+      item.appendChild(revBtn);
+      devList.appendChild(item);
     }
+    devSec.appendChild(devList);
   }
   body.appendChild(devSec);
+
+  // 3) Cloud AI Sync & Collapsible Server Settings
+  const modeSec = el("div", "kmx-ap-section");
+  const modeHead = el("div", "kmx-acc-sec-head");
+  modeHead.appendChild(el("span", "kmx-ap-section-title", "Đồng bộ AI & Máy chủ"));
+  const statusPill = el("span", `kmx-acc-conn-pill ${cloudOk ? "is-ok" : "is-warn"}`);
+  statusPill.appendChild(el("span", `kmx-acc-dot ${cloudOk ? "is-ok" : "is-warn"}`));
+  statusPill.appendChild(el("span", "", cloudOk ? "Karamax Cloud sẵn sàng" : "Chưa kết nối Cloud"));
+  modeHead.appendChild(statusPill);
+  modeSec.appendChild(modeHead);
+
+  const syncRow = el("div", "kmx-acc-toggle-row");
+  const syncText = el("div", "kmx-acc-toggle-text");
+  syncText.appendChild(el("span", "kmx-acc-toggle-title", "Chạy AI Đồng bộ qua Karamax Cloud Server"));
+  syncText.appendChild(el("span", "kmx-acc-toggle-sub", "Tăng tốc canh nhịp lời bài hát trên máy chủ GPU chuyên dụng."));
+  const { label: switchEl } = makeToggleSwitch(Boolean(status?.useCloudAlign), async (checked) => {
+    await actions.saveCloudConfig({ useCloudAlign: checked });
+    showMsg(checked ? "Đã bật chế độ AI Đồng bộ qua Cloud Server." : "Đã chuyển về chế độ AI xử lý cục bộ.", "ok");
+  });
+  syncRow.appendChild(syncText);
+  syncRow.appendChild(switchEl);
+  modeSec.appendChild(syncRow);
+
+  // Advanced Server URL tucked cleanly into collapsible details (hidden from regular users)
+  const advDetails = el("details", "kmx-ap-details kmx-acc-adv");
+  advDetails.appendChild(el("summary", "", "Cấu hình máy chủ nâng cao"));
+  const advInner = el("div", "kmx-acc-adv-body");
+  const urlRow = el("div", "kmx-ap-row");
+  const urlInput = el("input", "kmx-ap-input is-mono");
+  urlInput.style.flex = "1";
+  urlInput.value = status?.cloudApiUrl || "http://127.0.0.1:4000";
+  urlInput.placeholder = "https://...";
+  isolateInputHotkeys(urlInput);
+  const saveUrlBtn = el("button", "kmx-ap-btn kmx-ap-btn-sm", "Lưu URL");
+  saveUrlBtn.type = "button";
+  saveUrlBtn.addEventListener("click", async () => {
+    saveUrlBtn.disabled = true;
+    const out = await actions.saveCloudConfig({ cloudApiUrl: urlInput.value.trim() });
+    saveUrlBtn.disabled = false;
+    showMsg(
+      out?.cloudReachable ? "Đã lưu và kết nối máy chủ thành công." : "Đã lưu URL nhưng máy chủ chưa phản hồi.",
+      out?.cloudReachable ? "ok" : "err"
+    );
+  });
+  urlRow.appendChild(urlInput);
+  urlRow.appendChild(saveUrlBtn);
+  advInner.appendChild(urlRow);
+  advDetails.appendChild(advInner);
+  modeSec.appendChild(advDetails);
+  body.appendChild(modeSec);
+
   body.appendChild(feedbackEl);
 
-  const foot = el("div", "kmx-ap-foot");
-  const footRow = el("div", "kmx-ap-foot-row");
-  if (!isPro) {
-    const upBtn = el("button", "kmx-ap-btn kmx-ap-btn-primary", "Nâng cấp Karamax Pro");
-    upBtn.type = "button";
-    upBtn.addEventListener("click", () => {
-      onClose();
-      actions.openUpgradeModal();
-    });
-    footRow.appendChild(upBtn);
-  }
-  const rtBtn = el("button", "kmx-ap-btn", "Gói tách nhạc Local");
+  // 4) Balanced Footer Bar (Left: System utilities · Right: Upgrade / Logout)
+  const foot = el("div", "kmx-ap-foot kmx-acc-foot");
+  const footLeft = el("div", "kmx-acc-foot-group");
+  const footRight = el("div", "kmx-acc-foot-group");
+
+  const rtBtn = el("button", "kmx-ap-btn kmx-ap-btn-ghost", "Gói tách nhạc Local");
   rtBtn.type = "button";
   rtBtn.addEventListener("click", () => {
     onClose();
     window.dispatchEvent(new CustomEvent("karamax:openSetupWizard"));
   });
-  const updBtn = el("button", "kmx-ap-btn", "Cập nhật");
+  const updBtn = el("button", "kmx-ap-btn kmx-ap-btn-ghost", "Cập nhật");
   updBtn.type = "button";
   updBtn.addEventListener("click", () => {
     onClose();
     window.dispatchEvent(new CustomEvent("karamax:openUpdateModal"));
   });
-  const refBtn = el("button", "kmx-ap-btn", "Làm mới gói");
-  refBtn.type = "button";
-  refBtn.addEventListener("click", async () => {
-    refBtn.disabled = true;
-    const r = await actions.refreshAccount();
-    refBtn.disabled = false;
-    if (r?.ok) {
+  footLeft.appendChild(rtBtn);
+  footLeft.appendChild(updBtn);
+
+  if (!isPro) {
+    const upBtn = el("button", "kmx-ap-btn kmx-ap-btn-primary", "Nâng cấp Pro");
+    upBtn.type = "button";
+    upBtn.addEventListener("click", () => {
       onClose();
-      actions.openAccountModal();
-    } else {
-      showMsg(r?.message || "Không thể làm mới gói.", "err");
-    }
-  });
+      actions.openUpgradeModal();
+    });
+    footRight.appendChild(upBtn);
+  }
   const outBtn = el("button", "kmx-ap-btn kmx-ap-btn-danger", "Đăng xuất");
   outBtn.type = "button";
   outBtn.addEventListener("click", async () => {
     await actions.logout();
     onClose();
   });
-  footRow.appendChild(rtBtn);
-  footRow.appendChild(updBtn);
-  footRow.appendChild(refBtn);
-  footRow.appendChild(outBtn);
-  foot.appendChild(footRow);
+  footRight.appendChild(outBtn);
+
+  foot.appendChild(footLeft);
+  foot.appendChild(footRight);
   modal.appendChild(foot);
 
   return { backdrop, cleanup: onClose };
