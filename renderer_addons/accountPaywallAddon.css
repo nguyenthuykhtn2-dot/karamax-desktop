@@ -14,6 +14,15 @@
   font-family: "Inter", "Be Vietnam Pro", "Segoe UI", system-ui, -apple-system, sans-serif;
 }
 
+/* Hide titlebar account/update pill immediately when preview enters fullscreen mode */
+body:has([data-preview-collapse-hud-btn="true"]) #kmx-account-bar-host,
+body:fullscreen #kmx-account-bar-host,
+html:fullscreen #kmx-account-bar-host {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
 .kmx-acc-trigger {
   display: inline-flex;
   align-items: center;

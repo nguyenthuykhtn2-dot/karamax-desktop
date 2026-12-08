@@ -3,7 +3,7 @@
 // without mutating or breaking React's modal unmount lifecycle.
 
 const API_BASE = "http://127.0.0.1:3008";
-const FALLBACK_VERSION = "1.5.9";
+const FALLBACK_VERSION = "1.5.10";
 
 let cachedAppVersion = null;
 

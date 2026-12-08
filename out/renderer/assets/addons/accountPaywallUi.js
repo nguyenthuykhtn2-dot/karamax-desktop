@@ -105,6 +105,9 @@ export function createTitlebarAccountButton(onClick) {
   }
 
   function alignToHeader() {
+    if (document.querySelector('[data-preview-collapse-hud-btn="true"]') || document.fullscreenElement) {
+      return;
+    }
     const minBtn = document.querySelector('button[title="Thu nhỏ"]');
     const anchorGroup = minBtn ? minBtn.closest(".app-no-drag") : null;
     if (anchorGroup) {

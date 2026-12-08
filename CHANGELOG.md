@@ -4,6 +4,14 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.5.10] - 2026-12-08 (Tinh Gọn Thanh Tab Dự Án & Chế Độ Xem Trước Toàn Màn Hình)
+
+### Cải tiến giao diện
+- **Gỡ nút Dự án thừa trên thanh tab**: loại bỏ biểu tượng nút Dự án cạnh danh sách tab để thanh tiêu đề bài hát gọn gàng, liền mạch hơn.
+- **Tự ẩn thanh tài khoản khi phóng to toàn màn hình**: khi bật chế độ xem trước toàn màn hình (Ctrl+Shift+F), tự động ẩn nút tài khoản góc phải để không che khung hình xem trước.
+
+---
+
 ## [1.5.9] - 2026-12-08 (Sửa Triệt Để .KMX Trên Premiere Pro, Biến Đổi Vị Trí & Làm Mới Menu / Hộp Thoại)
 
 ### Sửa lỗi & Cải tiến

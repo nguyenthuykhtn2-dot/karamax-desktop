@@ -468,25 +468,15 @@ async function openProjectManagerModal() {
   renderBodyAndFooter();
 }
 
-function mountTabBarTrigger() {
-  const bar = document.querySelector('[data-center-project-tabs="true"]');
-  if (!bar || bar.querySelector(`[${TRIGGER_ATTR}="true"]`)) return;
-  const btn = document.createElement("button");
-  btn.type = "button";
-  btn.className = "kmx-pm-trigger";
-  btn.setAttribute(TRIGGER_ATTR, "true");
-  btn.title = "Quản lý toàn bộ dự án (Ctrl+Shift+O)";
-  btn.innerHTML = `${GRID_SVG}<span>Dự án</span>`;
-  btn.addEventListener("click", (ev) => {
-    ev.preventDefault();
-    ev.stopPropagation();
-    void openProjectManagerModal();
-  });
-  bar.insertBefore(btn, bar.firstChild);
+function removeLegacyTabBarTrigger() {
+  const existing = document.querySelectorAll(`[${TRIGGER_ATTR}="true"]`);
+  for (const el of existing) {
+    el.remove();
+  }
 }
 
 function initProjectManagerAddon() {
-  mountTabBarTrigger();
+  removeLegacyTabBarTrigger();
   window.addEventListener("karamax:openProjectManager", () => void openProjectManagerModal());
   window.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape" && activeBackdrop) {
@@ -501,12 +491,6 @@ function initProjectManagerAddon() {
       void openProjectManagerModal();
     }
   }, true);
-
-  const root = document.getElementById("root") || document.body;
-  if (root) {
-    const mo = new MutationObserver(() => mountTabBarTrigger());
-    mo.observe(root, { childList: true, subtree: true });
-  }
 }
 
 if (document.readyState === "loading") {
