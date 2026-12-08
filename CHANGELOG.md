@@ -10,6 +10,7 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 - **Nâng cấp hộp thoại Căn chỉnh nhịp vùng chọn (`regionRealignAddon`)**: thêm thanh **Nghe đoạn chọn** phát trọn từ mốc Bắt đầu đến Kết thúc rồi tự dừng kèm thanh tiến trình tua nhanh, phím `Space`, và cặp nút tinh chỉnh `±0.5s` (giữ `Shift` để chỉnh `±0.1s`) thay cho nút Lấy Playhead bị vướng hộp thoại.
 - **Dọn gọn bảng Tài khoản trên bản thương mại**: ẩn công tắc thử nghiệm nội bộ và cấu hình URL máy chủ nâng cao trên bản khách hàng (chỉ giữ trạng thái `Karamax Cloud sẵn sàng`), đồng thời bỏ hậu tố `(win32)` thừa cạnh tên thiết bị.
 - **Gỡ nút Lưu mẫu dư cạnh ô chọn Mẫu**: giữ lại đúng bộ điều khiển gọn (Chọn mẫu · Thư viện · Tạo mẫu mới) trên thanh tiêu đề thuộc tính.
+- **Nâng cấp Thư viện mẫu cấu hình (`templateBrowserAddon`)**: ẩn đường dẫn thư mục nội bộ và 2 nút Đổi thư mục / Mở Explorer dư thừa; thay ô xem trước tĩnh bằng hiệu ứng chạy chữ karaoke trực quan thời gian thực cho toàn bộ mẫu theo đúng font khách hàng đang dùng, đồng thời giữ nguyên font hiện tại khi áp dụng mẫu có sẵn.
 - **Tối giản hộp thoại Cập nhật phần mềm**: hiển thị thông báo ngắn gọn, thân thiện thay vì liệt kê chi tiết kỹ thuật nâng cấp.
 
 ---

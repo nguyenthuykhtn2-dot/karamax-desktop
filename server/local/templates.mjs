@@ -133,7 +133,13 @@ function summarizeTemplate(filePath, rootDir, template, statMtimeMs) {
     normalColor: typeof style.normalColor === "string" ? style.normalColor : void 0,
     activeColor: typeof style.activeColor === "string" ? style.activeColor : void 0,
     strokeColor: typeof style.strokeColor === "string" ? style.strokeColor : void 0,
-    activeStrokeColor: typeof style.activeStrokeColor === "string" ? style.activeStrokeColor : void 0
+    activeStrokeColor: typeof style.activeStrokeColor === "string" ? style.activeStrokeColor : void 0,
+    wipeStyle: typeof style.wipeStyle === "string" ? style.wipeStyle : void 0,
+    strokeWidth: typeof style.strokeWidth === "number" ? style.strokeWidth : void 0,
+    shadowGlow: typeof style.shadowGlow === "number" ? style.shadowGlow : void 0,
+    shadowColor: typeof style.shadowColor === "string" ? style.shadowColor : void 0,
+    isBold: typeof style.isBold === "boolean" ? style.isBold : void 0,
+    isItalic: typeof style.isItalic === "boolean" ? style.isItalic : void 0
   };
 }
 var TemplateStore = class {

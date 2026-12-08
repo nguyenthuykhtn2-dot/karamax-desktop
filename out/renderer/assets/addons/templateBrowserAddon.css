@@ -1,0 +1,74 @@
+/* Karamax Template Browser Live Preview & Clean Header Addon */
+
+/* 1. Hide internal template folder path & redundant "Đổi thư mục" / "Mở Explorer" header controls */
+[data-kmx-template-browser="true"] .ks-modal-head p {
+  display: none !important;
+}
+
+[data-kmx-template-browser="true"] .ks-modal-head button[title="Chọn thư mục chứa các tệp mẫu (.kstpl)"],
+[data-kmx-template-browser="true"] .ks-modal-head button[title="Mở thư mục mẫu trong Explorer"] {
+  display: none !important;
+}
+
+/* 2. Replace dead static "Karaoke Karamax" preview well contents cleanly (zero React DOM removal) */
+[data-kmx-template-browser="true"] .ks-well[data-kmx-tb-well="true"] {
+  padding: 0 !important;
+  overflow: hidden !important;
+  display: block !important;
+  background: #0d0f14 !important;
+}
+
+[data-kmx-template-browser="true"] .ks-well[data-kmx-tb-well="true"] > :not(.kmx-tb-stage) {
+  display: none !important;
+}
+
+/* 3. Live WYSIWYG karaoke sweep preview stage */
+.kmx-tb-stage {
+  position: relative;
+  width: 100%;
+  height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(90deg, #101218 0%, #171a22 50%, #101218 100%);
+  overflow: hidden;
+  border-radius: 3px;
+}
+
+.kmx-tb-canvas {
+  display: block;
+  width: 100%;
+  height: 64px;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+.kmx-tb-badge {
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  padding: 1px 6px;
+  border-radius: 2px;
+  background: rgba(12, 13, 18, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: rgba(236, 236, 236, 0.85);
+  font-size: 9.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  letter-spacing: 0.01em;
+  pointer-events: none;
+}
+
+/* 4. Replace hardcoded preset font subtitle with clean customer-font subtitle */
+[data-kmx-template-browser="true"] [data-kmx-tb-native-meta="true"] {
+  display: none !important;
+}
+
+.kmx-tb-meta {
+  font-size: 10.5px;
+  margin-top: 2px;
+  color: var(--ks-text-muted, #8c8c8c);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
