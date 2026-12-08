@@ -4,6 +4,14 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.5.16] - 2026-12-08 (Sửa Chuẩn Icon Windows Desktop / Shortcut & Tự Làm Mới Cache Icon)
+
+### Sửa lỗi
+- **Chuẩn hóa tệp `karamax.ico` theo định dạng lai 32-bit DIB BMP (16/24/32/48/64px) + PNG (256px)**: khắc phục triệt để tình trạng Windows Explorer / Desktop shortcut hiển thị lại biểu tượng mặc định thay vì icon Equalizer-K mới.
+- **Tự làm mới Icon Cache của Windows khi cài đặt/nâng cấp (`karamax.nsi`)**: gắn trực tiếp biểu tượng `karamax.ico` cho shortcut Desktop & Start Menu và gọi `SHChangeNotify` / `ie4uinit -show` để đổi icon tức thì không cần khởi động lại máy.
+
+---
+
 ## [1.5.15] - 2026-12-08 (Sửa Kết Nối Máy Chủ Cloud Thương Mại & Thanh Kéo Giãn Khung Làm Việc Mảnh)
 
 ### Sửa lỗi & Cải tiến

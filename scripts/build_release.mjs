@@ -327,6 +327,10 @@ async function run() {
   if (!fs.existsSync(stagedExe)) {
     throw new Error(`Missing Karamax.exe in ${SHELL_ROOT}`);
   }
+  const masterIcoSrc = path.join(APP_ROOT, "installer", "karamax.ico");
+  if (fs.existsSync(masterIcoSrc)) {
+    fs.copyFileSync(masterIcoSrc, path.join(RELEASE_DIR, "karamax.ico"));
+  }
 
   // 2. Prepare clean _app_staging directory
   const resourcesDir = path.join(RELEASE_DIR, "resources");
