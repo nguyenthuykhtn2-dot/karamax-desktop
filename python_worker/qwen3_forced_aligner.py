@@ -61,15 +61,15 @@ def detect_qwen3_global_language(lines: List[Dict[str, Any]]) -> Optional[str]:
     if CYRILLIC_RE.search(sample):
         return "Russian"
     low = sample.lower()
-    if re.search(r"[äöüß]", low):
+    if re.search(r"[äöüß]", low) or len(re.findall(r"\b(der|die|das|dem|den|ich|nicht|und|mit|auf|bitte|mir|damit|ein|eine|ist)\b", low)) >= 2:
         return "German"
-    if re.search(r"[ñ¿¡]", low):
+    if re.search(r"[ñ¿¡]", low) or len(re.findall(r"\b(el|los|las|muy|por|para|pero|hoy|hace|buen|tiempo|con|una|podemos|juntos|quiero)\b", low)) >= 2:
         return "Spanish"
-    if re.search(r"[çœæ]", low) or re.search(r"\b(je|vous|nous|avec|dans|pour|mais)\b", low):
+    if re.search(r"[çœæ]", low) or len(re.findall(r"\b(je|vous|nous|avec|dans|pour|mais|les|des|une|par|être|toujours|parfois|la|le)\b", low)) >= 2:
         return "French"
-    if re.search(r"[ãõ]", low) or re.search(r"\b(você|não|como|meu|minha)\b", low):
+    if re.search(r"[ãõ]", low) or len(re.findall(r"\b(você|não|como|meu|minha|hoje|depois|escola|para|que|era|só|mais|também|com|uma)\b", low)) >= 2:
         return "Portuguese"
-    if re.search(r"\b(sono|amore|perché|sempre|cuore|tutto)\b", low):
+    if len(re.findall(r"\b(sono|amore|perché|sempre|cuore|tutto|per|favore|il|sul|che|vorrei|una|con|libro)\b", low)) >= 2:
         return "Italian"
     return "English" if re.search(r"[a-zA-Z]", sample) else None
 
@@ -79,6 +79,9 @@ def _clean_align_token(token: str) -> str:
         ch for ch in token.replace("\u2019", "'")
         if ch == "'" or unicodedata.category(ch).startswith(("L", "N"))
     )
+
+
+_TRAILING_PUNCT_RE = re.compile(r"^[、。，！？；：」』）】》,.!?;:]+$")
 
 
 def tokenize_line_to_units(line: Dict[str, Any]) -> Tuple[List[str], List[str], List[int]]:
@@ -96,19 +99,34 @@ def tokenize_line_to_units(line: Dict[str, Any]) -> Tuple[List[str], List[str], 
             for ch in piece:
                 if is_cjk_or_kana_char(ch):
                     if buf:
-                        display_units.append("".join(buf))
+                        joined = "".join(buf)
+                        if _TRAILING_PUNCT_RE.match(joined) and display_units:
+                            display_units[-1] += joined
+                        else:
+                            display_units.append(joined)
                         buf = []
                     display_units.append(ch)
                 elif ch.isspace():
                     if buf:
-                        display_units.append("".join(buf))
+                        joined = "".join(buf)
+                        if _TRAILING_PUNCT_RE.match(joined) and display_units:
+                            display_units[-1] += joined
+                        else:
+                            display_units.append(joined)
                         buf = []
                 else:
                     buf.append(ch)
             if buf:
-                display_units.append("".join(buf))
+                joined = "".join(buf)
+                if _TRAILING_PUNCT_RE.match(joined) and display_units:
+                    display_units[-1] += joined
+                else:
+                    display_units.append(joined)
         else:
-            display_units.append(piece)
+            if _TRAILING_PUNCT_RE.match(piece) and display_units:
+                display_units[-1] += piece
+            else:
+                display_units.append(piece)
 
     align_tokens: List[str] = []
     display_to_align: List[int] = []
@@ -458,5 +476,16 @@ def run_qwen3_global_alignment(
     for i, ln in enumerate(out_lines):
         ln["lineIndex"] = i + 1
     if post_clamp_fn is not None and out_lines:
-        out_lines = post_clamp_fn(out_lines, float(ktv_lead_ms), total_dur)
+        # apply_ktv_lead_and_monotone_clamp expects ktv_lead_sec (seconds) and max_legato_bridge_sec (0.42s)
+        lead_sec = max(0.0, min(0.15, float(ktv_lead_ms) / 1000.0))
+        out_lines = post_clamp_fn(out_lines, lead_sec, 0.42)
+        for ln in out_lines:
+            sylls = ln.get("syllables") or []
+            for sy in sylls:
+                sy["startTime"] = round(min(total_dur, max(0.0, float(sy.get("startTime", 0.0)))), 3)
+                sy["endTime"] = round(min(total_dur, max(sy["startTime"] + 0.04, float(sy.get("endTime", sy["startTime"] + 0.04)))), 3)
+                sy["durationCs"] = max(4, int(round((sy["endTime"] - sy["startTime"]) * 100)))
+            if sylls:
+                ln["startTime"] = sylls[0]["startTime"]
+                ln["endTime"] = sylls[-1]["endTime"]
     return out_lines, f"qwen3_global:{lang_detected}"

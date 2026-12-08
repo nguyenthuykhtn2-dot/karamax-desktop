@@ -14403,9 +14403,16 @@ import { spawn as spawn9 } from "child_process";
 import crypto7 from "crypto";
 import fs21 from "fs";
 import path24 from "path";
-var VIETNAMESE_DIACRITIC_RE = /[ăâđêôơưáàảãạắằẳẵặấầẩẫậéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ]/i;
-var CJK_OR_FOREIGN_SCRIPT_RE = /[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\u0400-\u04FF\u0E00-\u0E7F]/;
-function isForeignMultilingualRequest({ language = "auto", whisperModel = "", customLyricsText = "", songHint = "" } = {}) {
+var VIETNAMESE_EXCLUSIVE_RE = /[ăđơưĂĐƠƯảạấầẩẫậắằẳẵặẻẽẹếềểễệỉĩịỏọốồổỗộớờởỡợủũụứừửữựỷỹỵẢẠẤẦẨẪẬẮẰẲẴẶẺẼẸẾỀỂỄỆỈĨỊỎỌỐỒỔỖỘỚỜỞỠỢỦŨỤỨỪỬỮỰỶỸỴ]/;
+var CJK_OR_FOREIGN_SCRIPT_RE = /[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\u0400-\u04FF\u0E00-\u0E7F\u0900-\u097F]/;
+var FOREIGN_LATIN_STOPWORD_RE = /\b(the|and|with|for|you|your|from|that|this|have|will|into|never|love|heart|night|les|des|une|mais|pour|avec|dans|toujours|être|der|die|das|und|nicht|ich|mit|el|los|las|muy|pero|por|para|quiero|não|você|hoje|sono|amore|perché|sempre)\b/gi;
+function isForeignMultilingualRequest({
+  language = "auto",
+  whisperModel = "",
+  ctcEngine = "",
+  customLyricsText = "",
+  songHint = ""
+} = {}) {
   const lang = String(language || "auto").trim().toLowerCase();
   if (lang && lang !== "auto" && lang !== "vi" && lang !== "vie" && lang !== "vietnamese") {
     return true;
@@ -14413,23 +14420,36 @@ function isForeignMultilingualRequest({ language = "auto", whisperModel = "", cu
   if (String(whisperModel || "").trim().toLowerCase() === "large-v3") {
     return true;
   }
+  if (String(ctcEngine || "").trim().toLowerCase() === "qwen3_global") {
+    return true;
+  }
   const probe = `${customLyricsText || ""}
 ${songHint || ""}`.trim();
   if (!probe) return false;
-  if (CJK_OR_FOREIGN_SCRIPT_RE.test(probe) && !VIETNAMESE_DIACRITIC_RE.test(probe)) {
+  if (CJK_OR_FOREIGN_SCRIPT_RE.test(probe) && !VIETNAMESE_EXCLUSIVE_RE.test(probe)) {
     return true;
+  }
+  const lyricsOnly = String(customLyricsText || "").trim();
+  if (lyricsOnly && !VIETNAMESE_EXCLUSIVE_RE.test(lyricsOnly)) {
+    const words = lyricsOnly.split(/\s+/).filter(Boolean);
+    const foreignHits = (lyricsOnly.match(FOREIGN_LATIN_STOPWORD_RE) || []).length;
+    if (words.length >= 6 && foreignHits >= 2) {
+      return true;
+    }
   }
   return false;
 }
 function isLocalMultilingualPackInstalled() {
   const sharedRoot = getSharedModelsRoot();
-  const directBin = path24.join(sharedRoot, "multilingual_models", "faster-whisper-large-v3-turbo", "model.bin");
-  if (fs21.existsSync(directBin)) return true;
+  for (const sub of ["faster-whisper-large-v3-turbo", "faster-whisper-large-v3"]) {
+    if (fs21.existsSync(path24.join(sharedRoot, "multilingual_models", sub, "model.bin"))) return true;
+  }
   const home = process.env.USERPROFILE || process.env.HOME || "";
   if (home) {
     for (const repo of [
       "models--mobiuslabsgmbh--faster-whisper-large-v3-turbo",
-      "models--deepdml--faster-whisper-large-v3-turbo-ct2"
+      "models--deepdml--faster-whisper-large-v3-turbo-ct2",
+      "models--Systran--faster-whisper-large-v3"
     ]) {
       const snapDir = path24.join(home, ".cache", "huggingface", "hub", repo, "snapshots");
       if (fs21.existsSync(snapDir)) {
@@ -14447,6 +14467,7 @@ function isLocalMultilingualPackInstalled() {
 function runLocalMultilingualScript(ctx, {
   audioPath,
   language = "auto",
+  model = "large-v3-turbo",
   startTime = null,
   endTime = null,
   prompt = "",
@@ -14463,7 +14484,19 @@ function runLocalMultilingualScript(ctx, {
       return reject(new Error("Không tìm thấy tệp thực thi local_multilingual.py."));
     }
     const outJson = path24.join(ctx.tempDir, `local_ml_${Date.now()}_${crypto7.randomBytes(4).toString("hex")}.json`);
-    const cliArgs = [scriptPath, "--audio", audioPath, "--language", String(language || "auto"), "--role", String(role || "Nam"), "--output", outJson];
+    const cliArgs = [
+      scriptPath,
+      "--audio",
+      audioPath,
+      "--language",
+      String(language || "auto"),
+      "--model",
+      String(model || "large-v3-turbo"),
+      "--role",
+      String(role || "Nam"),
+      "--output",
+      outJson
+    ];
     if (prompt) cliArgs.push("--prompt", String(prompt).slice(0, 220));
     if (Number.isFinite(Number(startTime)) && Number.isFinite(Number(endTime)) && Number(endTime) > Number(startTime) + 0.2) {
       cliArgs.push("--start", Number(startTime).toFixed(3), "--end", Number(endTime).toFixed(3));
@@ -14642,15 +14675,19 @@ function createCloudAlignRouter(ctx) {
         console.warn(`[cloudAlignClient] BYOK failed (${bMsg}) -> auto-fallback to Karamax Cloud [NT 30K]`);
         ctx.updateJobProgress(jobId, { lyricsProgress: 24, lyricsMsg: "Khóa BYOK hết hạn mức/lỗi — tự động chuyển sang Karamax Cloud [NT 30K]..." });
       }
+      const requestedWhisperModel = body.whisperModel || cfg.whisperModel || "large-v3-turbo";
+      const requestedCtcEngine = body.ctcAlignEngine || body.ctcEngine || cfg.ctcAlignEngine || cfg.ctcEngine || "wav2vec2_vi";
       if (!localOrByokLines && isForeignMultilingualRequest({
         language: body.language,
-        whisperModel: body.whisperModel || cfg.whisperModel,
+        whisperModel: requestedWhisperModel,
+        ctcEngine: requestedCtcEngine,
         customLyricsText,
         songHint
       }) && isLocalMultilingualPackInstalled()) {
         const mlRes = await runLocalMultilingualScript(ctx, {
           audioPath: targetAudio,
           language: body.language || "auto",
+          model: requestedWhisperModel,
           prompt: songHint,
           jobId,
           onProgress: (pct, msg) => ctx.updateJobProgress(jobId, { lyricsProgress: pct, lyricsMsg: msg })
@@ -14747,8 +14784,9 @@ function createCloudAlignRouter(ctx) {
           mashupTitlesText: String(body.mashupTitlesText || ""),
           enableForcedAlign: body.enableForcedAlign !== false,
           ktvLeadMs: effectiveKtvLeadMs,
-          ctcEngine: body.ctcEngine || cfg.ctcEngine || "wav2vec2_vi",
-          whisperModel: body.whisperModel || cfg.whisperModel || "large-v3-turbo",
+          ctcEngine: requestedCtcEngine,
+          ctcAlignEngine: requestedCtcEngine,
+          whisperModel: requestedWhisperModel,
           smartFuseCustomLyrics: body.smartFuseCustomLyrics !== void 0 ? Boolean(body.smartFuseCustomLyrics) : cfg.smartFuseCustomLyrics !== false,
           language: body.language || "auto"
         }
@@ -14893,15 +14931,19 @@ function createCloudAlignRouter(ctx) {
             console.warn(`[cloudAlignClient] Region BYOK failed (${bMsg}) -> auto-fallback to Cloud [NT 30K]`);
           }
         }
+        const reqRegWhisper = body.whisperModel || cfg.whisperModel || "large-v3-turbo";
+        const reqRegCtc = body.ctcAlignEngine || body.ctcEngine || cfg.ctcAlignEngine || cfg.ctcEngine || "wav2vec2_vi";
         if (actionName === "transcribe-region" && hasBoundedWindow && targetAudio && fs23.existsSync(targetAudio) && isForeignMultilingualRequest({
           language: body.language,
-          whisperModel: body.whisperModel || cfg.whisperModel,
+          whisperModel: reqRegWhisper,
+          ctcEngine: reqRegCtc,
           customLyricsText: body.customLyricsText,
           songHint: body.songTitle || body.fileName
         }) && isLocalMultilingualPackInstalled()) {
           const mlOut = await runLocalMultilingualScript(ctx, {
             audioPath: targetAudio,
             language: body.language || "auto",
+            model: reqRegWhisper,
             startTime: rStart,
             endTime: rEnd,
             prompt: String(body.prevLineText || body.songTitle || ""),

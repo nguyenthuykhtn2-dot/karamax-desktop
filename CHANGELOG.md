@@ -4,6 +4,16 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.5.12] - 2026-12-08 (Sửa Triệt Để Canh Nhịp Đa Ngữ Qwen3 & Nhận Diện Offline 99 Ngôn Ngữ)
+
+### Sửa lỗi & Cải tiến AI
+- **Sửa lỗi lệch 15 giây của Karamax Sync Global (Qwen3-ForcedAligner-0.6B)**: sửa sai đơn vị ms→giây khi áp dụng độ sớm KTV, khôi phục canh nhịp từng âm tiết chuẩn xác trên cả 11 ngôn ngữ quốc tế (Anh, Trung, Nhật, Hàn, Pháp, Đức, Tây Ban Nha, Ý, Bồ Đào Nha...).
+- **Sửa phân luồng ngôn ngữ Pháp / Âu & đồng bộ tham số `ctcAlignEngine`**: không còn nhận nhầm lời tiếng Pháp/Âu có dấu thành tiếng Việt; truyền đúng lựa chọn `qwen3_global` và `large-v3` từ máy khách lên máy chủ.
+- **Nâng cấp AI Đa ngữ Offline (`local_multilingual.py`)**: hỗ trợ chọn đúng `Large-v3`, chống ảo giác YouTube khi quét vùng chọn bằng đệm đầu câu, sửa vỡ dấu thanh tiếng Thái và gộp dấu câu CJK.
+- **Báo đúng nhãn thiết bị CPU/CUDA khi tách nhạc MDX (`separate.py`)**: phản ánh đúng thiết bị chạy thực tế khi ONNX Runtime chuyển sang CPU.
+
+---
+
 ## [1.5.11] - 2026-12-08 (Tự Tắt Tua Nhanh/Chậm J/K/L Khi Chuyển Tab Dự Án)
 
 ### Sửa lỗi

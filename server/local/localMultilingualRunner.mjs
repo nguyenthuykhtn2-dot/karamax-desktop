@@ -7,10 +7,17 @@ import fs from "fs";
 import path from "path";
 import { buildPythonWorkerEnv, getSharedModelsRoot, resolvePythonBinary } from "./hardware.mjs";
 
-const VIETNAMESE_DIACRITIC_RE = /[ăâđêôơưáàảãạắằẳẵặấầẩẫậéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ]/i;
-const CJK_OR_FOREIGN_SCRIPT_RE = /[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\u0400-\u04FF\u0E00-\u0E7F]/;
+const VIETNAMESE_EXCLUSIVE_RE = /[ăđơưĂĐƠƯảạấầẩẫậắằẳẵặẻẽẹếềểễệỉĩịỏọốồổỗộớờởỡợủũụứừửữựỷỹỵẢẠẤẦẨẪẬẮẰẲẴẶẺẼẸẾỀỂỄỆỈĨỊỎỌỐỒỔỖỘỚỜỞỠỢỦŨỤỨỪỬỮỰỶỸỴ]/;
+const CJK_OR_FOREIGN_SCRIPT_RE = /[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\u0400-\u04FF\u0E00-\u0E7F\u0900-\u097F]/;
+const FOREIGN_LATIN_STOPWORD_RE = /\b(the|and|with|for|you|your|from|that|this|have|will|into|never|love|heart|night|les|des|une|mais|pour|avec|dans|toujours|être|der|die|das|und|nicht|ich|mit|el|los|las|muy|pero|por|para|quiero|não|você|hoje|sono|amore|perché|sempre)\b/gi;
 
-export function isForeignMultilingualRequest({ language = "auto", whisperModel = "", customLyricsText = "", songHint = "" } = {}) {
+export function isForeignMultilingualRequest({
+  language = "auto",
+  whisperModel = "",
+  ctcEngine = "",
+  customLyricsText = "",
+  songHint = ""
+} = {}) {
   const lang = String(language || "auto").trim().toLowerCase();
   if (lang && lang !== "auto" && lang !== "vi" && lang !== "vie" && lang !== "vietnamese") {
     return true;
@@ -18,23 +25,36 @@ export function isForeignMultilingualRequest({ language = "auto", whisperModel =
   if (String(whisperModel || "").trim().toLowerCase() === "large-v3") {
     return true;
   }
+  if (String(ctcEngine || "").trim().toLowerCase() === "qwen3_global") {
+    return true;
+  }
   const probe = `${customLyricsText || ""}\n${songHint || ""}`.trim();
   if (!probe) return false;
-  if (CJK_OR_FOREIGN_SCRIPT_RE.test(probe) && !VIETNAMESE_DIACRITIC_RE.test(probe)) {
+  if (CJK_OR_FOREIGN_SCRIPT_RE.test(probe) && !VIETNAMESE_EXCLUSIVE_RE.test(probe)) {
     return true;
+  }
+  const lyricsOnly = String(customLyricsText || "").trim();
+  if (lyricsOnly && !VIETNAMESE_EXCLUSIVE_RE.test(lyricsOnly)) {
+    const words = lyricsOnly.split(/\s+/).filter(Boolean);
+    const foreignHits = (lyricsOnly.match(FOREIGN_LATIN_STOPWORD_RE) || []).length;
+    if (words.length >= 6 && foreignHits >= 2) {
+      return true;
+    }
   }
   return false;
 }
 
 export function isLocalMultilingualPackInstalled() {
   const sharedRoot = getSharedModelsRoot();
-  const directBin = path.join(sharedRoot, "multilingual_models", "faster-whisper-large-v3-turbo", "model.bin");
-  if (fs.existsSync(directBin)) return true;
+  for (const sub of ["faster-whisper-large-v3-turbo", "faster-whisper-large-v3"]) {
+    if (fs.existsSync(path.join(sharedRoot, "multilingual_models", sub, "model.bin"))) return true;
+  }
   const home = process.env.USERPROFILE || process.env.HOME || "";
   if (home) {
     for (const repo of [
       "models--mobiuslabsgmbh--faster-whisper-large-v3-turbo",
-      "models--deepdml--faster-whisper-large-v3-turbo-ct2"
+      "models--deepdml--faster-whisper-large-v3-turbo-ct2",
+      "models--Systran--faster-whisper-large-v3"
     ]) {
       const snapDir = path.join(home, ".cache", "huggingface", "hub", repo, "snapshots");
       if (fs.existsSync(snapDir)) {
@@ -52,6 +72,7 @@ export function isLocalMultilingualPackInstalled() {
 export function runLocalMultilingualScript(ctx, {
   audioPath,
   language = "auto",
+  model = "large-v3-turbo",
   startTime = null,
   endTime = null,
   prompt = "",
@@ -69,7 +90,14 @@ export function runLocalMultilingualScript(ctx, {
     }
 
     const outJson = path.join(ctx.tempDir, `local_ml_${Date.now()}_${crypto.randomBytes(4).toString("hex")}.json`);
-    const cliArgs = [scriptPath, "--audio", audioPath, "--language", String(language || "auto"), "--role", String(role || "Nam"), "--output", outJson];
+    const cliArgs = [
+      scriptPath,
+      "--audio", audioPath,
+      "--language", String(language || "auto"),
+      "--model", String(model || "large-v3-turbo"),
+      "--role", String(role || "Nam"),
+      "--output", outJson
+    ];
     if (prompt) cliArgs.push("--prompt", String(prompt).slice(0, 220));
     if (Number.isFinite(Number(startTime)) && Number.isFinite(Number(endTime)) && Number(endTime) > Number(startTime) + 0.2) {
       cliArgs.push("--start", Number(startTime).toFixed(3), "--end", Number(endTime).toFixed(3));

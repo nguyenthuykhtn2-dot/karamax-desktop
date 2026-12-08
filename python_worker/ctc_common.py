@@ -47,6 +47,24 @@ VI_DIACRITIC_RE = re.compile(
     r"[ăâđêôơưĂÂĐÊÔƠƯáàảãạấầẩẫậắằẳẵặéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ]",
     re.UNICODE,
 )
+# Characters that exist in Vietnamese but NEVER in French/Spanish/Portuguese/Italian/German
+VI_EXCLUSIVE_RE = re.compile(
+    r"[ăđơưĂĐƠƯảạấầẩẫậắằẳẵặẻẽẹếềểễệỉĩịỏọốồổỗộớờởỡợủũụứừửữựỷỹỵẢẠẤẦẨẪẬẮẰẲẴẶẺẼẸẾỀỂỄỆỈĨỊỎỌỐỒỔỖỘỚỜỞỠỢỦŨỤỨỪỬỮỰỶỸỴ]",
+    re.UNICODE,
+)
+VI_COMMON_WORDS = frozenset({
+    "anh", "em", "tôi", "bạn", "không", "người", "một", "của", "cho", "với",
+    "trong", "yêu", "thương", "nhớ", "đời", "lòng", "buồn", "vui", "như", "rồi",
+    "còn", "khi", "này", "đây", "đó", "cũng", "nhưng", "vẫn", "nhiều", "ngàn",
+})
+EURO_MARKER_RE = re.compile(
+    r"[çœæñ¿¡äöüß]|\b(le|la|les|des|une|mais|pour|avec|dans|par|vous|nous|je|être|toujours|parfois|"
+    r"el|los|las|muy|por|para|pero|hoy|hace|tiempo|todos|quiero|"
+    r"der|die|das|dem|den|und|ich|nicht|mit|auf|bitte|damit|"
+    r"per|il|sul|che|favore|perché|vorrei|sempre|cuore|"
+    r"não|você|hoje|depois|escola|minha|tudo|também)\b",
+    re.IGNORECASE,
+)
 WAV2VEC2_VI_REPO = os.environ.get(
     "KARASTUDIO_WAV2VEC2_VI_REPO",
     "avtanh/wav2vec2-large-xls-r-300m-vietnamese-cv11.0-colab",
@@ -261,16 +279,36 @@ def match_teacher_phonetic_alias(cand_word: str, heard_word: str, priors: Option
 
 
 def is_predominantly_vietnamese(lines: List[Dict[str, Any]]) -> bool:
-    """Return True if at least 12% of words carry Vietnamese diacritics (activates tonal Wav2Vec2-VN)."""
+    """Return True for Vietnamese lyrics without misclassifying French/Spanish/Portuguese/Italian accents."""
     total = 0
     vi_hits = 0
+    vi_exclusive_hits = 0
+    vi_word_hits = 0
+    sample_chunks: List[str] = []
     for l in lines:
         txt = str(l.get("text") or "")
+        if txt:
+            sample_chunks.append(txt)
         for w in txt.split():
             total += 1
             if VI_DIACRITIC_RE.search(w):
                 vi_hits += 1
-    return total > 0 and (vi_hits / float(total)) >= 0.12
+            if VI_EXCLUSIVE_RE.search(w):
+                vi_exclusive_hits += 1
+            clean_w = re.sub(r"[^\w]", "", w.lower(), flags=re.UNICODE)
+            if clean_w in VI_COMMON_WORDS:
+                vi_word_hits += 1
+    if total == 0 or (vi_hits / float(total)) < 0.12:
+        return False
+    # Vietnamese-exclusive letters (ă, đ, ơ, ư, double-diacritics, hỏi/nặng) confirm Vietnamese immediately
+    if vi_exclusive_hits >= 1:
+        return True
+    # Only shared European accents (é, è, ê, à, ô, á, ó, ú, ã, õ) present -> reject European lyrics
+    sample = " ".join(sample_chunks[:40])
+    euro_hits = len(EURO_MARKER_RE.findall(sample))
+    if euro_hits >= 2 and vi_word_hits < 2:
+        return False
+    return vi_word_hits >= 2 or (euro_hits == 0 and (vi_hits / float(total)) >= 0.25)
 
 
 def encode_token_for_wav2vec2_vi(token: str, vocab: Dict[str, int]) -> List[int]:

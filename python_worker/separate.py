@@ -251,8 +251,14 @@ def istft_chunk_numpy(spec_4ch: np.ndarray, n_fft: int, hop: int, target_len: in
 def select_onnx_providers() -> Tuple[List[str], str]:
     import onnxruntime as ort
 
+    force_cpu = os.environ.get("KARAMAX_FORCE_CPU", "0").strip().lower() in ("1", "true", "yes")
+    disable_cuda = os.environ.get("ORT_DISABLE_CUDA", "0").strip().lower() in ("1", "true", "yes")
+    cuda_vis = os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
+    if force_cpu:
+        return ["CPUExecutionProvider"], "cpu"
+
     available = ort.get_available_providers()
-    if "CUDAExecutionProvider" in available:
+    if "CUDAExecutionProvider" in available and not disable_cuda and cuda_vis != "-1":
         return ["CUDAExecutionProvider", "CPUExecutionProvider"], "cuda"
     if "DmlExecutionProvider" in available:
         return ["DmlExecutionProvider", "CPUExecutionProvider"], "directml"
@@ -348,6 +354,16 @@ def run_onnx_mdx_inference(
                 raise
         if session_cache is not None:
             session_cache[cache_key] = session
+
+    # Sync actual active provider tag (ONNX Runtime can silently fall back from CUDA -> CPU)
+    try:
+        active_provs = session.get_providers() or []
+        if device_tag == "cuda" and "CUDAExecutionProvider" not in active_provs:
+            device_tag = "directml" if "DmlExecutionProvider" in active_provs else "cpu"
+        elif device_tag == "directml" and "DmlExecutionProvider" not in active_provs:
+            device_tag = "cpu"
+    except Exception:
+        pass
 
     inp_meta = session.get_inputs()[0]
     input_name = inp_meta.name

@@ -153,11 +153,14 @@ export function createCloudAlignRouter(ctx) {
       }
 
       // Branch A2: Optional Local Public Multilingual Pack (99 foreign languages on customer PC -> Cloud #3)
+      const requestedWhisperModel = body.whisperModel || cfg.whisperModel || "large-v3-turbo";
+      const requestedCtcEngine = body.ctcAlignEngine || body.ctcEngine || cfg.ctcAlignEngine || cfg.ctcEngine || "wav2vec2_vi";
       if (
         !localOrByokLines &&
         isForeignMultilingualRequest({
           language: body.language,
-          whisperModel: body.whisperModel || cfg.whisperModel,
+          whisperModel: requestedWhisperModel,
+          ctcEngine: requestedCtcEngine,
           customLyricsText,
           songHint
         }) &&
@@ -166,6 +169,7 @@ export function createCloudAlignRouter(ctx) {
         const mlRes = await runLocalMultilingualScript(ctx, {
           audioPath: targetAudio,
           language: body.language || "auto",
+          model: requestedWhisperModel,
           prompt: songHint,
           jobId,
           onProgress: (pct, msg) => ctx.updateJobProgress(jobId, { lyricsProgress: pct, lyricsMsg: msg })
@@ -269,8 +273,9 @@ export function createCloudAlignRouter(ctx) {
           mashupTitlesText: String(body.mashupTitlesText || ""),
           enableForcedAlign: body.enableForcedAlign !== false,
           ktvLeadMs: effectiveKtvLeadMs,
-          ctcEngine: body.ctcEngine || cfg.ctcEngine || "wav2vec2_vi",
-          whisperModel: body.whisperModel || cfg.whisperModel || "large-v3-turbo",
+          ctcEngine: requestedCtcEngine,
+          ctcAlignEngine: requestedCtcEngine,
+          whisperModel: requestedWhisperModel,
           smartFuseCustomLyrics: body.smartFuseCustomLyrics !== void 0 ? Boolean(body.smartFuseCustomLyrics) : cfg.smartFuseCustomLyrics !== false,
           language: body.language || "auto"
         }
@@ -434,6 +439,8 @@ export function createCloudAlignRouter(ctx) {
         }
 
         // Branch R2: Local Public Multilingual Pack on transcribe-region
+        const reqRegWhisper = body.whisperModel || cfg.whisperModel || "large-v3-turbo";
+        const reqRegCtc = body.ctcAlignEngine || body.ctcEngine || cfg.ctcAlignEngine || cfg.ctcEngine || "wav2vec2_vi";
         if (
           actionName === "transcribe-region" &&
           hasBoundedWindow &&
@@ -441,7 +448,8 @@ export function createCloudAlignRouter(ctx) {
           fs.existsSync(targetAudio) &&
           isForeignMultilingualRequest({
             language: body.language,
-            whisperModel: body.whisperModel || cfg.whisperModel,
+            whisperModel: reqRegWhisper,
+            ctcEngine: reqRegCtc,
             customLyricsText: body.customLyricsText,
             songHint: body.songTitle || body.fileName
           }) &&
@@ -450,6 +458,7 @@ export function createCloudAlignRouter(ctx) {
           const mlOut = await runLocalMultilingualScript(ctx, {
             audioPath: targetAudio,
             language: body.language || "auto",
+            model: reqRegWhisper,
             startTime: rStart,
             endTime: rEnd,
             prompt: String(body.prevLineText || body.songTitle || ""),
