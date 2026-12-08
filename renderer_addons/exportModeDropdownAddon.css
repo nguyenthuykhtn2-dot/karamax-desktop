@@ -1,0 +1,44 @@
+/* Karamax Export Tab Dropdown Mode Selector — Flat Dark Workstation UI */
+
+.kmx-expmode-bar {
+  padding: 8px 10px;
+  background: var(--ks-bg-panel-alt, #1f1f23);
+  border-bottom: 1px solid var(--ks-border, rgba(255, 255, 255, 0.08));
+}
+
+.kmx-expmode-label {
+  display: block;
+  margin-bottom: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ks-text-secondary, #a1a1aa);
+  letter-spacing: 0.01em;
+  user-select: none;
+}
+
+.kmx-expmode-select {
+  width: 100%;
+  height: 28px;
+  padding: 0 26px 0 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ks-text-primary, #f4f4f5);
+  background-color: var(--ks-bg-input, #121215);
+  border: 1px solid var(--ks-border-control, rgba(255, 255, 255, 0.14));
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.kmx-expmode-select:focus {
+  outline: none;
+  border-color: var(--ks-accent, #3b82f6);
+}
+
+.kmx-expmode-hidden {
+  display: none !important;
+}
+
+/* Hide redundant collapsible header row on the active section since the dropdown acts as the selector */
+.kmx-expmode-active > button:first-child {
+  display: none !important;
+}

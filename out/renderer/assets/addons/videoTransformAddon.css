@@ -1,0 +1,225 @@
+/* Karamax Video Transform (Scale) Addon — Flat Dark Workstation Styling */
+
+.kmx-vt-section {
+  border-top: 1px solid var(--ks-border-subtle, rgba(255, 255, 255, 0.08));
+  background: var(--ks-bg-panel, #18181b);
+}
+
+.kmx-vt-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 28px;
+  padding: 0 10px 0 12px;
+  background: var(--ks-bg-panel-alt, #1f1f23);
+  border-bottom: 1px solid var(--ks-border-subtle, rgba(255, 255, 255, 0.06));
+  user-select: none;
+}
+
+.kmx-vt-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  color: var(--ks-text-primary, #f4f4f5);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  line-height: 1;
+}
+
+.kmx-vt-toggle:hover {
+  color: #ffffff;
+}
+
+.kmx-vt-caret {
+  display: inline-block;
+  font-size: 9px;
+  color: var(--ks-text-secondary, #a1a1aa);
+  transition: transform 120ms ease;
+}
+
+.kmx-vt-section.is-collapsed .kmx-vt-caret {
+  transform: rotate(-90deg);
+}
+
+.kmx-vt-reset {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--ks-text-secondary, #a1a1aa);
+  cursor: pointer;
+  transition: background-color 100ms ease, color 100ms ease, opacity 100ms ease;
+}
+
+.kmx-vt-reset:hover:not(:disabled) {
+  background: var(--ks-bg-hover, rgba(255, 255, 255, 0.08));
+  color: var(--ks-text-primary, #f4f4f5);
+}
+
+.kmx-vt-reset:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.kmx-vt-body {
+  padding: 8px 10px 10px 12px;
+}
+
+.kmx-vt-section.is-collapsed .kmx-vt-body {
+  display: none;
+}
+
+.kmx-vt-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.kmx-vt-label {
+  font-size: 11px;
+  color: var(--ks-text-secondary, #b4b4bc);
+  cursor: default;
+  user-select: none;
+}
+
+.kmx-vt-hint {
+  font-size: 10px;
+  color: var(--ks-text-muted, #71717a);
+  font-variant-numeric: tabular-nums;
+}
+
+.kmx-vt-control-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.kmx-vt-slider-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  height: 22px;
+}
+
+.kmx-vt-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 3px;
+  border-radius: 2px;
+  outline: none;
+  cursor: pointer;
+  background: linear-gradient(
+    to right,
+    #e4e4e7 0%,
+    #e4e4e7 var(--kmx-vt-pct, 26.5%),
+    rgba(255, 255, 255, 0.16) var(--kmx-vt-pct, 26.5%),
+    rgba(255, 255, 255, 0.16) 100%
+  );
+}
+
+.kmx-vt-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 9px;
+  height: 15px;
+  border-radius: 3px;
+  background: #f4f4f5;
+  border: 1px solid rgba(0, 0, 0, 0.45);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+  cursor: ew-resize;
+  transition: transform 80ms ease, background-color 80ms ease;
+}
+
+.kmx-vt-slider::-webkit-slider-thumb:hover {
+  background: #ffffff;
+  transform: scale(1.08);
+}
+
+.kmx-vt-numbox {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  height: 24px;
+  background: var(--ks-bg-input, #111114);
+  border: 1px solid var(--ks-border-control, rgba(255, 255, 255, 0.14));
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.kmx-vt-numbox:focus-within {
+  border-color: var(--ks-accent, #3b82f6);
+}
+
+.kmx-vt-input {
+  width: 44px;
+  height: 100%;
+  padding: 0 2px 0 6px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--ks-text-primary, #f4f4f5);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  user-select: text;
+}
+
+.kmx-vt-unit {
+  padding-right: 5px;
+  font-size: 10.5px;
+  color: var(--ks-text-secondary, #a1a1aa);
+  user-select: none;
+}
+
+.kmx-vt-stepper {
+  display: flex;
+  flex-direction: column;
+  width: 16px;
+  height: 100%;
+  border-left: 1px solid var(--ks-border-subtle, rgba(255, 255, 255, 0.08));
+  background: var(--ks-bg-panel-alt, #1f1f23);
+}
+
+.kmx-vt-step-btn {
+  flex: 1 1 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  color: var(--ks-text-secondary, #a1a1aa);
+  cursor: pointer;
+  line-height: 1;
+}
+
+.kmx-vt-step-btn:hover {
+  background: var(--ks-bg-hover, rgba(255, 255, 255, 0.1));
+  color: #ffffff;
+}
+
+.kmx-vt-step-btn + .kmx-vt-step-btn {
+  border-top: 1px solid var(--ks-border-subtle, rgba(255, 255, 255, 0.08));
+}
+
+/* Rock-solid Live Preview video scaling clipped cleanly inside the canvas frame */
+[data-preview-canvas-frame="true"][data-kmx-video-scaled="true"] > video {
+  transform: scale(var(--kmx-video-scale, 1)) translateZ(0) !important;
+  transform-origin: center center !important;
+}
+

@@ -646,23 +646,57 @@ function convertStraightRgbaToYuva420p(rgba, width, height) {
   return out;
 }
 
-function computeEvenFitBox(srcW, srcH, targetW, targetH) {
-  const sw = Number(srcW) || targetW;
-  const sh = Number(srcH) || targetH;
-  if (sw === targetW && sh === targetH) {
-    return { needsScale: false, fitW: targetW, fitH: targetH, padX: 0, padY: 0 };
+function clampEvenInBounds(val, maxVal) {
+  const maxLim = Math.max(2, Math.floor(maxVal));
+  const maxEven = Math.max(2, Math.floor(maxLim / 2) * 2);
+  const rounded = Math.round(val / 2) * 2;
+  return Math.max(2, Math.min(maxEven, rounded));
+}
+
+function computeEvenFitBox(srcW, srcH, targetW, targetH, videoScalePct = 100) {
+  const tw = Math.max(2, Math.floor(Number(targetW) / 2) * 2);
+  const th = Math.max(2, Math.floor(Number(targetH) / 2) * 2);
+  const sw = Number(srcW) > 0 ? Math.round(Number(srcW)) : tw;
+  const sh = Number(srcH) > 0 ? Math.round(Number(srcH)) : th;
+  const rawPct = Number(videoScalePct);
+  const pct = Number.isFinite(rawPct) && rawPct > 0 ? Math.max(10, Math.min(400, Math.round(rawPct))) : 100;
+  const userScale = pct / 100;
+  if (Math.abs(userScale - 1) < 0.001 && sw === tw && sh === th) {
+    return {
+      needsCrop: false,
+      cropW: sw,
+      cropH: sh,
+      cropX: 0,
+      cropY: 0,
+      needsScale: false,
+      fitW: tw,
+      fitH: th,
+      needsPad: false,
+      padX: 0,
+      padY: 0
+    };
   }
-  const scale = Math.min(targetW / sw, targetH / sh);
-  let fitW = Math.max(2, Math.round((sw * scale) / 2) * 2);
-  let fitH = Math.max(2, Math.round((sh * scale) / 2) * 2);
-  if (fitW > targetW) fitW = targetW;
-  if (fitH > targetH) fitH = targetH;
+  const baseScale = Math.min(tw / sw, th / sh);
+  const effScale = baseScale * userScale;
+  const idealW = sw * effScale;
+  const idealH = sh * effScale;
+  const needsCropX = idealW > tw + 0.5;
+  const needsCropY = idealH > th + 0.5;
+  const cropW = needsCropX ? clampEvenInBounds(tw / effScale, sw) : sw;
+  const cropH = needsCropY ? clampEvenInBounds(th / effScale, sh) : sh;
+  const cropX = needsCropX ? Math.max(0, Math.min(sw - cropW, Math.floor((sw - cropW) / 4) * 2)) : 0;
+  const cropY = needsCropY ? Math.max(0, Math.min(sh - cropH, Math.floor((sh - cropH) / 4) * 2)) : 0;
+  const needsCrop = cropW < sw || cropH < sh;
+  let fitW = needsCropX ? tw : clampEvenInBounds(cropW * effScale, tw);
+  let fitH = needsCropY ? th : clampEvenInBounds(cropH * effScale, th);
   // Snap near-exact aspect ratio (within 2px) cleanly to full target frame
-  if (Math.abs(targetW - fitW) <= 2) fitW = targetW;
-  if (Math.abs(targetH - fitH) <= 2) fitH = targetH;
-  const padX = Math.max(0, Math.floor((targetW - fitW) / 4) * 2);
-  const padY = Math.max(0, Math.floor((targetH - fitH) / 4) * 2);
-  return { needsScale: true, fitW, fitH, padX, padY };
+  if (Math.abs(tw - fitW) <= 2) fitW = tw;
+  if (Math.abs(th - fitH) <= 2) fitH = th;
+  const needsPad = fitW < tw || fitH < th;
+  const padX = needsPad ? Math.max(0, Math.min(tw - fitW, Math.floor((tw - fitW) / 4) * 2)) : 0;
+  const padY = needsPad ? Math.max(0, Math.min(th - fitH, Math.floor((th - fitH) / 4) * 2)) : 0;
+  const needsScale = fitW !== cropW || fitH !== cropH;
+  return { needsCrop, cropW, cropH, cropX, cropY, needsScale, fitW, fitH, needsPad, padX, padY };
 }
 
 function waitForDrainOrExit(stream, proc) {
@@ -722,6 +756,7 @@ export async function prepareSkiaVideoPlan({
   visualSource = "",
   visualWidth = 0,
   visualHeight = 0,
+  videoScalePct = null,
   scaleFilter = "",
   useBg = false,
   bgOffset = 0,
@@ -898,14 +933,19 @@ export async function prepareSkiaVideoPlan({
     const ffBlend = !isAlpha && FFMPEG_BLEND_MODES[activeBm] ? FFMPEG_BLEND_MODES[activeBm] : null;
 
     if (useCuda && !ffBlend) {
-      const fit = computeEvenFitBox(visualWidth, visualHeight, W, H);
+      const effScalePct = Number(videoScalePct ?? subtitleStyle?.karamax?.basic?.videoScalePct ?? 100) || 100;
+      const fit = computeEvenFitBox(visualWidth, visualHeight, W, H, effScalePct);
       const cudaColorParams = "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709";
-      const bgStages = ["setsar=1", "format=yuv420p", cudaColorParams, "hwupload_cuda"];
+      const bgStages = [];
+      if (fit.needsCrop) {
+        bgStages.push(`crop=${fit.cropW}:${fit.cropH}:${fit.cropX}:${fit.cropY}`);
+      }
+      bgStages.push("setsar=1", "format=yuv420p", cudaColorParams, "hwupload_cuda");
       if (fit.needsScale) {
         bgStages.push(`scale_cuda=${fit.fitW}:${fit.fitH}:format=yuv420p`, "setsar=1");
-        if (fit.fitW < W || fit.fitH < H) {
-          bgStages.push(`pad_cuda=${W}:${H}:${fit.padX}:${fit.padY}:color=black`, "setsar=1");
-        }
+      }
+      if (fit.needsPad) {
+        bgStages.push(`pad_cuda=${W}:${H}:${fit.padX}:${fit.padY}:color=black`, "setsar=1");
       }
       bgStages.push(`fps=${outFps}`);
       return {

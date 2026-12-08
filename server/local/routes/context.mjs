@@ -51,12 +51,14 @@ function createServerContext(options) {
     process.env.KARASTUDIO_USER_DATA = dataRoot;
   }
   function normalizeStemFormat(raw) {
-    return String(raw || "").trim().toLowerCase() === "flac" ? "flac" : "wav";
+    const v = String(raw || "").trim().toLowerCase();
+    if (v === "wav") return "wav";
+    return "flac";
   }
   function normalizeCommercialCtcEngine(raw) {
-    const v = String(raw || "auto").trim().toLowerCase();
+    const v = String(raw || "wav2vec2_vi").trim().toLowerCase();
     if (v === "wav2vec2_vi" || v === "wav2vec2_en" || v === "qwen3_global" || v === "auto") return v;
-    return "auto";
+    return "wav2vec2_vi";
   }
   function normalizeCommercialWhisperModel(raw) {
     const v = String(raw || "large-v3-turbo").trim().toLowerCase();
@@ -181,11 +183,11 @@ function createServerContext(options) {
     const defaults = {
       exportDir: defaultExportDir,
       whisperModel: "large-v3-turbo",
-      ctcEngine: "auto",
-      vocalEngine: "auto",
+      ctcEngine: "wav2vec2_vi",
+      vocalEngine: "roformer",
       ktvLeadMs: 15,
       enableDryVocal: true,
-      stemFormat: "wav",
+      stemFormat: "flac",
       enableCtcPhraseSpotter: true,
       useGeminiAudio: false,
       geminiMode: "rescue",

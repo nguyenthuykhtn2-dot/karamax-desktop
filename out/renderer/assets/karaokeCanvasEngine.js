@@ -1073,7 +1073,12 @@ function drawBackgroundLayer(ctx, width, height, opts) {
   const { w: sw, h: sh } = getSourceDimensions(opts.bgSource);
   if (sw <= 0 || sh <= 0) return;
   const fit = opts.bgFit === "contain" ? "contain" : "cover";
-  const scale = fit === "contain" ? Math.min(width / sw, height / sh) : Math.max(width / sw, height / sh);
+  const rawScalePct = Number(opts.videoScalePct);
+  const userScale = Number.isFinite(rawScalePct) && rawScalePct > 0
+    ? Math.max(10, Math.min(400, rawScalePct)) / 100
+    : 1;
+  const baseScale = fit === "contain" ? Math.min(width / sw, height / sh) : Math.max(width / sw, height / sh);
+  const scale = baseScale * userScale;
   const dw = sw * scale;
   const dh = sh * scale;
   const dx = (width - dw) * 0.5;
@@ -3567,7 +3572,10 @@ export function drawKaraokeFrame(ctx, state = {}, t = 0, width = 1920, height = 
   if ("filter" in ctx) ctx.filter = "none";
 
   // 1. Background / Chroma Key / Alpha clear
-  drawBackgroundLayer(ctx, W, H, opts);
+  const bgOpts = opts.videoScalePct !== undefined
+    ? opts
+    : { ...opts, videoScalePct: style?.karamax?.basic?.videoScalePct ?? 100 };
+  drawBackgroundLayer(ctx, W, H, bgOpts);
 
   // 2. Audio spectrum bars
   const activeWave = opts.waveform || (state.instrumentalWaveform?.length ? state.instrumentalWaveform : state.masterWaveform);

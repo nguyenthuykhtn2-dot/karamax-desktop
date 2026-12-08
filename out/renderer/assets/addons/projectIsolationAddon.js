@@ -45,6 +45,51 @@ const AI_ISOLATED_KEYS = [
   "enableSelfCorrection"
 ];
 
+// Recommended commercial VN default Engine settings for fresh installs & new projects
+const KARAMAX_DEFAULT_AI_CONFIG = {
+  useGeminiAudio: false,
+  useElevenLabsScribe: false,
+  vocalEngine: "roformer",
+  enableDryVocal: true,
+  stemFormat: "flac",
+  whisperModel: "large-v3-turbo",
+  enableCtcPhraseSpotter: true,
+  enableForcedAlign: true,
+  ctcEngine: "wav2vec2_vi",
+  ktvLeadMs: 15,
+  parallelPipelineEnabled: true
+};
+
+const SCREEN_LAYOUT_BASIC_KEYS = [
+  "screenPreset",
+  "pixelAspectRatio",
+  "screenWidth",
+  "screenHeight",
+  "videoScalePct"
+];
+
+function extractPreservedScreenBasic(styleObj) {
+  const b = styleObj?.karamax?.basic;
+  if (!b || typeof b !== "object") return null;
+  const out = {};
+  let hasCustom = false;
+  for (const k of SCREEN_LAYOUT_BASIC_KEYS) {
+    if (b[k] !== undefined) {
+      out[k] = b[k];
+      if (
+        (k === "screenPreset" && b[k] !== "auto") ||
+        (k === "pixelAspectRatio" && b[k] !== "square") ||
+        (k === "screenWidth" && Number(b[k]) > 0) ||
+        (k === "screenHeight" && Number(b[k]) > 0) ||
+        (k === "videoScalePct" && Number(b[k]) > 0 && Number(b[k]) !== 100)
+      ) {
+        hasCustom = true;
+      }
+    }
+  }
+  return hasCustom ? out : null;
+}
+
 function deepClone(val) {
   if (val === null || val === undefined || typeof val !== "object") return val;
   try {
@@ -190,7 +235,15 @@ function initProjectIsolation() {
 
   const initSt = useStudioStore.getState();
   const baselineDefaults = snapshotFromLiveState(initSt, null);
+  baselineDefaults.aiConfig = {
+    ...(baselineDefaults.aiConfig || {}),
+    ...deepClone(KARAMAX_DEFAULT_AI_CONFIG)
+  };
   const byProject = loadLocalMap();
+  const isFreshIsolationStore = Object.keys(byProject).length === 0;
+  if (isFreshIsolationStore) {
+    useStudioStore.setState(deepClone(KARAMAX_DEFAULT_AI_CONFIG));
+  }
 
   let isRestoring = false;
   let persistTimer = null;
@@ -364,9 +417,23 @@ function initProjectIsolation() {
       const newId = after.activeProjectId;
       if (newId) {
         if (hadDefaultTpl) {
-          // Capture the defaultTemplate's settings ONLY for this newly created project
-          byProject[newId] = snapshotFromLiveState(after, null);
-          byProject[newId].savedFilePath = null;
+          // Capture the defaultTemplate's settings ONLY for this newly created project,
+          // while ensuring any AI engine fields not explicitly saved in the template start from Karamax defaults
+          const tplSettings = before.defaultTemplate?.settings || {};
+          const tplSnap = snapshotFromLiveState(after, null);
+          const mergedAi = {
+            ...deepClone(baselineDefaults.aiConfig),
+            ...(tplSnap.aiConfig || {})
+          };
+          for (const k of Object.keys(KARAMAX_DEFAULT_AI_CONFIG)) {
+            if (tplSettings[k] === undefined) {
+              mergedAi[k] = KARAMAX_DEFAULT_AI_CONFIG[k];
+            }
+          }
+          tplSnap.aiConfig = mergedAi;
+          tplSnap.savedFilePath = null;
+          byProject[newId] = tplSnap;
+          applyIsolatedSnapshotToLive(newId, byProject[newId]);
           // Clear any old song title that may have been carried by defaultTemplate
           deepCloneActiveSubtitleStyleInStore({ introCardTitle: "" });
           schedulePersist();
@@ -428,6 +495,7 @@ function initProjectIsolation() {
       const pid = before.activeProjectId;
       ensureBaselineForAllOtherProjects(before, pid);
       const preservedTitle = String(before.subtitleStyle?.introCardTitle || "").trim() || resolveSongFallbackTitle(before);
+      const preservedScreenBasic = extractPreservedScreenBasic(before.subtitleStyle);
       const cleanBase = buildCleanPresetResetStyle(before.subtitleStyle, preservedTitle);
       // Reset live subtitleStyle cleanly BEFORE running orig.applyPreset so ZERO effects
       // (transformEnabled, gradientOverlay, twist transitions, current-rows, stroke2/3, introCard)
@@ -444,6 +512,9 @@ function initProjectIsolation() {
       stripLegacyNestedStyleBlocks(finalStyle);
       delete finalStyle.karamax;
       delete finalStyle.actorStyles;
+      if (preservedScreenBasic) {
+        finalStyle.karamax = { basic: preservedScreenBasic };
+      }
       finalStyle.showIntroCard = false;
       finalStyle.introCardTitle = preservedTitle;
       isRestoring = true;

@@ -6315,12 +6315,14 @@ function createServerContext(options) {
     process.env.KARASTUDIO_USER_DATA = dataRoot;
   }
   function normalizeStemFormat(raw) {
-    return String(raw || "").trim().toLowerCase() === "flac" ? "flac" : "wav";
+    const v = String(raw || "").trim().toLowerCase();
+    if (v === "wav") return "wav";
+    return "flac";
   }
   function normalizeCommercialCtcEngine(raw) {
-    const v = String(raw || "auto").trim().toLowerCase();
+    const v = String(raw || "wav2vec2_vi").trim().toLowerCase();
     if (v === "wav2vec2_vi" || v === "wav2vec2_en" || v === "qwen3_global" || v === "auto") return v;
-    return "auto";
+    return "wav2vec2_vi";
   }
   function normalizeCommercialWhisperModel(raw) {
     const v = String(raw || "large-v3-turbo").trim().toLowerCase();
@@ -6445,11 +6447,11 @@ function createServerContext(options) {
     const defaults = {
       exportDir: defaultExportDir,
       whisperModel: "large-v3-turbo",
-      ctcEngine: "auto",
-      vocalEngine: "auto",
+      ctcEngine: "wav2vec2_vi",
+      vocalEngine: "roformer",
       ktvLeadMs: 15,
       enableDryVocal: true,
-      stemFormat: "wav",
+      stemFormat: "flac",
       enableCtcPhraseSpotter: true,
       useGeminiAudio: false,
       geminiMode: "rescue",
@@ -10658,6 +10660,7 @@ function createDefaultKaramaxBasic(base) {
     pixelAspectRatio: "square",
     screenWidth: 0,
     screenHeight: 0,
+    videoScalePct: 100,
     layoutMode: base?.wipeStyle === "center-zoom" ? "one-row" : isCenter ? "center" : "two-rows",
     row1Align: isCenter ? "center" : "left",
     row1OffsetX: 0,
@@ -12522,6 +12525,82 @@ function parseFfmpegTimeToSec(line) {
   if (!m) return null;
   return parseInt(m[1], 10) * 3600 + parseInt(m[2], 10) * 60 + parseFloat(m[3]);
 }
+function clampEvenBound(val, maxVal) {
+  const maxLim = Math.max(2, Math.floor(maxVal));
+  const maxEven = Math.max(2, Math.floor(maxLim / 2) * 2);
+  const rounded = Math.round(val / 2) * 2;
+  return Math.max(2, Math.min(maxEven, rounded));
+}
+function normalizeVideoScalePct(raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 100;
+  return Math.max(10, Math.min(400, Math.round(n)));
+}
+function computeScaledVideoBox(srcW, srcH, targetW, targetH, videoScalePct = 100) {
+  const tw = Math.max(2, Math.floor(Number(targetW) / 2) * 2);
+  const th = Math.max(2, Math.floor(Number(targetH) / 2) * 2);
+  const sw = Number(srcW) > 0 ? Math.round(Number(srcW)) : tw;
+  const sh = Number(srcH) > 0 ? Math.round(Number(srcH)) : th;
+  const pct = normalizeVideoScalePct(videoScalePct);
+  const userScale = pct / 100;
+  const isIdentityScale = Math.abs(userScale - 1) < 1e-3;
+  if (isIdentityScale && sw === tw && sh === th) {
+    return {
+      needsCrop: false,
+      cropW: sw,
+      cropH: sh,
+      cropX: 0,
+      cropY: 0,
+      needsScale: false,
+      fitW: tw,
+      fitH: th,
+      needsPad: false,
+      padX: 0,
+      padY: 0
+    };
+  }
+  const baseScale = Math.min(tw / sw, th / sh);
+  const effScale = baseScale * userScale;
+  const idealW = sw * effScale;
+  const idealH = sh * effScale;
+  const needsCropX = idealW > tw + 0.5;
+  const needsCropY = idealH > th + 0.5;
+  const cropW = needsCropX ? clampEvenBound(tw / effScale, sw) : sw;
+  const cropH = needsCropY ? clampEvenBound(th / effScale, sh) : sh;
+  const cropX = needsCropX ? Math.max(0, Math.min(sw - cropW, Math.floor((sw - cropW) / 4) * 2)) : 0;
+  const cropY = needsCropY ? Math.max(0, Math.min(sh - cropH, Math.floor((sh - cropH) / 4) * 2)) : 0;
+  const needsCrop = cropW < sw || cropH < sh;
+  let fitW = needsCropX ? tw : clampEvenBound(cropW * effScale, tw);
+  let fitH = needsCropY ? th : clampEvenBound(cropH * effScale, th);
+  if (Math.abs(tw - fitW) <= 2) fitW = tw;
+  if (Math.abs(th - fitH) <= 2) fitH = th;
+  const needsPad = fitW < tw || fitH < th;
+  const padX = needsPad ? Math.max(0, Math.min(tw - fitW, Math.floor((tw - fitW) / 4) * 2)) : 0;
+  const padY = needsPad ? Math.max(0, Math.min(th - fitH, Math.floor((th - fitH) / 4) * 2)) : 0;
+  const needsScale = fitW !== cropW || fitH !== cropH;
+  return { needsCrop, cropW, cropH, cropX, cropY, needsScale, fitW, fitH, needsPad, padX, padY };
+}
+function buildCpuVideoScaleFilter(srcW, srcH, targetW, targetH, videoScalePct = 100) {
+  const pct = normalizeVideoScalePct(videoScalePct);
+  const hasDims = Number(srcW) > 0 && Number(srcH) > 0;
+  if (!hasDims && pct === 100) {
+    return `scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=${targetW}:${targetH}:(ow-iw)/2:(oh-ih)/2,setsar=1`;
+  }
+  const box = computeScaledVideoBox(hasDims ? srcW : targetW, hasDims ? srcH : targetH, targetW, targetH, pct);
+  const stages = [];
+  if (box.needsCrop) {
+    stages.push(`crop=${box.cropW}:${box.cropH}:${box.cropX}:${box.cropY}`);
+  }
+  if (box.needsScale) {
+    const flags = pct !== 100 ? "bicubic" : "fast_bilinear";
+    stages.push(`scale=${box.fitW}:${box.fitH}:flags=${flags}`);
+  }
+  if (box.needsPad) {
+    stages.push(`pad=${targetW}:${targetH}:${box.padX}:${box.padY}:color=black`);
+  }
+  stages.push("setsar=1");
+  return stages.join(",");
+}
 function runFfmpegEncode(args, cwd, totalDurationSec, registerProcess, onProgress, jobId) {
   return new Promise((resolve, reject) => {
     const proc = registerProcess(spawn6("ffmpeg", args, { cwd, windowsHide: true }), jobId);
@@ -12635,8 +12714,8 @@ async function renderKaraokeVideo(req, ctx) {
         targetBufSize = "12M";
       }
     }
-    const needsScale = hasVisualVideo && !(visualMeta.width === targetW && visualMeta.height === targetH);
-    const scaleFilter = needsScale ? `scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=${targetW}:${targetH}:(ow-iw)/2:(oh-ih)/2,setsar=1` : hasVisualVideo ? "setsar=1" : "";
+    const videoScalePct = normalizeVideoScalePct(req.subtitleStyle?.karamax?.basic?.videoScalePct);
+    const scaleFilter = hasVisualVideo ? buildCpuVideoScaleFilter(visualMeta.width, visualMeta.height, targetW, targetH, videoScalePct) : "";
     const outFps = Number(req.fps) > 0 ? Number(req.fps) : Math.round(visualMeta.fps || 30) || 30;
     const runtimeRoot = ctx.unpackedRoot || ctx.projectRoot;
     const safeCwd = ctx.safeCwd || runtimeRoot;
@@ -12703,6 +12782,7 @@ async function renderKaraokeVideo(req, ctx) {
       visualSource: effectiveVisualSource,
       visualWidth: visualMeta.width || targetW,
       visualHeight: visualMeta.height || targetH,
+      videoScalePct,
       scaleFilter,
       useBg,
       bgOffset: Number(req.backgroundVideoOffset) || 0,
@@ -13467,7 +13547,7 @@ function createAiLocalRouter(ctx) {
       const sessionDir = path82.join(ctx.tempDir, sessionId);
       fs73.mkdirSync(sessionDir, { recursive: true });
       const enableDryVocal = req.body?.enableDryVocal !== void 0 ? Boolean(req.body.enableDryVocal) : cfg.enableDryVocal !== false;
-      const effectiveVocalEngine = req.body?.vocalEngine || cfg.vocalEngine || "auto";
+      const effectiveVocalEngine = req.body?.vocalEngine || cfg.vocalEngine || "roformer";
       const effectiveStemFormat = ctx.normalizeStemFormat(req.body?.stemFormat ?? cfg.stemFormat);
       ctx.updateJobProgress(jobId, {
         separateProgress: 6,
@@ -14617,7 +14697,7 @@ function createCloudAlignRouter(ctx) {
           mashupTitlesText: String(body.mashupTitlesText || ""),
           enableForcedAlign: body.enableForcedAlign !== false,
           ktvLeadMs: effectiveKtvLeadMs,
-          ctcEngine: body.ctcEngine || cfg.ctcEngine || "auto",
+          ctcEngine: body.ctcEngine || cfg.ctcEngine || "wav2vec2_vi",
           whisperModel: body.whisperModel || cfg.whisperModel || "large-v3-turbo",
           smartFuseCustomLyrics: body.smartFuseCustomLyrics !== void 0 ? Boolean(body.smartFuseCustomLyrics) : cfg.smartFuseCustomLyrics !== false,
           language: body.language || "auto"

@@ -261,6 +261,11 @@ export async function exportKaraokeCanvasStream({
 
   // Preload optional watermark & custom countdown images once across cascade retries
   const style = state?.style || state?.subtitleStyle || {};
+  const rawVideoScalePct = Number(style?.karamax?.basic?.videoScalePct ?? audioOpts?.videoScalePct);
+  const videoScalePct = Number.isFinite(rawVideoScalePct) && rawVideoScalePct > 0
+    ? Math.max(10, Math.min(400, Math.round(rawVideoScalePct)))
+    : 100;
+  const resolvedBgFit = audioOpts?.bgFit || "contain";
   const decor = style?.karamax?.decoration || {};
   const wmUrl = decor.watermarkImagePath
     ? `${baseUrl}/api/media/stream?path=${encodeURIComponent(decor.watermarkImagePath)}`
@@ -368,6 +373,8 @@ export async function exportKaraokeCanvasStream({
             alphaCodec: resolvedAlphaCodec,
             chromaKeyHex: hasChroma ? chromaKeyHex : null,
             frameFormat,
+            bgFit: resolvedBgFit,
+            videoScalePct,
             ...audioOpts
           },
           signal
@@ -453,7 +460,8 @@ export async function exportKaraokeCanvasStream({
             alphaMode: isAlpha,
             chromaKeyHex: hasChroma ? chromaKeyHex : null,
             bgSource,
-            bgFit: audioOpts?.bgFit || "cover",
+            bgFit: resolvedBgFit,
+            videoScalePct,
             isExport: true,
             fps: rate,
             durationSec: dur,

@@ -59,7 +59,7 @@ export function createAiLocalRouter(ctx) {
       const sessionDir = path8.join(ctx.tempDir, sessionId);
       fs7.mkdirSync(sessionDir, { recursive: true });
       const enableDryVocal = req.body?.enableDryVocal !== void 0 ? Boolean(req.body.enableDryVocal) : cfg.enableDryVocal !== false;
-      const effectiveVocalEngine = req.body?.vocalEngine || cfg.vocalEngine || "auto";
+      const effectiveVocalEngine = req.body?.vocalEngine || cfg.vocalEngine || "roformer";
       const effectiveStemFormat = ctx.normalizeStemFormat(req.body?.stemFormat ?? cfg.stemFormat);
       ctx.updateJobProgress(jobId, {
         separateProgress: 6,

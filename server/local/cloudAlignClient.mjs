@@ -269,7 +269,7 @@ export function createCloudAlignRouter(ctx) {
           mashupTitlesText: String(body.mashupTitlesText || ""),
           enableForcedAlign: body.enableForcedAlign !== false,
           ktvLeadMs: effectiveKtvLeadMs,
-          ctcEngine: body.ctcEngine || cfg.ctcEngine || "auto",
+          ctcEngine: body.ctcEngine || cfg.ctcEngine || "wav2vec2_vi",
           whisperModel: body.whisperModel || cfg.whisperModel || "large-v3-turbo",
           smartFuseCustomLyrics: body.smartFuseCustomLyrics !== void 0 ? Boolean(body.smartFuseCustomLyrics) : cfg.smartFuseCustomLyrics !== false,
           language: body.language || "auto"

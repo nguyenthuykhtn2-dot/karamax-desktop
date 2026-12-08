@@ -33,27 +33,68 @@ function probeFileHasAudioStream(filePath) {
   }
 }
 
-function probeFileHasVideoStream(filePath) {
-  if (!filePath || !fs.existsSync(filePath)) return false;
+function probeVideoStreamMeta(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) return { hasVideo: false, width: 0, height: 0 };
   try {
     const res = spawnSync(
       "ffprobe",
       ["-v", "error", "-select_streams", "v", "-show_entries", "stream=codec_type,width,height:stream_disposition=attached_pic", "-of", "json", filePath],
       { encoding: "utf8", timeout: 5000, windowsHide: true }
     );
-    if (res.status !== 0) return false;
+    if (res.status !== 0) return { hasVideo: false, width: 0, height: 0 };
     const parsed = JSON.parse(String(res.stdout || "{}"));
     const streams = Array.isArray(parsed?.streams) ? parsed.streams : [];
-    return streams.some(
+    const found = streams.find(
       (s) =>
         s.codec_type === "video" &&
         !(s.disposition && Number(s.disposition.attached_pic) === 1) &&
         Number(s.width) > 0 &&
         Number(s.height) > 0
     );
+    if (!found) return { hasVideo: false, width: 0, height: 0 };
+    return { hasVideo: true, width: Number(found.width), height: Number(found.height) };
   } catch {
-    return false;
+    return { hasVideo: false, width: 0, height: 0 };
   }
+}
+
+function buildFastPathBgFilter(srcW, srcH, targetW, targetH, bgFitMode, videoScalePct) {
+  const pctRaw = Number(videoScalePct);
+  const pct = Number.isFinite(pctRaw) && pctRaw > 0 ? Math.max(10, Math.min(400, Math.round(pctRaw))) : 100;
+  const userScale = pct / 100;
+  const isContain = bgFitMode !== "cover";
+  const sw = Number(srcW) > 0 ? Math.round(Number(srcW)) : targetW;
+  const sh = Number(srcH) > 0 ? Math.round(Number(srcH)) : targetH;
+  if (Math.abs(userScale - 1) < 0.001) {
+    return isContain
+      ? `scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease,pad=${targetW}:${targetH}:(ow-iw)/2:(oh-ih)/2`
+      : `scale=${targetW}:${targetH}:force_original_aspect_ratio=increase,crop=${targetW}:${targetH}`;
+  }
+  const baseScale = isContain ? Math.min(targetW / sw, targetH / sh) : Math.max(targetW / sw, targetH / sh);
+  const effScale = baseScale * userScale;
+  const clampEven = (val, maxLim) => {
+    const m = Math.max(2, Math.floor(maxLim / 2) * 2);
+    return Math.max(2, Math.min(m, Math.round(val / 2) * 2));
+  };
+  const needsCropX = sw * effScale > targetW + 0.5;
+  const needsCropY = sh * effScale > targetH + 0.5;
+  const cropW = needsCropX ? clampEven(targetW / effScale, sw) : sw;
+  const cropH = needsCropY ? clampEven(targetH / effScale, sh) : sh;
+  const cropX = needsCropX ? Math.max(0, Math.min(sw - cropW, Math.floor((sw - cropW) / 4) * 2)) : 0;
+  const cropY = needsCropY ? Math.max(0, Math.min(sh - cropH, Math.floor((sh - cropH) / 4) * 2)) : 0;
+  let fitW = needsCropX ? targetW : clampEven(cropW * effScale, targetW);
+  let fitH = needsCropY ? targetH : clampEven(cropH * effScale, targetH);
+  if (Math.abs(targetW - fitW) <= 2) fitW = targetW;
+  if (Math.abs(targetH - fitH) <= 2) fitH = targetH;
+  const stages = [];
+  if (cropW < sw || cropH < sh) stages.push(`crop=${cropW}:${cropH}:${cropX}:${cropY}`);
+  if (fitW !== cropW || fitH !== cropH) stages.push(`scale=${fitW}:${fitH}:flags=bicubic`);
+  if (fitW < targetW || fitH < targetH) {
+    const padX = Math.max(0, Math.min(targetW - fitW, Math.floor((targetW - fitW) / 4) * 2));
+    const padY = Math.max(0, Math.min(targetH - fitH, Math.floor((targetH - fitH) / 4) * 2));
+    stages.push(`pad=${targetW}:${targetH}:${padX}:${padY}:color=black`);
+  }
+  return stages.length > 0 ? stages.join(",") : "null";
 }
 
 const DEFAULT_LOUDNESS_PRESETS = {
@@ -802,8 +843,8 @@ export function createStreamExportRouter(ctx = {}) {
         }
         // Input 0: transparent PNG overlay stream from Canvas
         inputArgs.push("-f", "image2pipe", "-framerate", String(fps), "-vcodec", "png", "-i", "pipe:0");
-        const visualHasVideo = probeFileHasVideoStream(visualSource);
-        if (visualHasVideo) {
+        const visualMeta = probeVideoStreamMeta(visualSource);
+        if (visualMeta.hasVideo) {
           // Input 1: base background video decoded natively by FFmpeg
           const bgIdx = nextInputIdx++;
           if (useBg) {
@@ -814,9 +855,16 @@ export function createStreamExportRouter(ctx = {}) {
           }
           inputArgs.push("-i", visualSource);
 
-          const bgFit = body.bgFit === "contain"
-            ? `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2`
-            : `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height}`;
+          const bgFitMode = body.bgFit === "cover" ? "cover" : "contain";
+          const videoScalePct = body.videoScalePct ?? body.subtitleStyle?.karamax?.basic?.videoScalePct ?? 100;
+          const bgFit = buildFastPathBgFilter(
+            visualMeta.width,
+            visualMeta.height,
+            width,
+            height,
+            bgFitMode,
+            videoScalePct
+          );
           filterParts.push(`[${bgIdx}:v]${bgFit},fps=${fps},setsar=1,format=rgba[bg]`);
         } else {
           const durSafe = Math.max(1, Number(durationSec) || 180).toFixed(3);

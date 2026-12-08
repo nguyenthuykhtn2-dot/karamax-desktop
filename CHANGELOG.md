@@ -4,6 +4,15 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.5.8] - 2026-12-08 (Thanh Tỷ Lệ Biến Đổi Video, Gọn Tab Xuất Tệp & Cấu Hình Engine Mặc Định VN Pro)
+
+### Tính năng & Cải tiến
+- **Thanh Tỷ lệ biến đổi video (Biến đổi ▸ Tỷ lệ)**: thêm thanh trượt phóng to/thu nhỏ 10%–400% dưới Màn hình (Screen), đồng bộ 1:1 giữa xem trước trực tiếp và xuất video FFmpeg/Skia/WebCodecs.
+- **Gọn tab Xuất tệp bằng hộp thoại xổ xuống**: gộp Xuất Video, Xuất sang CapCut PC và Xuất Âm thanh rời vào danh sách chọn chức năng ở đầu tab, loại bỏ cuộn dọc rườm rà.
+- **Cấu hình Engine mặc định chuẩn VN Pro**: khi cài mới hoặc tạo dự án mới tự bật sẵn Stem Studio HD (GPU), Khử vang, FLAC Lossless, Voice VN Pro, Dò/Căn chỉnh CTC và Sync VN Pro (15ms).
+
+---
+
 ## [1.5.7] - 2026-12-08 (Tách Biệt 100% Hiệu Ứng Giữa Các Mẫu & Tinh Gọn Menu Tệp)
 
 ### Sửa lỗi

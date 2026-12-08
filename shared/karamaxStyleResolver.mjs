@@ -6,6 +6,7 @@ function createDefaultKaramaxBasic(base) {
     pixelAspectRatio: "square",
     screenWidth: 0,
     screenHeight: 0,
+    videoScalePct: 100,
     layoutMode: base?.wipeStyle === "center-zoom" ? "one-row" : isCenter ? "center" : "two-rows",
     row1Align: isCenter ? "center" : "left",
     row1OffsetX: 0,

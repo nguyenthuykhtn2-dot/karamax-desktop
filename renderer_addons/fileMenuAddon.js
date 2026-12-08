@@ -320,6 +320,7 @@ function triggerOpenVideoExportPanel(nativeMenu) {
       const exportTab = tabs.find((b) => /Xuất tệp/i.test(b.textContent || ""));
       if (exportTab) {
         exportTab.click();
+        window.dispatchEvent(new CustomEvent("karastudio:focusVideoExport"));
         window.requestAnimationFrame(() => {
           const submitBtn = document.querySelector('[data-export-submit-btn="true"]');
           const scrollParent = submitBtn && submitBtn.closest(".overflow-y-auto");
