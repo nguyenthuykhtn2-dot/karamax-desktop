@@ -21,6 +21,25 @@ import { inferCloudAsrLanguageCode, resolveElevenLabsModel, transcribeWithEleven
 
 const MAX_CLOUD_REGION_SEC = 45;
 
+function enforceLocalFreeTrialGuard(ctx, res) {
+  const lic = ctx.licenseGuard?.verifyLocalLicense?.();
+  if (lic && !lic.isPro && lic.freeTrialExpired) {
+    const days = lic.freeTrialDays || 3;
+    const msg = `Tài khoản Miễn phí đã hết hạn dùng thử ${days} ngày. Vui lòng nâng cấp Karamax Pro để tiếp tục sử dụng.`;
+    res.status(402).json({
+      ok: false,
+      success: false,
+      code: "FREE_TRIAL_EXPIRED",
+      freeTrialExpired: true,
+      freeTrialDays: days,
+      error: msg,
+      message: msg
+    });
+    return true;
+  }
+  return false;
+}
+
 export function createCloudAlignRouter(ctx) {
   const router = Router();
   const sessionCache = createSessionLruCache();
@@ -31,6 +50,7 @@ export function createCloudAlignRouter(ctx) {
 
   // Main Full-Track AI Alignment (BYOK + Self-Verify OR Local Multilingual OR Karamax Cloud [NT 30K] CPU Pool)
   router.post(["/api/ai/lyrics-align", "/api/ai/gemini-lyrics"], async (req, res) => {
+    if (enforceLocalFreeTrialGuard(ctx, res)) return;
     req.setTimeout(9e5);
     res.setTimeout(9e5);
     const body = req.body || {};
@@ -197,6 +217,9 @@ export function createCloudAlignRouter(ctx) {
           songTitle: songHint
         }, { timeoutMs: 30_000 });
         stopActiveTicker();
+        if (!ppRes.ok && (ppRes.status === 401 || ppRes.status === 402 || ppRes.status === 429)) {
+          return res.status(ppRes.status).json(ppRes.data);
+        }
         const finalLines = ppRes.ok && Array.isArray(ppRes.data?.lyricsLines) && ppRes.data.lyricsLines.length > 0
           ? ppRes.data.lyricsLines
           : normalizeLyricsTimestamps(splitLongLyricLines(localOrByokLines, 7));
@@ -330,6 +353,7 @@ export function createCloudAlignRouter(ctx) {
   // Region & Section-Map Cloud Alignment Proxy (~40 KB Clipped Audio + BYOK Self-Verify + Fast Region Lane)
   const registerRegionProxy = (routePath, actionName, cloudEndpoint = "/v1/align/region") => {
     router.post(routePath, async (req, res) => {
+      if (enforceLocalFreeTrialGuard(ctx, res)) return;
       req.setTimeout(3e5);
       res.setTimeout(3e5);
       const body = req.body || {};

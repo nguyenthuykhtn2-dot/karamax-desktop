@@ -86,8 +86,17 @@ export const PRO_FEATURES = Object.freeze({
     label: "Lưu tệp dự án .ksproj chứa tính năng Pro",
     category: "project",
     removableForFreeExport: false
+  }),
+  free_trial_expired: Object.freeze({
+    id: "free_trial_expired",
+    label: "Đã hết hạn dùng thử miễn phí 3 ngày",
+    category: "trial",
+    removableForFreeExport: false
   })
 });
+
+export const FREE_TRIAL_DAYS = 3;
+export const FREE_AI_DAILY_LIMIT = 5;
 
 export const FREE_EXPORT_LIMITS = Object.freeze({
   maxResolution: "1080p",
@@ -95,6 +104,47 @@ export const FREE_EXPORT_LIMITS = Object.freeze({
   allowedFormats: Object.freeze(["mp4_h264", "mp4_hevc"]),
   requireKaramaxWatermark: true
 });
+
+export function getFreeTrialStatus({
+  createdAt = null,
+  freeTrialExpiresAt = null,
+  freeTrialDays = FREE_TRIAL_DAYS,
+  nowMs = Date.now()
+} = {}) {
+  const days = Math.max(0, Number(freeTrialDays) || 0);
+  if (days === 0 && !freeTrialExpiresAt) {
+    return {
+      freeTrialDays: 0,
+      freeTrialExpiresAt: null,
+      freeTrialDaysLeft: null,
+      freeTrialExpired: false
+    };
+  }
+  let expMs = freeTrialExpiresAt ? new Date(freeTrialExpiresAt).getTime() : NaN;
+  if (!Number.isFinite(expMs) && createdAt) {
+    const createdMs = new Date(createdAt).getTime();
+    if (Number.isFinite(createdMs)) {
+      expMs = createdMs + Math.max(1, days) * 86400_000;
+    }
+  }
+  if (!Number.isFinite(expMs)) {
+    return {
+      freeTrialDays: days || FREE_TRIAL_DAYS,
+      freeTrialExpiresAt: null,
+      freeTrialDaysLeft: days || FREE_TRIAL_DAYS,
+      freeTrialExpired: false
+    };
+  }
+  const remMs = expMs - nowMs;
+  const expired = remMs <= 0;
+  const daysLeft = expired ? 0 : Math.max(1, Math.ceil(remMs / 86400_000));
+  return {
+    freeTrialDays: days || FREE_TRIAL_DAYS,
+    freeTrialExpiresAt: new Date(expMs).toISOString(),
+    freeTrialDaysLeft: daysLeft,
+    freeTrialExpired: expired
+  };
+}
 
 export function isProPlanActive(plan, planExpiresAt = null, nowMs = Date.now()) {
   const p = String(plan || "free").toLowerCase();

@@ -97,14 +97,62 @@ var PRO_FEATURES = Object.freeze({
     label: "Lưu tệp dự án .ksproj chứa tính năng Pro",
     category: "project",
     removableForFreeExport: false
+  }),
+  free_trial_expired: Object.freeze({
+    id: "free_trial_expired",
+    label: "Đã hết hạn dùng thử miễn phí 3 ngày",
+    category: "trial",
+    removableForFreeExport: false
   })
 });
+var FREE_TRIAL_DAYS = 3;
+var FREE_AI_DAILY_LIMIT = 5;
 var FREE_EXPORT_LIMITS = Object.freeze({
   maxResolution: "1080p",
   maxFps: 30,
   allowedFormats: Object.freeze(["mp4_h264", "mp4_hevc"]),
   requireKaramaxWatermark: true
 });
+function getFreeTrialStatus({
+  createdAt = null,
+  freeTrialExpiresAt = null,
+  freeTrialDays = FREE_TRIAL_DAYS,
+  nowMs = Date.now()
+} = {}) {
+  const days = Math.max(0, Number(freeTrialDays) || 0);
+  if (days === 0 && !freeTrialExpiresAt) {
+    return {
+      freeTrialDays: 0,
+      freeTrialExpiresAt: null,
+      freeTrialDaysLeft: null,
+      freeTrialExpired: false
+    };
+  }
+  let expMs = freeTrialExpiresAt ? new Date(freeTrialExpiresAt).getTime() : NaN;
+  if (!Number.isFinite(expMs) && createdAt) {
+    const createdMs = new Date(createdAt).getTime();
+    if (Number.isFinite(createdMs)) {
+      expMs = createdMs + Math.max(1, days) * 864e5;
+    }
+  }
+  if (!Number.isFinite(expMs)) {
+    return {
+      freeTrialDays: days || FREE_TRIAL_DAYS,
+      freeTrialExpiresAt: null,
+      freeTrialDaysLeft: days || FREE_TRIAL_DAYS,
+      freeTrialExpired: false
+    };
+  }
+  const remMs = expMs - nowMs;
+  const expired = remMs <= 0;
+  const daysLeft = expired ? 0 : Math.max(1, Math.ceil(remMs / 864e5));
+  return {
+    freeTrialDays: days || FREE_TRIAL_DAYS,
+    freeTrialExpiresAt: new Date(expMs).toISOString(),
+    freeTrialDaysLeft: daysLeft,
+    freeTrialExpired: expired
+  };
+}
 function isProPlanActive(plan, planExpiresAt = null, nowMs = Date.now()) {
   const p = String(plan || "free").toLowerCase();
   if (p !== "pro" && p !== "studio") return false;
@@ -318,16 +366,29 @@ function createLicenseGuard({ accountStore }) {
         offlineDaysLeft: 0
       };
     }
+    const storedUser = typeof accountStore.getUser === "function" ? accountStore.getUser() : null;
+    const storedTrial = storedUser ? getFreeTrialStatus({
+      createdAt: storedUser.createdAt || storedUser.created_at || null,
+      freeTrialExpiresAt: storedUser.freeTrialExpiresAt || null,
+      freeTrialDays: storedUser.freeTrialDays ?? FREE_TRIAL_DAYS,
+      nowMs
+    }) : null;
     const token = accountStore.getLicenseToken();
     const pubKeyPem = IS_COMMERCIAL && PINNED_PUBKEY_PEM ? PINNED_PUBKEY_PEM : accountStore.getEd25519PublicKeyPem();
     if (!token) {
+      const trialExpired = Boolean(storedTrial?.freeTrialExpired);
       return {
         valid: false,
         isPro: false,
         plan: "free",
-        reason: "NO_LICENSE_TOKEN",
+        reason: trialExpired ? "FREE_TRIAL_EXPIRED" : "NO_LICENSE_TOKEN",
         clockTampered: false,
-        offlineDaysLeft: 0
+        offlineDaysLeft: 0,
+        freeTrialDays: storedTrial?.freeTrialDays ?? FREE_TRIAL_DAYS,
+        freeTrialExpiresAt: storedTrial?.freeTrialExpiresAt ?? null,
+        freeTrialDaysLeft: storedTrial?.freeTrialDaysLeft ?? FREE_TRIAL_DAYS,
+        freeTrialExpired: trialExpired,
+        freeAiDailyLimit: storedUser?.freeAiDailyLimit ?? FREE_AI_DAILY_LIMIT
       };
     }
     const res = verifyEd25519SignedToken(token, pubKeyPem);
@@ -342,7 +403,7 @@ function createLicenseGuard({ accountStore }) {
       };
     }
     const p = res.payload;
-    if (p.ver !== 1 || p.typ !== "kmx_license") {
+    if (p.ver !== 1 && p.ver !== 2 || p.typ !== "kmx_license") {
       return {
         valid: false,
         isPro: false,
@@ -363,6 +424,14 @@ function createLicenseGuard({ accountStore }) {
         offlineDaysLeft: 0
       };
     }
+    const proActive = isProPlanActive(p.plan, p.planExpiresAt, nowMs);
+    const trial = proActive ? { freeTrialDays: null, freeTrialExpiresAt: null, freeTrialDaysLeft: null, freeTrialExpired: false } : getFreeTrialStatus({
+      createdAt: p.createdAt || storedUser?.createdAt || storedUser?.created_at || null,
+      freeTrialExpiresAt: p.freeTrialExpiresAt || storedUser?.freeTrialExpiresAt || null,
+      freeTrialDays: p.freeTrialDays ?? storedUser?.freeTrialDays ?? FREE_TRIAL_DAYS,
+      nowMs
+    });
+    const effectiveDailyLimit = proActive ? null : p.freeAiDailyLimit ?? storedUser?.freeAiDailyLimit ?? FREE_AI_DAILY_LIMIT;
     const nowSec = Math.floor(nowMs / 1e3);
     const offlineValidUntil = Number(p.offlineValidUntil || 0);
     if (!Number.isFinite(offlineValidUntil) || nowSec > offlineValidUntil) {
@@ -370,15 +439,19 @@ function createLicenseGuard({ accountStore }) {
         valid: false,
         isPro: false,
         plan: "free",
-        reason: "OFFLINE_GRACE_EXPIRED",
+        reason: !proActive && trial.freeTrialExpired ? "FREE_TRIAL_EXPIRED" : "OFFLINE_GRACE_EXPIRED",
         email: p.email || null,
         planExpiresAt: p.planExpiresAt || null,
         offlineValidUntil,
         clockTampered: false,
-        offlineDaysLeft: 0
+        offlineDaysLeft: 0,
+        freeTrialDays: trial.freeTrialDays,
+        freeTrialExpiresAt: trial.freeTrialExpiresAt,
+        freeTrialDaysLeft: trial.freeTrialDaysLeft,
+        freeTrialExpired: trial.freeTrialExpired,
+        freeAiDailyLimit: effectiveDailyLimit
       };
     }
-    const proActive = isProPlanActive(p.plan, p.planExpiresAt, nowMs);
     const offlineDaysLeft = Math.max(0, Number(((offlineValidUntil - nowSec) / 86400).toFixed(1)));
     return {
       valid: true,
@@ -389,7 +462,12 @@ function createLicenseGuard({ accountStore }) {
       planExpiresAt: p.planExpiresAt || null,
       offlineValidUntil,
       offlineDaysLeft,
-      reason: proActive ? "OK" : "FREE_PLAN",
+      freeTrialDays: trial.freeTrialDays,
+      freeTrialExpiresAt: trial.freeTrialExpiresAt,
+      freeTrialDaysLeft: trial.freeTrialDaysLeft,
+      freeTrialExpired: trial.freeTrialExpired,
+      freeAiDailyLimit: effectiveDailyLimit,
+      reason: proActive ? "OK" : trial.freeTrialExpired ? "FREE_TRIAL_EXPIRED" : "FREE_PLAN",
       clockTampered: false
     };
   }
@@ -443,6 +521,24 @@ function createLicenseGuard({ accountStore }) {
         license
       };
     }
+    if (license.freeTrialExpired) {
+      return {
+        allowed: false,
+        isPro: false,
+        plan: "free",
+        action,
+        gateLabel: getGateDisplayLabel(action),
+        requiresPro: true,
+        canStripToFreeExport: false,
+        forceWatermark: false,
+        freeTrialExpired: true,
+        freeTrialDays: license.freeTrialDays || FREE_TRIAL_DAYS,
+        features: [PRO_FEATURES.free_trial_expired],
+        statusCode: 402,
+        code: "PRO_REQUIRED",
+        license
+      };
+    }
     const lookupKeys = mediaKeys || {
       projectId: project?.id || "",
       vocalsPath: project?.vocalsPath || project?.currentVideo?.vocalsPath || "",
@@ -484,7 +580,8 @@ function createLicenseGuard({ accountStore }) {
   function enforceOutputGate(res, evaluation) {
     if (evaluation.allowed) return true;
     const names = (evaluation.features || []).map((f) => f.label).join(", ");
-    const msg = evaluation.license?.clockTampered ? "Phát hiện đồng hồ hệ thống bị chỉnh lùi. Vui lòng đồng bộ lại giờ Windows và làm mới bản quyền." : `Tính năng yêu cầu gói Karamax Pro (${evaluation.gateLabel}): ${names || "Gói Pro"}.`;
+    const trialDays = evaluation.freeTrialDays || evaluation.license?.freeTrialDays || FREE_TRIAL_DAYS;
+    const msg = evaluation.license?.clockTampered ? "Phát hiện đồng hồ hệ thống bị chỉnh lùi. Vui lòng đồng bộ lại giờ Windows và làm mới bản quyền." : evaluation.freeTrialExpired ? `Tài khoản Miễn phí đã hết hạn dùng thử ${trialDays} ngày. Vui lòng nâng cấp Karamax Pro để tiếp tục xuất video và sử dụng đầy đủ tính năng.` : `Tính năng yêu cầu gói Karamax Pro (${evaluation.gateLabel}): ${names || "Gói Pro"}.`;
     res.status(402).json({
       ok: false,
       success: false,
@@ -493,6 +590,7 @@ function createLicenseGuard({ accountStore }) {
       gateLabel: evaluation.gateLabel,
       requiresPro: true,
       canStripToFreeExport: Boolean(evaluation.canStripToFreeExport),
+      freeTrialExpired: Boolean(evaluation.freeTrialExpired),
       features: evaluation.features || [],
       licenseReason: evaluation.license?.reason || "FREE_PLAN",
       clockTampered: Boolean(evaluation.license?.clockTampered),
@@ -8019,7 +8117,7 @@ function createAccountRouter(ctx) {
       lastSyncAt: accountStore.getLastSyncAt(),
       authProviders: meta?.authProviders || { email: true, google: false },
       plans: Array.isArray(meta?.plans) ? meta.plans : [
-        { id: "free", name: "Miễn phí", maxDevices: 1, priceMonthVnd: 0 },
+        { id: "free", name: "Miễn phí", maxDevices: 1, freeTrialDays: 3, freeAiDailyLimit: 5, priceMonthVnd: 0 },
         { id: "pro", name: "Karamax Pro", maxDevices: 1, unlimitedSongs: true, priceMonthVnd: 99e3, priceQuarterVnd: 249e3, priceYearVnd: 79e4 }
       ]
     };
@@ -14792,6 +14890,24 @@ function runLocalMultilingualScript(ctx, {
 // server/local/cloudAlignClient.mjs
 import { inferCloudAsrLanguageCode as inferCloudAsrLanguageCode2, resolveElevenLabsModel as resolveElevenLabsModel3, transcribeWithElevenLabsScribe as transcribeWithElevenLabsScribe2 } from "./parallelPipeline.mjs";
 var MAX_CLOUD_REGION_SEC = 45;
+function enforceLocalFreeTrialGuard(ctx, res) {
+  const lic = ctx.licenseGuard?.verifyLocalLicense?.();
+  if (lic && !lic.isPro && lic.freeTrialExpired) {
+    const days = lic.freeTrialDays || 3;
+    const msg = `Tài khoản Miễn phí đã hết hạn dùng thử ${days} ngày. Vui lòng nâng cấp Karamax Pro để tiếp tục sử dụng.`;
+    res.status(402).json({
+      ok: false,
+      success: false,
+      code: "FREE_TRIAL_EXPIRED",
+      freeTrialExpired: true,
+      freeTrialDays: days,
+      error: msg,
+      message: msg
+    });
+    return true;
+  }
+  return false;
+}
 function createCloudAlignRouter(ctx) {
   const router = Router7();
   const sessionCache = createSessionLruCache();
@@ -14799,6 +14915,7 @@ function createCloudAlignRouter(ctx) {
     return res.json({ success: true, prefetchId: null, cloudMode: true });
   });
   router.post(["/api/ai/lyrics-align", "/api/ai/gemini-lyrics"], async (req, res) => {
+    if (enforceLocalFreeTrialGuard(ctx, res)) return;
     req.setTimeout(9e5);
     res.setTimeout(9e5);
     const body = req.body || {};
@@ -14942,6 +15059,9 @@ function createCloudAlignRouter(ctx) {
           songTitle: songHint
         }, { timeoutMs: 3e4 });
         stopActiveTicker();
+        if (!ppRes.ok && (ppRes.status === 401 || ppRes.status === 402 || ppRes.status === 429)) {
+          return res.status(ppRes.status).json(ppRes.data);
+        }
         const finalLines = ppRes.ok && Array.isArray(ppRes.data?.lyricsLines) && ppRes.data.lyricsLines.length > 0 ? ppRes.data.lyricsLines : normalizeLyricsTimestamps(splitLongLyricLines(localOrByokLines, 7));
         const aiReceipt = ppRes.data?.aiReceipt || "";
         if (ctx.accountStore && finalLines.length > 0) {
@@ -15065,6 +15185,7 @@ function createCloudAlignRouter(ctx) {
   });
   const registerRegionProxy = (routePath, actionName, cloudEndpoint = "/v1/align/region") => {
     router.post(routePath, async (req, res) => {
+      if (enforceLocalFreeTrialGuard(ctx, res)) return;
       req.setTimeout(3e5);
       res.setTimeout(3e5);
       const body = req.body || {};

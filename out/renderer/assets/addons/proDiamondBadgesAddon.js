@@ -26,6 +26,9 @@ const PRO_PROP_LABELS = new Set([
 // Exact Pro menu items in Tệp & Công cụ portals
 const PRO_MENU_PATTERNS = [
   /Xuất phụ đề\s*\(\.KMX/i,
+  /Phụ đề Karamax\s*\(\.KMX/i,
+  /Phụ đề chuẩn\s*\(\.ASS/i,
+  /AI Tách Beat\s*&\s*Tạo Sub/i,
   /2\.\s*Chỉ Tạo Sub AI/i,
   /Ép nhịp vùng chọn/i,
   /Cài Plugin Adobe/i,
@@ -36,16 +39,23 @@ const PRO_MENU_PATTERNS = [
 const PRO_BUTTON_PATTERNS = [
   /^Tự động tách nhạc & khớp phụ đề$/i,
   /^2\.\s*Khớp phụ đề$/i,
-  /^Căn chỉnh vùng$/i,
-  /^Xuất sang CapCut/i,
+  /^Căn (chỉnh|nhịp) vùng$/i,
+  /^(Xuất|Đẩy) sang CapCut/i,
+  /^Xuất hàng loạt$/i,
   /^Nâng cấp Pro$/i
 ];
 
 // Pro <option> detection (2K/4K, 60fps, Alpha/ProRes, CapCut mode)
-function isProOption(opt) {
+function isProOption(opt, sel) {
   if (!opt) return false;
   const val = String(opt.value || "").toLowerCase();
   const txt = String(opt.textContent || "").trim();
+  // Mode switcher dropdown in "Xuất tệp": "Xuất Video (MP4 / Alpha / Chroma)" & "Xuất Âm thanh" have Free tier;
+  // ONLY "Xuất sang CapCut" is Pro-only!
+  if (/^Xuất (Video|Âm thanh)\b/i.test(txt)) return false;
+  if (sel?.hasAttribute?.("data-kmx-export-mode-select")) {
+    return val === "capcut" || /^Xuất sang CapCut/i.test(txt);
+  }
   if (val === "capcut" || /^Xuất sang CapCut/i.test(txt)) return true;
   if (val === "60" || /\b60\s*fps\b/i.test(txt)) return true;
   if (val === "prores" || val.includes("alpha") || /\b(prores|alpha|qtrle)\b/i.test(txt)) return true;
@@ -135,7 +145,7 @@ function syncSelectProIndicator(sel) {
   let selectedIsPro = false;
 
   for (const opt of sel.options) {
-    if (isProOption(opt)) {
+    if (isProOption(opt, sel)) {
       hasAnyProOpt = true;
       if (opt.selected) selectedIsPro = true;
       const cur = String(opt.textContent || "");
@@ -154,11 +164,11 @@ function syncSelectProIndicator(sel) {
     sel.addEventListener("change", () => syncSelectProIndicator(sel));
   }
 
-  // Locate associated field label span inside <label> or parent field wrapper
+  // Locate ONLY the direct field label for this <select> (never an unrelated sibling field!)
+  const prevSib = sel.previousElementSibling;
   const labelHost =
     sel.closest("label")?.querySelector(":scope > span:first-child") ||
-    sel.parentElement?.querySelector(":scope > span:first-child, :scope > label:first-child") ||
-    null;
+    (prevSib && (prevSib.tagName === "SPAN" || prevSib.tagName === "LABEL") ? prevSib : null);
 
   if (labelHost) {
     setProBadge(labelHost, selectedIsPro);

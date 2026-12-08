@@ -139,7 +139,7 @@ export function createAccountRouter(ctx) {
       lastSyncAt: accountStore.getLastSyncAt(),
       authProviders: meta?.authProviders || { email: true, google: false },
       plans: Array.isArray(meta?.plans) ? meta.plans : [
-        { id: "free", name: "Miễn phí", maxDevices: 1, priceMonthVnd: 0 },
+        { id: "free", name: "Miễn phí", maxDevices: 1, freeTrialDays: 3, freeAiDailyLimit: 5, priceMonthVnd: 0 },
         { id: "pro", name: "Karamax Pro", maxDevices: 1, unlimitedSongs: true, priceMonthVnd: 99000, priceQuarterVnd: 249000, priceYearVnd: 790000 }
       ]
     };

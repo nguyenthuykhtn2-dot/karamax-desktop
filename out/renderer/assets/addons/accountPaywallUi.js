@@ -434,25 +434,47 @@ export function renderAccountModal({ status, onClose, actions }) {
       el("span", "kmx-acc-metric-v kmx-ap-mono", formatDateVi(status?.license?.planExpiresAt || user.planExpiresAt))
     );
   } else {
-    expiryCell.appendChild(el("span", "kmx-acc-metric-k", "AI hôm nay"));
+    const dailyLimit = Number(user.freeAiDailyLimit ?? status?.license?.freeAiDailyLimit ?? 5) || 5;
+    expiryCell.appendChild(el("span", "kmx-acc-metric-k", "Giới hạn hôm nay"));
     expiryCell.appendChild(
-      el("span", "kmx-acc-metric-v kmx-ap-mono", `${Number(user.aiUsedToday || 0)} / ${user.freeAiDailyLimit || 20} bài`)
+      el("span", "kmx-acc-metric-v kmx-ap-mono", `${Number(user.aiUsedToday || 0)} / ${dailyLimit} bài`)
     );
   }
 
+  const trialDays = Number(user.freeTrialDays ?? status?.license?.freeTrialDays ?? 3) || 3;
+  const trialExpired = !isPro && Boolean(user.freeTrialExpired || status?.license?.freeTrialExpired);
+  const trialDaysLeftRaw = user.freeTrialDaysLeft ?? status?.license?.freeTrialDaysLeft;
+  const trialDaysLeft = Number.isFinite(Number(trialDaysLeftRaw)) ? Math.max(0, Number(trialDaysLeftRaw)) : trialDays;
+
   const offlineCell = el("div", "kmx-acc-metric");
-  offlineCell.appendChild(el("span", "kmx-acc-metric-k", "Chế độ Offline"));
-  const daysLeft = Number(status?.license?.offlineDaysLeft);
-  const offlineVal = isPro
-    ? (Number.isFinite(daysLeft) && daysLeft > 0 ? `Còn ${daysLeft} ngày` : "Cần đồng bộ")
-    : "Yêu cầu mạng";
-  offlineCell.appendChild(el("span", "kmx-acc-metric-v kmx-ap-mono", offlineVal));
+  if (isPro) {
+    offlineCell.appendChild(el("span", "kmx-acc-metric-k", "Chế độ Offline"));
+    const daysLeft = Number(status?.license?.offlineDaysLeft);
+    const offlineVal = Number.isFinite(daysLeft) && daysLeft > 0 ? `Còn ${daysLeft} ngày` : "Cần đồng bộ";
+    offlineCell.appendChild(el("span", "kmx-acc-metric-v kmx-ap-mono", offlineVal));
+  } else {
+    offlineCell.appendChild(el("span", "kmx-acc-metric-k", "Dùng thử Free"));
+    const trialVal = trialExpired ? `Hết hạn ${trialDays} ngày` : `Còn ${trialDaysLeft} / ${trialDays} ngày`;
+    const trialValEl = el("span", "kmx-acc-metric-v kmx-ap-mono", trialVal);
+    if (trialExpired) trialValEl.style.color = "#f87171";
+    offlineCell.appendChild(trialValEl);
+  }
 
   metrics.appendChild(codeCell);
   metrics.appendChild(expiryCell);
   metrics.appendChild(offlineCell);
   heroCard.appendChild(metrics);
   body.appendChild(heroCard);
+
+  if (trialExpired) {
+    body.appendChild(
+      el(
+        "div",
+        "kmx-ap-alert is-err",
+        `Tài khoản Miễn phí đã hết hạn dùng thử ${trialDays} ngày. Vui lòng nâng cấp Karamax Pro để tiếp tục dùng AI và xuất video không giới hạn.`
+      )
+    );
+  }
 
   // 2) Active Devices Card
   const devs = Array.isArray(status?.devices) ? status.devices : [];

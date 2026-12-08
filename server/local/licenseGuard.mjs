@@ -8,7 +8,11 @@ import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import {
+  FREE_AI_DAILY_LIMIT,
+  FREE_TRIAL_DAYS,
+  PRO_FEATURES,
   detectUsedProFeatures,
+  getFreeTrialStatus,
   getGateDisplayLabel,
   isProPlanActive
 } from "../../shared/entitlementPolicy.mjs";
@@ -137,18 +141,34 @@ export function createLicenseGuard({ accountStore }) {
       };
     }
 
+    const storedUser = typeof accountStore.getUser === "function" ? accountStore.getUser() : null;
+    const storedTrial = storedUser
+      ? getFreeTrialStatus({
+          createdAt: storedUser.createdAt || storedUser.created_at || null,
+          freeTrialExpiresAt: storedUser.freeTrialExpiresAt || null,
+          freeTrialDays: storedUser.freeTrialDays ?? FREE_TRIAL_DAYS,
+          nowMs
+        })
+      : null;
+
     const token = accountStore.getLicenseToken();
     const pubKeyPem = IS_COMMERCIAL && PINNED_PUBKEY_PEM
       ? PINNED_PUBKEY_PEM
       : accountStore.getEd25519PublicKeyPem();
     if (!token) {
+      const trialExpired = Boolean(storedTrial?.freeTrialExpired);
       return {
         valid: false,
         isPro: false,
         plan: "free",
-        reason: "NO_LICENSE_TOKEN",
+        reason: trialExpired ? "FREE_TRIAL_EXPIRED" : "NO_LICENSE_TOKEN",
         clockTampered: false,
-        offlineDaysLeft: 0
+        offlineDaysLeft: 0,
+        freeTrialDays: storedTrial?.freeTrialDays ?? FREE_TRIAL_DAYS,
+        freeTrialExpiresAt: storedTrial?.freeTrialExpiresAt ?? null,
+        freeTrialDaysLeft: storedTrial?.freeTrialDaysLeft ?? FREE_TRIAL_DAYS,
+        freeTrialExpired: trialExpired,
+        freeAiDailyLimit: storedUser?.freeAiDailyLimit ?? FREE_AI_DAILY_LIMIT
       };
     }
 
@@ -165,7 +185,7 @@ export function createLicenseGuard({ accountStore }) {
     }
 
     const p = res.payload;
-    if (p.ver !== 1 || p.typ !== "kmx_license") {
+    if ((p.ver !== 1 && p.ver !== 2) || p.typ !== "kmx_license") {
       return {
         valid: false,
         isPro: false,
@@ -188,6 +208,19 @@ export function createLicenseGuard({ accountStore }) {
       };
     }
 
+    const proActive = isProPlanActive(p.plan, p.planExpiresAt, nowMs);
+    const trial = proActive
+      ? { freeTrialDays: null, freeTrialExpiresAt: null, freeTrialDaysLeft: null, freeTrialExpired: false }
+      : getFreeTrialStatus({
+          createdAt: p.createdAt || storedUser?.createdAt || storedUser?.created_at || null,
+          freeTrialExpiresAt: p.freeTrialExpiresAt || storedUser?.freeTrialExpiresAt || null,
+          freeTrialDays: p.freeTrialDays ?? storedUser?.freeTrialDays ?? FREE_TRIAL_DAYS,
+          nowMs
+        });
+    const effectiveDailyLimit = proActive
+      ? null
+      : (p.freeAiDailyLimit ?? storedUser?.freeAiDailyLimit ?? FREE_AI_DAILY_LIMIT);
+
     const nowSec = Math.floor(nowMs / 1000);
     const offlineValidUntil = Number(p.offlineValidUntil || 0);
     if (!Number.isFinite(offlineValidUntil) || nowSec > offlineValidUntil) {
@@ -195,16 +228,20 @@ export function createLicenseGuard({ accountStore }) {
         valid: false,
         isPro: false,
         plan: "free",
-        reason: "OFFLINE_GRACE_EXPIRED",
+        reason: !proActive && trial.freeTrialExpired ? "FREE_TRIAL_EXPIRED" : "OFFLINE_GRACE_EXPIRED",
         email: p.email || null,
         planExpiresAt: p.planExpiresAt || null,
         offlineValidUntil,
         clockTampered: false,
-        offlineDaysLeft: 0
+        offlineDaysLeft: 0,
+        freeTrialDays: trial.freeTrialDays,
+        freeTrialExpiresAt: trial.freeTrialExpiresAt,
+        freeTrialDaysLeft: trial.freeTrialDaysLeft,
+        freeTrialExpired: trial.freeTrialExpired,
+        freeAiDailyLimit: effectiveDailyLimit
       };
     }
 
-    const proActive = isProPlanActive(p.plan, p.planExpiresAt, nowMs);
     const offlineDaysLeft = Math.max(0, Number(((offlineValidUntil - nowSec) / 86400).toFixed(1)));
     return {
       valid: true,
@@ -215,7 +252,12 @@ export function createLicenseGuard({ accountStore }) {
       planExpiresAt: p.planExpiresAt || null,
       offlineValidUntil,
       offlineDaysLeft,
-      reason: proActive ? "OK" : "FREE_PLAN",
+      freeTrialDays: trial.freeTrialDays,
+      freeTrialExpiresAt: trial.freeTrialExpiresAt,
+      freeTrialDaysLeft: trial.freeTrialDaysLeft,
+      freeTrialExpired: trial.freeTrialExpired,
+      freeAiDailyLimit: effectiveDailyLimit,
+      reason: proActive ? "OK" : trial.freeTrialExpired ? "FREE_TRIAL_EXPIRED" : "FREE_PLAN",
       clockTampered: false
     };
   }
@@ -275,6 +317,25 @@ export function createLicenseGuard({ accountStore }) {
       };
     }
 
+    if (license.freeTrialExpired) {
+      return {
+        allowed: false,
+        isPro: false,
+        plan: "free",
+        action,
+        gateLabel: getGateDisplayLabel(action),
+        requiresPro: true,
+        canStripToFreeExport: false,
+        forceWatermark: false,
+        freeTrialExpired: true,
+        freeTrialDays: license.freeTrialDays || FREE_TRIAL_DAYS,
+        features: [PRO_FEATURES.free_trial_expired],
+        statusCode: 402,
+        code: "PRO_REQUIRED",
+        license
+      };
+    }
+
     const lookupKeys = mediaKeys || {
       projectId: project?.id || "",
       vocalsPath: project?.vocalsPath || project?.currentVideo?.vocalsPath || "",
@@ -319,9 +380,12 @@ export function createLicenseGuard({ accountStore }) {
   function enforceOutputGate(res, evaluation) {
     if (evaluation.allowed) return true;
     const names = (evaluation.features || []).map((f) => f.label).join(", ");
+    const trialDays = evaluation.freeTrialDays || evaluation.license?.freeTrialDays || FREE_TRIAL_DAYS;
     const msg = evaluation.license?.clockTampered
       ? "Phát hiện đồng hồ hệ thống bị chỉnh lùi. Vui lòng đồng bộ lại giờ Windows và làm mới bản quyền."
-      : `Tính năng yêu cầu gói Karamax Pro (${evaluation.gateLabel}): ${names || "Gói Pro"}.`;
+      : evaluation.freeTrialExpired
+        ? `Tài khoản Miễn phí đã hết hạn dùng thử ${trialDays} ngày. Vui lòng nâng cấp Karamax Pro để tiếp tục xuất video và sử dụng đầy đủ tính năng.`
+        : `Tính năng yêu cầu gói Karamax Pro (${evaluation.gateLabel}): ${names || "Gói Pro"}.`;
     res.status(402).json({
       ok: false,
       success: false,
@@ -330,6 +394,7 @@ export function createLicenseGuard({ accountStore }) {
       gateLabel: evaluation.gateLabel,
       requiresPro: true,
       canStripToFreeExport: Boolean(evaluation.canStripToFreeExport),
+      freeTrialExpired: Boolean(evaluation.freeTrialExpired),
       features: evaluation.features || [],
       licenseReason: evaluation.license?.reason || "FREE_PLAN",
       clockTampered: Boolean(evaluation.license?.clockTampered),

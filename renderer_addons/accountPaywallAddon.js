@@ -297,6 +297,19 @@ function openPaywallForGate(gateInfo) {
 // ---------------------------------------------------------------------------
 function evaluateLocalStoreGate(action) {
   if (accountStatus?.isPro) return { requiresPro: false };
+  const trialExpired = Boolean(accountStatus?.license?.freeTrialExpired || accountStatus?.user?.freeTrialExpired);
+  if (trialExpired) {
+    const trialDays = Number(accountStatus?.user?.freeTrialDays ?? accountStatus?.license?.freeTrialDays ?? 3) || 3;
+    return {
+      action,
+      requiresPro: true,
+      canStripToFreeExport: false,
+      freeTrialExpired: true,
+      gateLabel: `Hết hạn dùng thử ${trialDays} ngày`,
+      features: [{ id: "free_trial_expired", label: `Đã hết hạn dùng thử miễn phí ${trialDays} ngày`, removableForFreeExport: false }],
+      customMessage: `Tài khoản Miễn phí đã hết hạn dùng thử ${trialDays} ngày. Vui lòng nâng cấp Karamax Pro để tiếp tục sử dụng.`
+    };
+  }
   const st = useStudioStore.getState();
   const pid = st?.activeProjectId || "";
   const usedAiSync = isProjectMarkedAiSynced(pid);
@@ -325,7 +338,7 @@ function installNetworkPaywallInterceptor() {
     const url = typeof input === "string" ? input : input && typeof input.url === "string" ? input.url : "";
     const res = await origFetchRef(input, init);
 
-    // Track AI Sync usage on active project
+    // Track AI Sync usage on active project & refresh daily usage counter
     if (res.ok && /\/api\/ai\/(lyrics-align|gemini-lyrics|realign-region|transcribe-region|forced-align)(?:\?|$)/i.test(url)) {
       res.clone().json().then((d) => {
         if (d && d.ok !== false && d.success !== false) {
@@ -334,21 +347,30 @@ function installNetworkPaywallInterceptor() {
       }).catch(() => {});
     }
 
-    // Intercept Backend 402 PRO_REQUIRED, 401 CLOUD_AUTH_REQUIRED, 429 FREE_DAILY_LIMIT_REACHED
+    // Intercept Backend 402 PRO_REQUIRED / FREE_TRIAL_EXPIRED, 401 CLOUD_AUTH_REQUIRED, 429 FREE_DAILY_LIMIT_REACHED
     if (!res.ok && /\/api\//i.test(url) && !/\/api\/account\//i.test(url)) {
       if (res.status === 402 || res.status === 401 || res.status === 429) {
         res.clone().json().then((d) => {
           if (res.status === 402 && d?.code === "PRO_REQUIRED") {
             openPaywallForGate(d);
+          } else if (res.status === 402 && d?.code === "FREE_TRIAL_EXPIRED") {
+            const trialDays = Number(d?.freeTrialDays || 3) || 3;
+            openPaywallForGate({
+              action: "export_video",
+              gateLabel: `Hết hạn dùng thử ${trialDays} ngày`,
+              features: [{ id: "free_trial_expired", label: `Đã hết hạn dùng thử miễn phí ${trialDays} ngày`, removableForFreeExport: false }],
+              canStripToFreeExport: false,
+              customMessage: d.message || `Tài khoản Miễn phí đã hết hạn dùng thử ${trialDays} ngày. Vui lòng nâng cấp Karamax Pro để tiếp tục sử dụng.`
+            });
           } else if (res.status === 401 && d?.code === "CLOUD_AUTH_REQUIRED") {
             accountActions.openAuthModal(d.message || "Vui lòng đăng nhập tài khoản Karamax để dùng AI Đồng bộ.");
           } else if (res.status === 429 && d?.code === "FREE_DAILY_LIMIT_REACHED") {
             openPaywallForGate({
               action: "export_video",
-              gateLabel: "Giới hạn dùng thử AI hôm nay",
+              gateLabel: "Giới hạn 5 bài hát/ngày (Bản Miễn phí)",
               features: [],
               canStripToFreeExport: false,
-              customMessage: d.message
+              customMessage: d.message || "Tài khoản Miễn phí đã đạt giới hạn 5 bài hát/ngày. Vui lòng quay lại ngày mai hoặc nâng cấp Karamax Pro để dùng không giới hạn."
             });
           }
         }).catch(() => {});

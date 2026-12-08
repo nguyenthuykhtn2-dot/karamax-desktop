@@ -4,6 +4,14 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.5.18] - 2026-12-08 (Giới Hạn Dùng Thử Miễn Phí 3 Ngày · 5 Bài/Ngày & Tinh Chỉnh Icon Kim Cương Pro)
+
+### Chính sách Bản Miễn phí & Giao diện Pro
+- **Áp dụng giới hạn tài khoản Miễn phí — Dùng thử 3 ngày, tối đa 5 bài hát/ngày**: đồng bộ cả Máy chủ Cloud lẫn ứng dụng Desktop (`licenseGuard`, `cloudAlignClient`, `accountPaywallUi`), hiển thị rõ số bài đã dùng trong ngày (`X / 5 bài`) và số ngày dùng thử còn lại (`Còn X / 3 ngày`) trong hộp thoại Tài khoản; tự động khóa tính năng và mời nâng cấp Karamax Pro khi hết hạn 3 ngày hoặc chạm mốc 5 bài/ngày.
+- **Hoàn thiện độ chính xác biểu tượng kim cương Pro (`proDiamondBadgesAddon`)**: bổ sung kim cương cạnh `AI Tách Beat & Tạo Sub Tự Động`, `Phụ đề Karamax (.KMX)`, `Phụ đề chuẩn (.ASS/.LRC/.SRT)`, `Căn nhịp vùng`, và loại bỏ hiển thị nhầm ở nhãn `Chức năng xuất` / `Tên dự án` khi đang ở chế độ Xuất Video cơ bản.
+
+---
+
 ## [1.5.17] - 2026-12-08 (Icon Kim Cương Tính Năng Pro & Watermark Grid Chạy Liên Tục Bản Free)
 
 ### Cải tiến thương mại & Giao diện
