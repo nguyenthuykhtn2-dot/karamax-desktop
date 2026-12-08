@@ -372,6 +372,46 @@
   background: var(--ks-bg-well, #161616);
 }
 
+.kmx-hm-head-logo {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.kmx-hm-hero.is-banner {
+  position: relative;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 22px 20px 16px;
+  background: radial-gradient(ellipse at 50% 42%, rgba(38, 128, 235, 0.16) 0%, #0D121D 62%, #090C14 100%);
+  border: 1px solid rgba(75, 156, 245, 0.22);
+}
+
+.kmx-hm-hero-ver {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+}
+
+.kmx-hm-banner-img {
+  display: block;
+  width: 310px;
+  max-width: 92%;
+  height: auto;
+  pointer-events: none;
+  filter: drop-shadow(0 6px 16px rgba(0, 0, 0, 0.65));
+}
+
+.kmx-hm-tagline.is-centered {
+  text-align: center;
+  font-size: 11px;
+  color: var(--ks-text-secondary, #A6A6A6);
+}
+
 .kmx-hm-logo {
   width: 44px;
   height: 44px;

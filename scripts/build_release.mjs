@@ -21,7 +21,7 @@ import { fileURLToPath } from "url";
 import { build as esbuild } from "esbuild";
 import * as asar from "@electron/asar";
 import { flipFuses, FuseVersion, FuseV1Options } from "@electron/fuses";
-import { NtExecutable, NtExecutableResource, Resource } from "resedit";
+import { Data, NtExecutable, NtExecutableResource, Resource } from "resedit";
 import { buildAndSignUnpackedIntegrity, collectRuntimePackages, resolveCommercialSigningMaterial } from "./release_integrity.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -245,6 +245,21 @@ function embedWindowsAsarIntegrity(exePath, headerHashHex, version = "1.0.0") {
     }
   );
   vi.outputToResourceEntries(res.entries);
+
+  // Embed unified Karamax multi-size application icon (installer/karamax.ico) into Karamax.exe PE resources
+  const customIcoPath = path.join(APP_ROOT, "installer", "karamax.ico");
+  if (fs.existsSync(customIcoPath)) {
+    const iconFile = Data.IconFile.from(fs.readFileSync(customIcoPath));
+    const existingGroups = Resource.IconGroupEntry.fromEntries(res.entries);
+    const groupId = existingGroups.length ? existingGroups[0].id : 1;
+    const groupLang = existingGroups.length ? existingGroups[0].lang : 1033;
+    Resource.IconGroupEntry.replaceIconsForResource(
+      res.entries,
+      groupId,
+      groupLang,
+      iconFile.icons.map((item) => item.data)
+    );
+  }
 
   res.replaceResourceEntry({
     type: "INTEGRITY",

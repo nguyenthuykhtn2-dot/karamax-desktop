@@ -54,6 +54,19 @@
       "}",
       ".ks-menu {",
       "  min-width: 248px;",
+      "}",
+      'header.ks-header .w-\\[18px\\].h-\\[18px\\] {',
+      "  width: 20px !important;",
+      "  height: 20px !important;",
+      "  border-radius: 4px !important;",
+      "  background-color: transparent !important;",
+      '  background-image: url("./assets/karamax-icon.png") !important;',
+      "  background-size: cover !important;",
+      "  background-position: center !important;",
+      "  background-repeat: no-repeat !important;",
+      "}",
+      'header.ks-header .w-\\[18px\\].h-\\[18px\\] svg {',
+      "  display: none !important;",
       "}"
     ].join("\n");
     (document.head || document.documentElement).appendChild(style);

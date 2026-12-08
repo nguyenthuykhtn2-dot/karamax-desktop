@@ -328,6 +328,11 @@ function buildAboutShell(modal) {
   // Header
   const head = el("div", "kmx-hm-head");
   const headLeft = el("div", "kmx-hm-head-left");
+  const headIco = document.createElement("img");
+  headIco.className = "kmx-hm-head-logo";
+  headIco.src = "./assets/karamax-icon.png";
+  headIco.alt = "Karamax";
+  headLeft.appendChild(headIco);
   headLeft.appendChild(el("span", "kmx-hm-title", "Giới thiệu Karamax"));
   const closeBtn = el("button", "kmx-hm-close", "×");
   closeBtn.type = "button";
@@ -340,48 +345,19 @@ function buildAboutShell(modal) {
   // Body
   const body = el("div", "kmx-hm-about-body");
 
-  // Hero
-  const hero = el("div", "kmx-hm-hero");
-  hero.appendChild(el("div", "kmx-hm-logo", "K"));
-  const heroMeta = el("div", "kmx-hm-hero-meta");
-  const brandRow = el("div", "kmx-hm-brand-row");
-  brandRow.appendChild(el("span", "kmx-hm-brand-name", "Karamax"));
-  const verPill = el("span", "kmx-hm-ver-pill", `v${cachedAppVersion || FALLBACK_VERSION}`);
-  brandRow.appendChild(verPill);
-  heroMeta.appendChild(brandRow);
-  heroMeta.appendChild(
-    el("div", "kmx-hm-tagline", "AI Karaoke Video Workstation — Trạm biên tập, canh nhịp & xuất video Karaoke chuyên nghiệp.")
+  // Unified Karamax Brand Hero Banner (replaces legacy K box & redundant 2x2 capability cards)
+  const hero = el("div", "kmx-hm-hero is-banner");
+  const verPill = el("span", "kmx-hm-ver-pill kmx-hm-hero-ver", `v${cachedAppVersion || FALLBACK_VERSION}`);
+  hero.appendChild(verPill);
+  const bannerImg = document.createElement("img");
+  bannerImg.className = "kmx-hm-banner-img";
+  bannerImg.src = "./assets/karamax-splash.png";
+  bannerImg.alt = "Karamax — AI Karaoke Workstation";
+  hero.appendChild(bannerImg);
+  hero.appendChild(
+    el("div", "kmx-hm-tagline is-centered", "Trạm biên tập, canh nhịp & xuất video Karaoke chuyên nghiệp.")
   );
-  hero.appendChild(heroMeta);
   body.appendChild(hero);
-
-  // 2x2 Capabilities Grid
-  const featGrid = el("div", "kmx-hm-feat-grid");
-  const feats = [
-    {
-      title: "Karamax Stem HD / Lite",
-      sub: "Tách nhạc nền & giọng hát sạch bằng GPU/CPU ngay trên máy tính."
-    },
-    {
-      title: "Karamax Sync Pro (±14ms)",
-      sub: "Canh nhịp từng âm tiết tự động chuẩn xác, hỗ trợ Liên khúc & Mashup."
-    },
-    {
-      title: "Premiere .KMX & CapCut",
-      sub: "Xuất phụ đề alpha nguyên bản kéo-thả trực tiếp vào Premiere Pro & CapCut PC."
-    },
-    {
-      title: "Render 4K 60fps NVENC",
-      sub: "Tăng tốc phần cứng, xem trước 1:1 WYSIWYG, đầy đủ font UVN / UTM / VNI."
-    }
-  ];
-  for (const f of feats) {
-    const card = el("div", "kmx-hm-feat-card");
-    card.appendChild(el("div", "kmx-hm-feat-title", f.title));
-    card.appendChild(el("div", "kmx-hm-feat-sub", f.sub));
-    featGrid.appendChild(card);
-  }
-  body.appendChild(featGrid);
 
   // Meta Strip
   const metaStrip = el("div", "kmx-hm-meta-strip");

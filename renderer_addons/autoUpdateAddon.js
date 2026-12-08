@@ -279,7 +279,13 @@ async function openUpdateModal(runCheck = true) {
 
   const modal = el("div", "kmx-upd-modal");
   const head = el("div", "kmx-upd-head");
-  const title = el("div", "kmx-upd-title", "Cập nhật phần mềm Karamax");
+  const title = el("div", "kmx-upd-title");
+  const titleIco = document.createElement("img");
+  titleIco.src = "./assets/karamax-icon.png";
+  titleIco.alt = "Karamax";
+  titleIco.style.cssText = "width:18px;height:18px;border-radius:4px;object-fit:cover;flex-shrink:0;";
+  title.appendChild(titleIco);
+  title.appendChild(el("span", "", "Cập nhật phần mềm Karamax"));
   const badge = el("span", "kmx-upd-badge", "ĐANG KIỂM TRA...");
   title.appendChild(badge);
   const closeBtn = el("button", "kmx-upd-close", "×");

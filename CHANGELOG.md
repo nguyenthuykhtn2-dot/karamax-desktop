@@ -4,6 +4,15 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.5.14] - 2026-12-08 (Màn Hình Khởi Động Nổi Không Viền & Đồng Bộ Toàn Diện Nhận Diện Karamax)
+
+### Nhận diện thương hiệu & Giao diện
+- **Màn hình khởi động Splash Screen nổi không viền (`splash.html`)**: hiển thị logo **Karamax — AI Karaoke Workstation** tách nền trong suốt lơ lửng trực tiếp trên màn hình Desktop ngay khi mở app, hiệu ứng hiện dần và tự ẩn mượt khi giao diện chính sẵn sàng.
+- **Đồng bộ 100% Icon & Banner Karamax mới**: cập nhật đồng nhất biểu tượng Equalizer-K trên file thực thi `Karamax.exe`, thanh tiêu đề cửa sổ, hộp thoại Đăng nhập / Tài khoản / Cập nhật, cùng banner dọc & thanh tiêu đề bộ cài đặt Windows (`Karamax_Setup`).
+- **Tinh gọn hộp thoại Giới thiệu Karamax**: gỡ bỏ 4 ô mô tả tính năng dư thừa, thay bằng banner thương hiệu Karamax mới sắc nét cùng thông tin phiên bản gọn gàng.
+
+---
+
 ## [1.5.13] - 2026-12-08 (Nghe Thử Vùng Chọn Thông Minh, Dọn Gọn Bảng Tài Khoản & Cập Nhật)
 
 ### Cải tiến giao diện & Trải nghiệm

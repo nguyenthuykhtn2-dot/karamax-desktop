@@ -151,10 +151,19 @@ async function run() {
   }
 
   const iconPath = path.join(APP_ROOT, "installer", "karamax.ico");
-  const iconInfo = extractIconFromExe(stagedExe, iconPath);
-  console.log(
-    `[build_installer] Extracted icon -> ${iconPath} (${iconInfo.count} sizes, ${(iconInfo.bytes / 1024).toFixed(1)} KB)`
-  );
+  if (fs.existsSync(iconPath) && fs.statSync(iconPath).size > 1024) {
+    console.log(
+      `[build_installer] Using master Karamax icon -> ${iconPath} (${(fs.statSync(iconPath).size / 1024).toFixed(1)} KB)`
+    );
+  } else {
+    const iconInfo = extractIconFromExe(stagedExe, iconPath);
+    console.log(
+      `[build_installer] Extracted icon -> ${iconPath} (${iconInfo.count} sizes, ${(iconInfo.bytes / 1024).toFixed(1)} KB)`
+    );
+  }
+
+  const welcomeBmp = path.join(APP_ROOT, "installer", "nsis_welcome.bmp");
+  const headerBmp = path.join(APP_ROOT, "installer", "nsis_header.bmp");
 
   const makensis = findMakeNsis();
   console.log(`[build_installer] Using NSIS compiler: ${makensis}`);
@@ -171,6 +180,8 @@ async function run() {
     `/DAPP_VERSION=${version}`,
     `/DSTAGING_DIR=${STAGING_DIR}`,
     `/DICON_PATH=${iconPath}`,
+    ...(fs.existsSync(welcomeBmp) ? [`/DWELCOME_BMP=${welcomeBmp}`] : []),
+    ...(fs.existsSync(headerBmp) ? [`/DHEADER_BMP=${headerBmp}`] : []),
     `/DOUT_FILE=${outFile}`,
     nsiScript
   ];

@@ -154,6 +154,15 @@ export function renderAuthModal({ status, reasonMsg = "", onClose, actions }) {
   };
   modal.querySelector(".kmx-ap-close").onclick = cleanupClose;
 
+  // Brand hero banner at top of Login modal
+  const authBanner = el("div", "kmx-ap-brand-banner");
+  const authBannerImg = document.createElement("img");
+  authBannerImg.className = "kmx-ap-brand-banner-img";
+  authBannerImg.src = "./assets/karamax-splash.png";
+  authBannerImg.alt = "Karamax — AI Karaoke Workstation";
+  authBanner.appendChild(authBannerImg);
+  body.appendChild(authBanner);
+
   if (reasonMsg) {
     body.appendChild(el("div", "kmx-ap-alert is-info", reasonMsg));
   }

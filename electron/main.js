@@ -47,6 +47,8 @@ electron.app.commandLine.appendSwitch("js-flags", "--max-old-space-size=4096");
 electron.app.commandLine.appendSwitch("ignore-gpu-blocklist");
 electron.app.commandLine.appendSwitch("enable-accelerated-video-decode");
 let mainWindow = null;
+let splashWindow = null;
+let splashShownAt = 0;
 let serverProc = null;
 let isTerminating = false;
 function getProjectRoot() {
@@ -375,6 +377,14 @@ async function startBackendServer() {
 async function cleanQuit() {
   if (isTerminating) return;
   isTerminating = true;
+  if (splashWindow && !splashWindow.isDestroyed()) {
+    try {
+      splashWindow.destroy();
+    } catch {
+      // ignore
+    }
+    splashWindow = null;
+  }
   appendBackendLog("main", "cleanQuit initiated: sending graceful shutdown...");
   await requestGracefulShutdown(activePort, 1500);
   if (serverProc) {
@@ -462,7 +472,90 @@ function scanVideosRecursive(rootFolder, maxDepth = 3, includeAudio = false) {
   );
   return results;
 }
+function resolveAppIcon() {
+  try {
+    const iconPath = path.join(__dirname, "..", "renderer", "assets", "karamax-icon.png");
+    if (fs.existsSync(iconPath)) {
+      const img = electron.nativeImage.createFromPath(iconPath);
+      if (img && !img.isEmpty()) return img;
+    }
+  } catch {
+    // ignore
+  }
+  return void 0;
+}
+function createSplashWindow() {
+  if (splashWindow && !splashWindow.isDestroyed()) return;
+  try {
+    splashWindow = new electron.BrowserWindow({
+      width: 640,
+      height: 210,
+      frame: false,
+      transparent: true,
+      backgroundColor: "#00000000",
+      resizable: false,
+      movable: false,
+      minimizable: false,
+      maximizable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      hasShadow: false,
+      focusable: false,
+      show: false,
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true
+      }
+    });
+    splashWindow.setIgnoreMouseEvents(true);
+    splashWindow.center();
+    splashWindow.once("ready-to-show", () => {
+      if (splashWindow && !splashWindow.isDestroyed() && !isTerminating) {
+        splashShownAt = Date.now();
+        splashWindow.showInactive();
+      }
+    });
+    splashWindow.on("closed", () => {
+      splashWindow = null;
+    });
+    void splashWindow.loadFile(path.join(__dirname, "..", "renderer", "splash.html"));
+  } catch (err) {
+    appendBackendLog("main", `Splash window skipped: ${err instanceof Error ? err.message : String(err)}`);
+    splashWindow = null;
+  }
+}
+function dismissSplashAndShowMain() {
+  const reveal = () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.show();
+      mainWindow.focus();
+    }
+    if (splashWindow && !splashWindow.isDestroyed()) {
+      const sw = splashWindow;
+      sw.webContents.executeJavaScript("document.body.classList.add('is-leaving')").catch(() => {
+      });
+      setTimeout(() => {
+        try {
+          if (!sw.isDestroyed()) sw.destroy();
+        } catch {
+        }
+      }, 320);
+    }
+  };
+  if (splashWindow && !splashWindow.isDestroyed() && splashShownAt > 0) {
+    const minVisibleMs = 1600;
+    const elapsed = Date.now() - splashShownAt;
+    const waitMs = Math.max(0, minVisibleMs - elapsed);
+    if (waitMs > 40) {
+      setTimeout(reveal, waitMs);
+      return;
+    }
+  }
+  reveal();
+}
 function createWindow() {
+  const appIcon = resolveAppIcon();
   mainWindow = new electron.BrowserWindow({
     title: APP_NAME,
     width: 1600,
@@ -472,6 +565,7 @@ function createWindow() {
     frame: false,
     show: false,
     backgroundColor: "#141414",
+    ...appIcon ? { icon: appIcon } : {},
     webPreferences: {
       preload: path.join(__dirname, "..", "preload", "index.cjs"),
       nodeIntegration: false,
@@ -502,8 +596,7 @@ function createWindow() {
     void mainWindow.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
   }
   mainWindow.once("ready-to-show", () => {
-    mainWindow?.show();
-    mainWindow?.focus();
+    dismissSplashAndShowMain();
   });
   mainWindow.webContents.on("did-finish-load", () => {
     try {
@@ -894,6 +987,9 @@ electron.app.whenReady().then(async () => {
   try {
     electron.Menu.setApplicationMenu(null);
   } catch {
+  }
+  if (process.env.KARASTUDIO_HEADLESS_SMOKE !== "1") {
+    createSplashWindow();
   }
   await startBackendServer();
   if (process.env.KARASTUDIO_HEADLESS_SMOKE === "1") {

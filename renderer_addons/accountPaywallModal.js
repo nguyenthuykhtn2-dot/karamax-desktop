@@ -21,6 +21,11 @@ export function makeModalBackdrop(titleText, badgeText, onClose, wide = false) {
   const modal = el("div", wide ? "kmx-ap-modal is-wide ks-modal" : "kmx-ap-modal ks-modal");
   const head = el("div", "kmx-ap-head");
   const headLeft = el("div", "kmx-ap-head-left");
+  const headLogo = document.createElement("img");
+  headLogo.className = "kmx-ap-head-logo";
+  headLogo.src = "./assets/karamax-icon.png";
+  headLogo.alt = "Karamax";
+  headLeft.appendChild(headLogo);
   headLeft.appendChild(el("span", "kmx-ap-title", titleText));
   if (badgeText) {
     headLeft.appendChild(el("span", "kmx-acc-plan is-pro", badgeText));

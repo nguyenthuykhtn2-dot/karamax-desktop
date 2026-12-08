@@ -144,6 +144,33 @@ html:fullscreen #kmx-account-bar-host {
   min-width: 0;
 }
 
+.kmx-ap-head-logo {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.kmx-ap-brand-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px 16px;
+  border-radius: 4px;
+  border: 1px solid rgba(75, 156, 245, 0.2);
+  background: radial-gradient(ellipse at 50% 45%, rgba(38, 128, 235, 0.16) 0%, #0D121D 65%, #090C14 100%);
+}
+
+.kmx-ap-brand-banner-img {
+  display: block;
+  width: 245px;
+  max-width: 90%;
+  height: auto;
+  pointer-events: none;
+  filter: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.6));
+}
+
 .kmx-ap-title {
   font-size: 12px;
   font-weight: 600;
