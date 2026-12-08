@@ -150,7 +150,7 @@ function syncTitlebarPill(snap) {
   titlebarPill.textContent = chk.updateRequired
     ? `Cần cập nhật v${chk.latestVersion}`
     : `Bản mới v${chk.latestVersion}`;
-  titlebarPill.title = "Bấm để xem chi tiết & cập nhật Karamax (xác thực Ed25519 + SHA-256)";
+  titlebarPill.title = "Bấm để cập nhật lên phiên bản Karamax mới nhất";
 }
 
 function paintModal(snap) {
@@ -162,40 +162,33 @@ function paintModal(snap) {
   const isPaused = dl.state === "paused";
   const isReady = dl.state === "ready";
 
-  uiRefs.verText.textContent = `Đang dùng: v${curVer}  →  Mới nhất: v${chk.latestVersion || curVer}`;
-  uiRefs.minVerText.textContent = `Tối thiểu: v${chk.minClientVersion || "1.0.1"}`;
+  uiRefs.verText.textContent = chk.updateAvailable || chk.updateRequired
+    ? `Phiên bản hiện tại: v${curVer}  →  Mới nhất: v${chk.latestVersion || curVer}`
+    : `Phiên bản hiện tại: v${curVer}`;
+  uiRefs.minVerText.textContent = "";
 
   if (chk.updateRequired) {
-    uiRefs.badge.textContent = "BẮT BUỘC CẬP NHẬT";
+    uiRefs.badge.textContent = "BẮT BUỘC";
     uiRefs.badge.className = "kmx-upd-badge is-warn";
   } else if (chk.updateAvailable) {
-    uiRefs.badge.textContent = "ĐÃ KÝ ED25519";
+    uiRefs.badge.textContent = "BẢN MỚI";
     uiRefs.badge.className = "kmx-upd-badge is-accent";
   } else if (chk.signatureVerified) {
     uiRefs.badge.textContent = "MỚI NHẤT";
     uiRefs.badge.className = "kmx-upd-badge is-ok";
   } else {
-    uiRefs.badge.textContent = chk.reachable ? "CHỮ KÝ LỖI" : "OFFLINE";
+    uiRefs.badge.textContent = chk.reachable ? "LỖI XÁC THỰC" : "NGOẠI TUYẾN";
     uiRefs.badge.className = "kmx-upd-badge";
   }
 
-  // Release notes
-  const notes = Array.isArray(chk.releaseNotes) ? chk.releaseNotes : [];
-  if (notes.length > 0 && (chk.updateAvailable || chk.updateRequired)) {
-    uiRefs.notesList.style.display = "block";
-    uiRefs.notesList.innerHTML = "";
-    for (const line of notes) {
-      uiRefs.notesList.appendChild(el("li", "", line));
-    }
-  } else {
-    uiRefs.notesList.style.display = "none";
-  }
+  // Never show verbose technical release notes to end-users
+  uiRefs.notesList.style.display = "none";
 
   // Status banner
   if (chk.code === "MANIFEST_SIGNATURE_INVALID" || chk.code === "MANIFEST_UNSIGNED") {
     uiRefs.alert.style.display = "block";
     uiRefs.alert.className = "kmx-upd-alert is-err";
-    uiRefs.alert.textContent = chk.error || "Chữ ký Ed25519 của bản cập nhật không hợp lệ — đã chặn để bảo vệ máy tính.";
+    uiRefs.alert.textContent = chk.error || "Không thể xác thực gói cập nhật — đã tạm dừng để bảo vệ máy tính.";
   } else if (dl.state === "error" && dl.error) {
     uiRefs.alert.style.display = "block";
     uiRefs.alert.className = "kmx-upd-alert is-err";
@@ -203,21 +196,23 @@ function paintModal(snap) {
   } else if (chk.updateRequired) {
     uiRefs.alert.style.display = "block";
     uiRefs.alert.className = "kmx-upd-alert is-warn";
-    uiRefs.alert.textContent = `Phiên bản hiện tại (v${curVer}) thấp hơn mức tối thiểu (v${chk.minClientVersion}). Vui lòng cập nhật để tiếp tục sử dụng Cloud AI & Bản quyền. Mọi dự án và cài đặt của bạn đều được giữ nguyên.`;
+    uiRefs.alert.textContent = "Phiên bản hiện tại đã cũ. Vui lòng cập nhật để tiếp tục sử dụng Karamax — mọi dự án và cài đặt của bạn đều được giữ nguyên.";
   } else if (isReady) {
     uiRefs.alert.style.display = "block";
     uiRefs.alert.className = "kmx-upd-alert is-ok";
     uiRefs.alert.textContent = applyingUpdate || autoInstallOnReady
-      ? `Đã xác thực toàn vẹn Ed25519 + SHA-256 — đang tự động cài đặt & mở lại Karamax v${chk.latestVersion}...`
-      : `Đã xác thực toàn vẹn Ed25519 + SHA-256 (${(dl.verifiedSha256 || "").slice(0, 14)}...). Sẵn sàng cài đè mà không mất dữ liệu dự án.`;
+      ? `Tải hoàn tất — đang tự động cài đặt & mở lại Karamax v${chk.latestVersion}...`
+      : `Đã tải xong Karamax v${chk.latestVersion}. Sẵn sàng cài đặt mà không mất dữ liệu dự án.`;
+  } else if (chk.reachable && chk.signatureVerified && chk.updateAvailable) {
+    uiRefs.alert.style.display = "none";
   } else if (chk.reachable && chk.signatureVerified && !chk.updateAvailable) {
     uiRefs.alert.style.display = "block";
     uiRefs.alert.className = "kmx-upd-alert is-ok";
-    uiRefs.alert.textContent = `Karamax v${curVer} đang là phiên bản mới nhất. AI Cloud & Mẫu VIP luôn tự động cập nhật trực tuyến.`;
+    uiRefs.alert.textContent = `Bạn đang sử dụng phiên bản Karamax mới nhất (v${curVer}).`;
   } else if (!chk.reachable && chk.error) {
     uiRefs.alert.style.display = "block";
     uiRefs.alert.className = "kmx-upd-alert";
-    uiRefs.alert.textContent = `Không kết nối được máy chủ cập nhật (${chk.error}).`;
+    uiRefs.alert.textContent = "Không kết nối được máy chủ cập nhật. Vui lòng thử lại sau.";
   } else {
     uiRefs.alert.style.display = "none";
   }
@@ -229,7 +224,7 @@ function paintModal(snap) {
     const pct = Math.max(0, Math.min(100, Number(dl.percent) || 0));
     uiRefs.fill.style.width = `${pct}%`;
     uiRefs.fill.className = `kmx-upd-fill ${isReady ? "is-ok" : isPaused ? "is-warn" : "is-active"}`;
-    uiRefs.progressTitle.textContent = dl.message || `Đang tải ${dl.fileName || "bản cập nhật"}...`;
+    uiRefs.progressTitle.textContent = dl.message || `Đang tải bản cập nhật v${chk.latestVersion || ""}...`;
     const meta = [
       dl.totalBytes > 0 ? `${fmtBytes(dl.downloadedBytes)} / ${fmtBytes(dl.totalBytes)}` : "",
       `${pct}%`,
@@ -242,7 +237,7 @@ function paintModal(snap) {
   // Buttons
   const canDownload = Boolean(chk.signatureVerified && (chk.updateAvailable || chk.updateRequired) && !isBusy && !isReady);
   uiRefs.downloadBtn.style.display = canDownload ? "inline-flex" : "none";
-  uiRefs.downloadBtn.textContent = isPaused ? "Tiếp tục cập nhật" : `OK — Cập nhật v${chk.latestVersion || ""}`;
+  uiRefs.downloadBtn.textContent = isPaused ? "Tiếp tục cập nhật" : `Cập nhật v${chk.latestVersion || ""}`;
   uiRefs.pauseBtn.style.display = isBusy && dl.state === "downloading" ? "inline-flex" : "none";
   uiRefs.cancelBtn.style.display = isBusy || isPaused ? "inline-flex" : "none";
   uiRefs.applyBtn.style.display = isReady && !applyingUpdate ? "inline-flex" : "none";
@@ -306,7 +301,7 @@ async function openUpdateModal(runCheck = true) {
     el(
       "div",
       "kmx-upd-muted",
-      "Cơ chế cập nhật 3 tầng: AI Cloud & Mẫu VIP tự cập nhật trực tuyến; bản cài Desktop luôn được kiểm tra chữ ký Ed25519 và mã băm SHA-256 trước khi chạy."
+      "Bản cập nhật mới giúp cải thiện hiệu năng, độ ổn định và trải nghiệm sử dụng. Mọi dự án và cài đặt của bạn đều được giữ nguyên."
     )
   );
 

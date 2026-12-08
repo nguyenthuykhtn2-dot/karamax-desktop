@@ -170,7 +170,7 @@ async function run() {
     fs.writeFileSync(installerManifestPath, JSON.stringify(instInfo, null, 2) + "\n", "utf8");
   }
 
-  const notes = extractChangelogBullets(version);
+  // Keep customer-facing update manifests concise without exposing internal technical changelogs
   const manifest = {
     typ: "kmx_release_manifest",
     ver: 1,
@@ -179,7 +179,7 @@ async function run() {
     latestVersion: version,
     minClientVersion,
     publishedAt: new Date().toISOString(),
-    releaseNotes: notes.length > 0 ? notes : [`Phát hành Karamax v${version}`],
+    releaseNotes: [],
     installer: {
       fileName,
       r2Key: `releases/v${version}/${fileName}`,
