@@ -4,6 +4,15 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.5.19] - 2026-12-08 (Tinh Gọn Kim Cương Pro, Sửa Co Viền Ô Màu & Chuẩn Hóa Quản Lý Bộ Nhớ Đệm Cache)
+
+### Sửa lỗi & Cải tiến giao diện
+- **Chuẩn hóa hộp thoại Quản lý bộ nhớ đệm (`brandOverride.js`, `topMenusAddon.js`)**: thay thế toàn bộ thuật ngữ thô "mồ côi / Temp Storage" bằng ngôn ngữ chuyên nghiệp (`Quản lý bộ nhớ đệm (Cache)`, `Xóa toàn bộ Cache`, `Cache cũ > 7 ngày`, `Cache không còn dùng`) và ẩn hoàn toàn đường dẫn thư mục hệ thống phía dưới tiêu đề.
+- **Sửa lỗi bị cắt mất ô màu thứ 4 (màu đen) và cây bút hút màu khi co hẹp khung Thuộc tính (`workspaceSplitterAddon.css`)**: tự động xếp gọn các cặp `[ô màu + cây bút]` trong `Màu từng đèn` thành lưới 2×2 thẳng hàng khi thu hẹp khung (vẫn trải ngang 1 hàng khi mở rộng), tăng độ rõ viền ô màu đen trên nền tối và cho phép nhãn dài (`Sang khổ mới`) tự xuống dòng không bị cắt chữ.
+- **Tinh gọn biểu tượng kim cương Pro (`proDiamondBadgesAddon.js`)**: chỉ hiển thị ở các mục tính năng lớn (Menu Công cụ, Menu Tệp → Xuất, nút chính tab Tự động, 3 nhóm lớn ở Thuộc tính, nút chính Xuất sang CapCut), loại bỏ kim cương thừa ở các mục con và nhãn dropdown để giao diện thoáng mắt.
+
+---
+
 ## [1.5.18] - 2026-12-08 (Giới Hạn Dùng Thử Miễn Phí 3 Ngày · 5 Bài/Ngày & Tinh Chỉnh Icon Kim Cương Pro)
 
 ### Chính sách Bản Miễn phí & Giao diện Pro

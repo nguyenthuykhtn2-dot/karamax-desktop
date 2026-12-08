@@ -465,7 +465,7 @@ function buildToolMenu(nativeMenu) {
   const realignBtn = findBtn(btns, /Ép nhịp vùng chọn/i);
   const recSettingsBtn = findBtn(btns, /Cài đặt Ghi Nhịp/i);
   const recKeysBtn = findBtn(btns, /Phím tắt Ghi Nhịp/i);
-  const tempCleanupBtn = findBtn(btns, /Dọn bộ nhớ tạm/i);
+  const tempCleanupBtn = findBtn(btns, /Dọn bộ nhớ tạm|bộ nhớ đệm|Cache/i);
 
   const portal = document.createElement("div");
   portal.className = PORTAL_CLASS;
@@ -528,7 +528,7 @@ function buildToolMenu(nativeMenu) {
     }
   }));
   portal.appendChild(makeItem({
-    label: "Dọn bộ nhớ tạm (Temp)...",
+    label: "Quản lý & Xóa bộ nhớ đệm (Cache)...",
     warn: true,
     disabled: !tempCleanupBtn || tempCleanupBtn.disabled,
     onClick: bindNative(nativeMenu, tempCleanupBtn)

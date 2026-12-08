@@ -117,3 +117,61 @@
   background-color: #8A8A8A;
   box-shadow: 0 0 8px rgba(210, 210, 210, 0.28);
 }
+
+/* ============================================================================
+   Responsive Properties Inspector Rows (when narrowing right panel via splitter)
+   Prevents multi-swatch rows like "Màu từng đèn" (4 swatches + 4 eyedroppers)
+   and long checkbox labels ("Sang khổ mới") from clipping off the right edge.
+   ============================================================================ */
+div[class*="grid-cols-[120px_1fr]"] {
+  align-items: stretch !important;
+}
+
+div[class*="grid-cols-[120px_1fr]"] > div:first-child {
+  align-self: stretch;
+  line-height: 22px;
+  padding-top: 2px !important;
+  padding-bottom: 2px !important;
+}
+
+div[class*="grid-cols-[120px_1fr]"] > div:last-child {
+  min-width: 0;
+  padding-top: 3px !important;
+  padding-bottom: 3px !important;
+}
+
+/* Multi-swatch rows (e.g. "Màu từng đèn", "Màu tắt / Viền", gradients): wrap neatly instead of clipping */
+div[class*="grid-cols-[120px_1fr]"] > div:last-child > div.flex-1:has(input[type="color"]) {
+  flex-wrap: wrap !important;
+  row-gap: 4px;
+}
+
+/* Wrapper div holding multiple KaramaxColorSwatch items (e.g. "Màu từng đèn") */
+div[class*="grid-cols-[120px_1fr]"] > div:last-child > div.flex-1 > div:has(> div > label > input[type="color"]) {
+  flex-wrap: wrap !important;
+  row-gap: 4px;
+  column-gap: 6px;
+  margin-left: 0 !important;
+  min-width: 0;
+  flex: 1 1 112px;
+}
+
+/* Keep each [color swatch + eyedropper pen] pair compact & atomic so swatch & pen never split */
+div[class*="grid-cols-[120px_1fr]"] div:has(> label > input[type="color"]) {
+  flex: 0 0 auto !important;
+  white-space: nowrap;
+  gap: 3px !important;
+}
+
+/* Ensure dark/black color swatches (#000000) remain crisply delineated on dark panel background */
+div[class*="grid-cols-[120px_1fr]"] label:has(> input[type="color"]) > span {
+  border-color: rgba(255, 255, 255, 0.24) !important;
+}
+
+/* Allow long inline text next to checkboxes (e.g. "Sang khổ mới") to wrap cleanly when panel is narrow */
+div[class*="grid-cols-[120px_1fr]"] > div:last-child > div.flex-1 > span,
+div[class*="grid-cols-[120px_1fr]"] > div:last-child > div.flex-1 > label {
+  min-width: 0;
+  white-space: normal;
+  line-height: 1.3;
+}

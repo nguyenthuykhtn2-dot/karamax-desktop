@@ -1,57 +1,41 @@
-// Karamax Pro Diamond Badge Addon
-// Adds a crisp mini faceted golden-amber diamond icon beside every paid/Pro feature
-// across menus, Properties tree groups/rows, Auto AI sync controls, Export Pro options
-// (2K/4K, 60fps, ProRes Alpha, CapCut, Adobe .KMX), Timeline CTC button, and Account UI.
+// Karamax Pro Diamond Badge Addon (Major Sections Only — Minimal & Clean)
+// Displays a crisp mini faceted golden-amber diamond icon ONLY on major top-level Pro features
+// so the workspace stays calm and uncluttered (full paywall enforcement remains active in entitlementPolicy.mjs).
 // Pure attribute tagging (`data-kmx-pro-badge="true"`) + CSS `::after` SVG — ZERO React VDOM mutation.
 
 const BADGE_ATTR = "data-kmx-pro-badge";
 const OPT_TAG_ATTR = "data-kmx-pro-opt";
 const PRO_TOOLTIP = "Tính năng Karamax Pro";
 
-// Exact Pro TreeGroup titles in Thuộc tính (matching shared/entitlementPolicy.mjs)
+// Major top-level TreeGroup sections ONLY in Thuộc tính (no micro sub-rows or nested child checkboxes)
 const PRO_TREE_TITLES = new Set([
   "Bộ tiêu đề mở đầu (Intro)",
-  "Đồng hồ thời gian",
-  "Thanh tiến độ bài hát",
-  "Sóng phổ nhạc",
-  "Biến đổi nảy chữ",
+  "Lớp nền & Sóng nhạc",
   "Chuyển cảnh ra / vào"
 ]);
 
-// Exact Pro PropRow labels in Thuộc tính
-const PRO_PROP_LABELS = new Set([
-  "Hòa trộn"
-]);
-
-// Exact Pro menu items in Tệp & Công cụ portals
+// Major top-level Pro menu items ONLY in Tệp & Công cụ portals
 const PRO_MENU_PATTERNS = [
-  /Xuất phụ đề\s*\(\.KMX/i,
+  /Xuất sang CapCut/i,
   /Phụ đề Karamax\s*\(\.KMX/i,
-  /Phụ đề chuẩn\s*\(\.ASS/i,
+  /Xuất phụ đề\s*\(\.KMX/i,
   /AI Tách Beat\s*&\s*Tạo Sub/i,
-  /2\.\s*Chỉ Tạo Sub AI/i,
-  /Ép nhịp vùng chọn/i,
-  /Cài Plugin Adobe/i,
-  /Xuất sang CapCut/i
+  /Cài Plugin Adobe/i
 ];
 
-// Exact Pro action button texts (excluding FREE "1. Tách nhạc nền" / "Xuất Âm thanh")
+// Major primary Pro CTA buttons ONLY (skip secondary split buttons & timeline utility buttons)
 const PRO_BUTTON_PATTERNS = [
   /^Tự động tách nhạc & khớp phụ đề$/i,
-  /^2\.\s*Khớp phụ đề$/i,
-  /^Căn (chỉnh|nhịp) vùng$/i,
   /^(Xuất|Đẩy) sang CapCut/i,
   /^Xuất hàng loạt$/i,
   /^Nâng cấp Pro$/i
 ];
 
-// Pro <option> detection (2K/4K, 60fps, Alpha/ProRes, CapCut mode)
+// Subtle ◆ indicator inside Pro <option> items only (no golden badge added to field labels)
 function isProOption(opt, sel) {
   if (!opt) return false;
   const val = String(opt.value || "").toLowerCase();
   const txt = String(opt.textContent || "").trim();
-  // Mode switcher dropdown in "Xuất tệp": "Xuất Video (MP4 / Alpha / Chroma)" & "Xuất Âm thanh" have Free tier;
-  // ONLY "Xuất sang CapCut" is Pro-only!
   if (/^Xuất (Video|Âm thanh)\b/i.test(txt)) return false;
   if (sel?.hasAttribute?.("data-kmx-export-mode-select")) {
     return val === "capcut" || /^Xuất sang CapCut/i.test(txt);
@@ -97,7 +81,7 @@ function annotateMenus() {
 }
 
 function annotatePropertiesTree() {
-  // 1) KaramaxTreeGroup headers (div.h-[26px].flex.items-center -> title span)
+  // Major top-level KaramaxTreeGroup headers ONLY
   const treeHeaders = document.querySelectorAll('div[class*="h-[26px]"][class*="cursor-pointer"]');
   for (const hdr of treeHeaders) {
     const spans = hdr.querySelectorAll("span");
@@ -106,17 +90,6 @@ function annotatePropertiesTree() {
       if (PRO_TREE_TITLES.has(txt)) {
         setProBadge(sp, true);
       }
-    }
-  }
-
-  // 2) KaramaxPropRow label column (div.grid > first child div)
-  const propRows = document.querySelectorAll('div[class*="grid-cols-[120px_1fr]"]');
-  for (const row of propRows) {
-    const labelCell = row.firstElementChild;
-    if (!labelCell) continue;
-    const txt = String(labelCell.textContent || "").trim();
-    if (PRO_PROP_LABELS.has(txt)) {
-      setProBadge(labelCell, true);
     }
   }
 }
@@ -132,53 +105,27 @@ function annotateButtonsAndPills() {
     }
   }
 
-  // Account & Paywall PRO plan badges / tags
-  const proTags = document.querySelectorAll(".kmx-acc-plan.is-pro, .kmx-ap-feat-tag.is-lock");
+  // Only primary PRO plan pill (skip individual feature lock tags inside paywall list)
+  const proTags = document.querySelectorAll(".kmx-acc-plan.is-pro");
   for (const tag of proTags) {
     setProBadge(tag, true);
-  }
-}
-
-function syncSelectProIndicator(sel) {
-  if (!sel || sel.tagName !== "SELECT") return;
-  let hasAnyProOpt = false;
-  let selectedIsPro = false;
-
-  for (const opt of sel.options) {
-    if (isProOption(opt, sel)) {
-      hasAnyProOpt = true;
-      if (opt.selected) selectedIsPro = true;
-      const cur = String(opt.textContent || "");
-      if (!cur.includes("◆")) {
-        opt.setAttribute(OPT_TAG_ATTR, "true");
-        opt.textContent = `${cur} ◆`;
-      }
-    }
-  }
-
-  if (!hasAnyProOpt) return;
-
-  // Bind change listener once so label diamond updates immediately on selection change
-  if (!sel.dataset.kmxProSelectBound) {
-    sel.dataset.kmxProSelectBound = "1";
-    sel.addEventListener("change", () => syncSelectProIndicator(sel));
-  }
-
-  // Locate ONLY the direct field label for this <select> (never an unrelated sibling field!)
-  const prevSib = sel.previousElementSibling;
-  const labelHost =
-    sel.closest("label")?.querySelector(":scope > span:first-child") ||
-    (prevSib && (prevSib.tagName === "SPAN" || prevSib.tagName === "LABEL") ? prevSib : null);
-
-  if (labelHost) {
-    setProBadge(labelHost, selectedIsPro);
   }
 }
 
 function annotateExportSelects() {
   const selects = document.querySelectorAll("select");
   for (const sel of selects) {
-    syncSelectProIndicator(sel);
+    // CapCut section already carries the Pro diamond on the mode & primary export button — keep its sub-dropdowns clean!
+    if (sel.closest('[data-capcut-export-section="true"]')) continue;
+    for (const opt of sel.options) {
+      if (isProOption(opt, sel)) {
+        const cur = String(opt.textContent || "");
+        if (!cur.includes("◆")) {
+          opt.setAttribute(OPT_TAG_ATTR, "true");
+          opt.textContent = `${cur} ◆`;
+        }
+      }
+    }
   }
 }
 

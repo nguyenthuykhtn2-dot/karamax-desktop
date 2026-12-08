@@ -67,6 +67,11 @@
       "}",
       'header.ks-header .w-\\[18px\\].h-\\[18px\\] svg {',
       "  display: none !important;",
+      "}",
+      'div[role="dialog"][aria-label*="bộ nhớ"] .ks-modal-head p.ks-mono,',
+      'div[role="dialog"][aria-label*="Temp"] .ks-modal-head p.ks-mono,',
+      'div[role="dialog"][aria-label*="Cache"] .ks-modal-head p.ks-mono {',
+      "  display: none !important;",
       "}"
     ].join("\n");
     (document.head || document.documentElement).appendChild(style);
@@ -74,7 +79,7 @@
 
   function rewriteUiText(raw) {
     if (typeof raw !== "string") return raw;
-    if (!/karastudio|mms_fa|meta\s+mms|lyric-align|wav2vec2|roformer\s+gpu\s*\/\s*mdx|whisper\s+large-v3|\.KAX|After Effects|file dự án \(\.ksproj\)|Lưu Karamax \(\.kmx/i.test(raw)) {
+    if (!/karastudio|mms_fa|meta\s+mms|lyric-align|wav2vec2|roformer\s+gpu\s*\/\s*mdx|whisper\s+large-v3|\.KAX|After Effects|file dự án \(\.ksproj\)|Lưu Karamax \(\.kmx|mồ côi|bộ nhớ tạm|Temp Storage|thư mục Temp|Dọn phiên >|Đang dọn\.\.\.|Phiên được bảo toàn|Tổng dung lượng tạm|tệp tạm gốc|thư mục tạm|phiên quá 7 ngày|Bảo toàn · /i.test(raw)) {
       return raw;
     }
     // Never rewrite filesystem paths or internal identifiers (e.g. KaraStudioAI_Data, KaraStudio_Output)
@@ -103,6 +108,30 @@
     next = next.replace(/\(\.KMX\s*\/\s*\.KAX\s*\/\s*\.KAS\s*\/\s*\.ASS\s*\/\s*\.LRC\s*\/\s*\.SRT\)/gi, "(.KMX / .ASS / .LRC / .SRT)");
     next = next.replace(/Lưu Karamax \(\.kmx — Premiere \/ After Effects\)\.\.\./gi, "Xuất phụ đề (.KMX / .ASS / .LRC / .SRT)...");
     next = next.replace(/Cài Plugin Adobe \(Premiere \/ After Effects\)\.\.\./gi, "Cài Plugin Adobe (Premiere / AE)...");
+    // Professional Cache Manager wording (replace dev jargon "mồ côi" / "Temp Storage")
+    next = next.replace(/Quản lý bộ nhớ tạm \(Temp Storage\)/gi, "Quản lý bộ nhớ đệm (Cache)");
+    next = next.replace(/Dọn bộ nhớ tạm \(Temp\)/gi, "Quản lý bộ nhớ đệm (Cache)");
+    next = next.replace(/Tổng dung lượng tạm/gi, "Tổng dung lượng bộ nhớ đệm");
+    next = next.replace(/Phiên được bảo toàn/gi, "Dự án đang sử dụng");
+    next = next.replace(/Phiên mồ côi > 7 ngày \(An toàn dọn\)/gi, "Cache cũ > 7 ngày (An toàn xóa)");
+    next = next.replace(/Phiên mồ côi gần đây \(≤ 7 ngày\)/gi, "Cache không còn dùng (≤ 7 ngày)");
+    next = next.replace(/Danh sách phiên trong thư mục Temp \(/gi, "Danh sách dữ liệu bộ nhớ đệm (");
+    next = next.replace(/Bao gồm cả phiên mồ côi gần đây \(≤ 7 ngày\) — các dự án đã lưu vẫn được bảo toàn/gi, "Bao gồm cả cache gần đây (≤ 7 ngày) — các dự án đang mở và đã lưu vẫn được giữ nguyên");
+    next = next.replace(/Dọn toàn bộ mồ côi/gi, "Xóa toàn bộ Cache");
+    next = next.replace(/Dọn phiên > 7 ngày/gi, "Xóa Cache > 7 ngày");
+    next = next.replace(/Đang dọn\.\.\./gi, "Đang xóa...");
+    next = next.replace(/Mồ côi > 7 ngày/gi, "Cache cũ > 7 ngày");
+    next = next.replace(/Mồ côi ≤ 7 ngày/gi, "Cache ≤ 7 ngày");
+    next = next.replace(/Bảo toàn · /g, "Đang dùng · ");
+    next = next.replace(/phiên · gồm cả tệp tạm gốc nếu có/gi, "mục · gồm cả tệp đệm khác nếu có");
+    next = next.replace(/phiên quá 7 ngày/gi, "mục quá 7 ngày");
+    next = next.replace(/Đang quét thư mục tạm\.\.\./gi, "Đang quét bộ nhớ đệm...");
+    next = next.replace(/Không có phiên session_\* nào trong bộ nhớ tạm\./gi, "Bộ nhớ đệm hiện đang trống.");
+    next = next.replace(/Đã tạm hoãn dọn bộ nhớ tạm để bảo toàn dự án \(HTTP 409\)/gi, "Đã tạm hoãn xóa bộ nhớ đệm để bảo toàn dự án");
+    next = next.replace(/Dọn bộ nhớ tạm bị hoãn để bảo toàn dự án\./gi, "Tạm hoãn xóa bộ nhớ đệm để bảo toàn dự án.");
+    next = next.replace(/Không thể tải thống kê bộ nhớ tạm/gi, "Không thể tải thông tin bộ nhớ đệm");
+    next = next.replace(/Dọn bộ nhớ tạm thất bại/gi, "Xóa bộ nhớ đệm thất bại");
+    next = next.replace(/Lỗi dọn bộ nhớ tạm:/gi, "Lỗi xóa bộ nhớ đệm:");
     return next;
   }
 
