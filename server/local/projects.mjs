@@ -1,3 +1,4 @@
+import { ProjectLibraryStore } from "./projectLibrary.mjs";
 import { sanitizeHomoglyphsAndUnicode } from "./subtitles.mjs";
 import fs9 from "fs";
 import path10 from "path";
@@ -117,6 +118,7 @@ var ProjectWorkspaceStore = class {
   workspaceFile;
   batchDir;
   batchStateFile;
+  library;
   constructor(projectRoot) {
     this.projectsDir = path10.join(projectRoot, "projects");
     this.workspaceFile = path10.join(this.projectsDir, "workspace_autosave.json");
@@ -124,6 +126,7 @@ var ProjectWorkspaceStore = class {
     this.batchStateFile = path10.join(this.projectsDir, "batch_state.json");
     fs9.mkdirSync(this.projectsDir, { recursive: true });
     fs9.mkdirSync(this.batchDir, { recursive: true });
+    this.library = new ProjectLibraryStore(this.projectsDir, sanitizeProjectForRestore);
   }
   getWorkspaceFilePath() {
     return this.workspaceFile;
@@ -219,7 +222,7 @@ var ProjectWorkspaceStore = class {
       return null;
     }
   }
-  saveWorkspace(snapshot) {
+  saveWorkspace(snapshot, tempDir = "") {
     const projects = Array.isArray(snapshot.projects) ? snapshot.projects : [];
     const activeProjectId = snapshot.activeProjectId && projects.some((p) => p.id === snapshot.activeProjectId) ? snapshot.activeProjectId : projects[0]?.id || "";
     const payload = {
@@ -232,18 +235,51 @@ var ProjectWorkspaceStore = class {
     const tmpFile = `${this.workspaceFile}.tmp.${process.pid}.${Date.now()}`;
     fs9.writeFileSync(tmpFile, JSON.stringify(payload), "utf8");
     fs9.renameSync(tmpFile, this.workspaceFile);
+    try {
+      this.library.syncWorkspaceProjects(projects, tempDir);
+    } catch {
+      // non-fatal mirror into CapCut-style library
+    }
     return payload;
+  }
+  removeProjectFromWorkspaceFile(projectId) {
+    try {
+      if (!fs9.existsSync(this.workspaceFile)) return false;
+      const raw = fs9.readFileSync(this.workspaceFile, "utf8");
+      const parsed = JSON.parse(raw);
+      if (!parsed || !Array.isArray(parsed.projects)) return false;
+      const next = parsed.projects.filter((p) => p && p.id !== projectId);
+      if (next.length === parsed.projects.length) return false;
+      const nextActive = next.some((p) => p.id === parsed.activeProjectId) ? parsed.activeProjectId : next[0]?.id || "";
+      const tmpFile = `${this.workspaceFile}.tmp.${process.pid}.${Date.now()}`;
+      fs9.writeFileSync(tmpFile, JSON.stringify({ ...parsed, activeProjectId: nextActive, projects: next, savedAt: Date.now() }), "utf8");
+      fs9.renameSync(tmpFile, this.workspaceFile);
+      return true;
+    } catch {
+      return false;
+    }
   }
   saveSingleProjectFile(filePath, project) {
     const dir = path10.dirname(filePath);
     fs9.mkdirSync(dir, { recursive: true });
     const payload = {
       format: "karastudio-project",
-      version: 1,
+      version: 2,
       savedAt: Date.now(),
-      project
+      project,
+      ...(project?.__isolatedSettings ? { isolatedSettings: project.__isolatedSettings } : {})
     };
-    fs9.writeFileSync(filePath, JSON.stringify(payload, null, 2), "utf8");
+    const tmpFile = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+    try {
+      fs9.writeFileSync(tmpFile, JSON.stringify(payload, null, 2), "utf8");
+      fs9.renameSync(tmpFile, filePath);
+    } catch {
+      try {
+        if (fs9.existsSync(tmpFile)) fs9.unlinkSync(tmpFile);
+      } catch {
+      }
+      fs9.writeFileSync(filePath, JSON.stringify(payload, null, 2), "utf8");
+    }
   }
   loadSingleProjectFile(filePath) {
     if (!fileExistsSafe(filePath)) {
@@ -255,7 +291,14 @@ var ProjectWorkspaceStore = class {
     if (!project || typeof project.id !== "string") {
       throw new Error("File d\u1EF1 \xE1n (.ksproj) kh\xF4ng \u0111\xFAng \u0111\u1ECBnh d\u1EA1ng.");
     }
-    return sanitizeProjectForRestore(project);
+    const sanitized = sanitizeProjectForRestore(project);
+    const iso = parsed?.isolatedSettings || project.__isolatedSettings || null;
+    if (iso && typeof iso === "object") {
+      sanitized.__isolatedSettings = { ...iso, savedFilePath: filePath };
+    } else {
+      sanitized.__isolatedSettings = { savedFilePath: filePath };
+    }
+    return sanitized;
   }
 };
 

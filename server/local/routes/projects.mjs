@@ -105,10 +105,113 @@ function createProjectsRouter(ctx) {
       if (typeof body === "string") {
         body = JSON.parse(body);
       }
-      const saved = ctx.projectStore.saveWorkspace(body || {});
+      const saved = ctx.projectStore.saveWorkspace(body || {}, ctx.tempDir);
       res.json({ ok: true, savedAt: saved.savedAt, count: saved.projects.length });
     } catch (err) {
       res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+  router.get("/api/projects/isolation-state", (_req, res) => {
+    try {
+      const state = ctx.projectStore.library.loadIsolationState();
+      return res.json({ ok: true, ...state });
+    } catch (err) {
+      return res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+  router.post("/api/projects/isolation-state", (req, res) => {
+    try {
+      let body = req.body;
+      if (typeof body === "string") body = JSON.parse(body);
+      const saved = ctx.projectStore.library.saveIsolationState(body?.byProject || {});
+      return res.json({ ok: true, updatedAt: saved.updatedAt });
+    } catch (err) {
+      return res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+  router.get("/api/projects/library", (req, res) => {
+    try {
+      const ws = ctx.projectStore.loadWorkspace();
+      const wsProjects = Array.isArray(ws?.projects) ? ws.projects : [];
+      const rawOpen = String(req.query?.openIds || "").trim();
+      const openProjectIds = rawOpen
+        ? rawOpen.split(",").map((s) => s.trim()).filter(Boolean)
+        : wsProjects.map((p) => p.id);
+      const projects = ctx.projectStore.library.listProjects({
+        tempDir: ctx.tempDir,
+        workspaceProjects: wsProjects,
+        openProjectIds
+      });
+      const totalTempBytes = projects.reduce((sum, p) => sum + (Number(p.tempBytes) || 0), 0);
+      return res.json({ ok: true, count: projects.length, totalTempBytes, projects });
+    } catch (err) {
+      return res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+  router.post("/api/projects/library/save", (req, res) => {
+    try {
+      let body = req.body;
+      if (typeof body === "string") body = JSON.parse(body);
+      const project = body?.project;
+      const isolatedSettings = body?.isolatedSettings || null;
+      if (!project || typeof project !== "object") {
+        return res.status(400).json({ ok: false, error: "Thiếu dữ liệu dự án cần lưu." });
+      }
+      const saved = ctx.projectStore.library.saveProject(project, isolatedSettings, ctx.tempDir);
+      return res.json({ ok: true, filePath: saved.filePath, entry: saved.entry });
+    } catch (err) {
+      return res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+  router.get("/api/projects/library/:projectId", (req, res) => {
+    try {
+      const projectId = String(req.params.projectId || "").trim();
+      const loaded = ctx.projectStore.library.loadProject(projectId);
+      if (!loaded?.project) {
+        return res.status(404).json({ ok: false, error: "Không tìm thấy dự án trong thư viện." });
+      }
+      return res.json({ ok: true, project: loaded.project, isolatedSettings: loaded.isolatedSettings });
+    } catch (err) {
+      return res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+  router.post("/api/projects/library/:projectId/rename", (req, res) => {
+    try {
+      const projectId = String(req.params.projectId || "").trim();
+      const name = String(req.body?.name || "").trim();
+      const saved = ctx.projectStore.library.renameProject(projectId, name);
+      return res.json({ ok: true, entry: saved.entry });
+    } catch (err) {
+      return res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+  router.post("/api/projects/library/:projectId/duplicate", (req, res) => {
+    try {
+      const projectId = String(req.params.projectId || "").trim();
+      const name = String(req.body?.name || "").trim();
+      const dup = ctx.projectStore.library.duplicateProject(projectId, name, ctx.tempDir);
+      return res.json({ ok: true, project: dup.project, isolatedSettings: dup.isolatedSettings, entry: dup.entry });
+    } catch (err) {
+      return res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+  router.delete("/api/projects/library/:projectId", (req, res) => {
+    try {
+      const projectId = String(req.params.projectId || "").trim();
+      const purgeTemp = String(req.query?.purgeTemp || req.body?.purgeTemp || "") === "1" || req.body?.purgeTemp === true;
+      const removeFromWorkspace = String(req.query?.removeFromWorkspace || req.body?.removeFromWorkspace || "1") !== "0";
+      if (removeFromWorkspace) {
+        ctx.projectStore.removeProjectFromWorkspaceFile(projectId);
+      }
+      const result = ctx.projectStore.library.deleteProject(projectId, {
+        tempDir: ctx.tempDir,
+        purgeTemp,
+        activeSessionIds: ctx.collectActiveSessionIds(),
+        activeRootFiles: ctx.collectActiveRootFiles()
+      });
+      return res.json(result);
+    } catch (err) {
+      return res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
     }
   });
   router.post("/api/projects/save-file", (req, res) => {

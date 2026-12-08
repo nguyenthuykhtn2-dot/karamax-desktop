@@ -38,13 +38,33 @@ function writeJsonAtomic2(filePath, data) {
     fs11.writeFileSync(filePath, content, "utf8");
   }
 }
+function deepCloneJsonSafe(val) {
+  try {
+    return JSON.parse(JSON.stringify(val));
+  } catch {
+    return isRecord(val) ? { ...val } : val;
+  }
+}
+function sanitizeTemplateSubtitleStyle(rawStyle) {
+  const style = isRecord(rawStyle) ? deepCloneJsonSafe(rawStyle) : {};
+  // Templates must NEVER carry a previous song's title across different songs.
+  // Keep all visual styling (fonts, colors, effects, intro card layout/theme/badge/logo),
+  // but clear song-specific introCardTitle so each song preserves its own title.
+  style.introCardTitle = "";
+  if (isRecord(style.karamax) && isRecord(style.karamax.decoration) && isRecord(style.karamax.decoration.introCard)) {
+    if (typeof style.karamax.decoration.introCard.title === "string") {
+      style.karamax.decoration.introCard.title = "";
+    }
+  }
+  return style;
+}
 function normalizeTemplatePayload(raw, fallbackName = "M\u1EABu c\u1EA5u h\xECnh") {
   if (!isRecord(raw)) {
     throw new Error("D\u1EEF li\u1EC7u m\u1EABu c\u1EA5u h\xECnh kh\xF4ng h\u1EE3p l\u1EC7.");
   }
   const now = Date.now();
   if (isRecord(raw.settings) && isRecord(raw.settings.subtitleStyle)) {
-    const settings = raw.settings;
+    const settings = deepCloneJsonSafe(raw.settings);
     return {
       format: "karastudio-template",
       version: Number(raw.version) || 1,
@@ -55,7 +75,7 @@ function normalizeTemplatePayload(raw, fallbackName = "M\u1EABu c\u1EA5u h\xECnh
       settings: {
         ...settings,
         selectedPreset: typeof settings.selectedPreset === "string" && settings.selectedPreset.trim() ? settings.selectedPreset.trim() : "custom",
-        subtitleStyle: { ...settings.subtitleStyle }
+        subtitleStyle: sanitizeTemplateSubtitleStyle(settings.subtitleStyle)
       }
     };
   }
@@ -64,7 +84,7 @@ function normalizeTemplatePayload(raw, fallbackName = "M\u1EABu c\u1EA5u h\xECnh
     const nameFromProj = typeof projCandidate.name === "string" && projCandidate.name.trim() ? projCandidate.name.trim() : fallbackName;
     const settings = {
       selectedPreset: typeof projCandidate.selectedPreset === "string" && projCandidate.selectedPreset.trim() ? projCandidate.selectedPreset.trim() : "custom",
-      subtitleStyle: { ...projCandidate.subtitleStyle }
+      subtitleStyle: sanitizeTemplateSubtitleStyle(projCandidate.subtitleStyle)
     };
     if (typeof projCandidate.beatVolumeDb === "number") settings.beatVolumeDb = projCandidate.beatVolumeDb;
     if (typeof projCandidate.vocalVolumeDb === "number") settings.vocalVolumeDb = projCandidate.vocalVolumeDb;

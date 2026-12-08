@@ -55,6 +55,15 @@
   cursor: default;
 }
 
+#karamax-pro-file-menu .kmx-fm-item.is-accent {
+  color: #60A5FA !important;
+  font-weight: 500;
+}
+
+#karamax-pro-file-menu .kmx-fm-item.is-accent:hover:not(:disabled) {
+  color: #FFFFFF !important;
+}
+
 #karamax-pro-file-menu .kmx-fm-item.is-danger {
   color: #F49DA2 !important;
 }
@@ -91,9 +100,9 @@
 #karamax-pro-file-menu .kmx-fm-sub {
   display: none;
   position: absolute;
-  left: 100%;
+  left: calc(100% - 2px);
   top: -4px;
-  min-width: 210px;
+  min-width: 220px;
   padding: 4px 0;
   background-color: var(--ks-bg-panel-alt, #232323);
   border: 1px solid var(--ks-border-control, #454545);
@@ -105,10 +114,10 @@
 #karamax-pro-file-menu .kmx-fm-sub::before {
   content: "";
   position: absolute;
-  left: -8px;
-  top: -6px;
-  bottom: -6px;
-  width: 10px;
+  left: -14px;
+  top: -10px;
+  bottom: -10px;
+  width: 16px;
 }
 
 #karamax-pro-file-menu .kmx-fm-group.is-open > .kmx-fm-sub {

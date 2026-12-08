@@ -643,5 +643,9 @@ function cleanTemp(options) {
 
 export {
   cleanTemp,
-  getTempStats
+  collectProtectedReferences,
+  deleteDirContentsSafely,
+  extractTempReferencesFromString,
+  getTempStats,
+  measureEntrySafe
 };

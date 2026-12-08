@@ -4067,751 +4067,9 @@ function resolveSafeCwd(projectRoot) {
   return process.cwd();
 }
 
-// server/local/projects.mjs
-import fs9 from "fs";
-import path10 from "path";
-function fileExistsSafe(filePath) {
-  if (!filePath || typeof filePath !== "string") return false;
-  try {
-    return fs9.existsSync(filePath) && fs9.statSync(filePath).isFile();
-  } catch {
-    return false;
-  }
-}
-function resolveStemWithSiblingFallback(stemPath) {
-  if (!stemPath || typeof stemPath !== "string") {
-    return { resolvedPath: null, ext: "" };
-  }
-  if (fileExistsSafe(stemPath)) {
-    return { resolvedPath: stemPath, ext: path10.extname(stemPath).toLowerCase() };
-  }
-  const lower = stemPath.toLowerCase();
-  if (lower.endsWith(".wav") || lower.endsWith(".flac")) {
-    const altExt = lower.endsWith(".wav") ? ".flac" : ".wav";
-    const altPath = stemPath.slice(0, lower.endsWith(".wav") ? -4 : -5) + altExt;
-    if (fileExistsSafe(altPath)) {
-      return { resolvedPath: altPath, ext: altExt };
-    }
-  }
-  return { resolvedPath: null, ext: "" };
-}
-function syncStemUrlExtension(url, ext) {
-  if (typeof url !== "string" || !url || ext !== ".wav" && ext !== ".flac") {
-    return url;
-  }
-  return url.replace(/\.(wav|flac)(\?.*)?$/i, `${ext}$2`);
-}
-function sanitizeProjectForRestore(project) {
-  const clone = { ...project };
-  if (clone.currentVideo && typeof clone.currentVideo === "object") {
-    const hasMainFile = fileExistsSafe(clone.currentVideo.filePath);
-    const hasAudioSrc = fileExistsSafe(clone.currentVideo.audioSourcePath);
-    clone.currentVideo = {
-      ...clone.currentVideo,
-      isMissing: !hasMainFile,
-      audioSourcePath: hasAudioSrc ? clone.currentVideo.audioSourcePath : null
-    };
-  }
-  if (clone.backgroundVideo && typeof clone.backgroundVideo === "object") {
-    const hasBgFile = fileExistsSafe(clone.backgroundVideo.filePath);
-    clone.backgroundVideo = {
-      ...clone.backgroundVideo,
-      isMissing: !hasBgFile
-    };
-  }
-  if (clone.externalBeatTrack && typeof clone.externalBeatTrack === "object") {
-    const hasExtPath = typeof clone.externalBeatTrack.filePath === "string" && clone.externalBeatTrack.filePath.length > 0;
-    clone.externalBeatTrack = {
-      ...clone.externalBeatTrack,
-      isMissing: hasExtPath ? !fileExistsSafe(clone.externalBeatTrack.filePath) : false
-    };
-  }
-  if (Array.isArray(clone.audioTracks)) {
-    clone.audioTracks = clone.audioTracks.map((trk) => {
-      if (!trk || typeof trk !== "object") return trk;
-      const hasTrkPath = typeof trk.filePath === "string" && trk.filePath.length > 0;
-      return {
-        ...trk,
-        isMissing: hasTrkPath ? !fileExistsSafe(trk.filePath) : false
-      };
-    });
-  }
-  const inst = resolveStemWithSiblingFallback(clone.instrumentalPath);
-  if (!inst.resolvedPath) {
-    clone.instrumentalPath = null;
-    clone.instrumentalUrl = null;
-    clone.instrumentalWaveform = [];
-    if (clone.activeAudioTrack === "beat") {
-      clone.activeAudioTrack = "original";
-    }
-  } else {
-    clone.instrumentalPath = inst.resolvedPath;
-    clone.instrumentalUrl = syncStemUrlExtension(clone.instrumentalUrl, inst.ext);
-  }
-  const voc = resolveStemWithSiblingFallback(clone.vocalsPath);
-  if (!voc.resolvedPath) {
-    clone.vocalsPath = null;
-    clone.vocalsUrl = null;
-    clone.vocalsWaveform = [];
-  } else {
-    clone.vocalsPath = voc.resolvedPath;
-    clone.vocalsUrl = syncStemUrlExtension(clone.vocalsUrl, voc.ext);
-  }
-  if (typeof clone.vocalsDryPath === "string" && clone.vocalsDryPath) {
-    const dry = resolveStemWithSiblingFallback(clone.vocalsDryPath);
-    if (!dry.resolvedPath) {
-      clone.vocalsDryPath = null;
-      clone.vocalsDryUrl = null;
-    } else {
-      clone.vocalsDryPath = dry.resolvedPath;
-      clone.vocalsDryUrl = syncStemUrlExtension(clone.vocalsDryUrl, dry.ext);
-    }
-  }
-  if (typeof clone.customLyricsText === "string" && clone.customLyricsText) {
-    clone.customLyricsText = sanitizeHomoglyphsAndUnicode(clone.customLyricsText);
-  }
-  if (Array.isArray(clone.lyricsLines) && clone.lyricsLines.length > 0) {
-    clone.lyricsLines = clone.lyricsLines.map((l2) => {
-      if (!l2 || typeof l2 !== "object") return l2;
-      const cleanText = typeof l2.text === "string" ? sanitizeHomoglyphsAndUnicode(l2.text) : l2.text;
-      const cleanSylls = Array.isArray(l2.syllables) ? l2.syllables.map((sy) => sy && typeof sy.text === "string" ? { ...sy, text: sanitizeHomoglyphsAndUnicode(sy.text) } : sy) : l2.syllables;
-      return { ...l2, text: cleanText, syllables: cleanSylls };
-    });
-  }
-  return clone;
-}
-var ProjectWorkspaceStore = class {
-  projectsDir;
-  workspaceFile;
-  batchDir;
-  batchStateFile;
-  constructor(projectRoot) {
-    this.projectsDir = path10.join(projectRoot, "projects");
-    this.workspaceFile = path10.join(this.projectsDir, "workspace_autosave.json");
-    this.batchDir = path10.join(this.projectsDir, "batch");
-    this.batchStateFile = path10.join(this.projectsDir, "batch_state.json");
-    fs9.mkdirSync(this.projectsDir, { recursive: true });
-    fs9.mkdirSync(this.batchDir, { recursive: true });
-  }
-  getWorkspaceFilePath() {
-    return this.workspaceFile;
-  }
-  getBatchProjectFilePath(projectId) {
-    const safeId = String(projectId || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 96);
-    if (!safeId) throw new Error("Invalid batch projectId");
-    return path10.join(this.batchDir, `${safeId}.ksproj`);
-  }
-  loadBatchState() {
-    try {
-      if (!fs9.existsSync(this.batchStateFile)) return null;
-      const raw = fs9.readFileSync(this.batchStateFile, "utf8");
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== "object") return null;
-      const queue = Array.isArray(parsed.batchQueue) ? parsed.batchQueue : [];
-      return {
-        version: Number(parsed.version) || 2,
-        batchQueue: queue,
-        batchConfig: parsed.batchConfig && typeof parsed.batchConfig === "object" ? parsed.batchConfig : null,
-        savedAt: Number(parsed.savedAt) || Date.now()
-      };
-    } catch {
-      return null;
-    }
-  }
-  saveBatchState(snapshot) {
-    const payload = {
-      version: 2,
-      batchQueue: Array.isArray(snapshot?.batchQueue) ? snapshot.batchQueue : [],
-      batchConfig: snapshot?.batchConfig && typeof snapshot.batchConfig === "object" ? snapshot.batchConfig : {},
-      savedAt: Date.now()
-    };
-    fs9.mkdirSync(this.projectsDir, { recursive: true });
-    const tmpFile = `${this.batchStateFile}.tmp.${process.pid}.${Date.now()}`;
-    fs9.writeFileSync(tmpFile, JSON.stringify(payload), "utf8");
-    fs9.renameSync(tmpFile, this.batchStateFile);
-    return payload;
-  }
-  saveBatchProject(projectId, project) {
-    fs9.mkdirSync(this.batchDir, { recursive: true });
-    const filePath = this.getBatchProjectFilePath(projectId);
-    const payload = {
-      format: "karastudio-project",
-      version: 1,
-      origin: "batch",
-      savedAt: Date.now(),
-      project: { ...project, id: projectId, origin: "batch" }
-    };
-    const tmpFile = `${filePath}.tmp.${process.pid}.${Date.now()}`;
-    fs9.writeFileSync(tmpFile, JSON.stringify(payload), "utf8");
-    fs9.renameSync(tmpFile, filePath);
-    return { filePath, savedAt: payload.savedAt };
-  }
-  loadBatchProject(projectId) {
-    const filePath = this.getBatchProjectFilePath(projectId);
-    if (!fileExistsSafe(filePath)) return null;
-    const raw = fs9.readFileSync(filePath, "utf8");
-    const parsed = JSON.parse(raw);
-    const project = parsed?.project || (parsed?.id ? parsed : void 0);
-    if (!project || typeof project.id !== "string") return null;
-    return sanitizeProjectForRestore(project);
-  }
-  deleteBatchProject(projectId) {
-    try {
-      const filePath = this.getBatchProjectFilePath(projectId);
-      if (fs9.existsSync(filePath)) {
-        fs9.unlinkSync(filePath);
-        return true;
-      }
-    } catch {
-    }
-    return false;
-  }
-  loadWorkspace() {
-    try {
-      if (!fs9.existsSync(this.workspaceFile)) return null;
-      const raw = fs9.readFileSync(this.workspaceFile, "utf8");
-      const parsed = JSON.parse(raw);
-      if (!parsed || !Array.isArray(parsed.projects) || parsed.projects.length === 0) {
-        return null;
-      }
-      const sanitizedProjects = parsed.projects.filter((p) => Boolean(p && typeof p.id === "string")).map((p) => sanitizeProjectForRestore(p));
-      if (sanitizedProjects.length === 0) return null;
-      const activeExists = sanitizedProjects.some((p) => p.id === parsed.activeProjectId);
-      return {
-        version: Number(parsed.version) || 1,
-        activeProjectId: activeExists ? String(parsed.activeProjectId) : sanitizedProjects[0].id,
-        projects: sanitizedProjects,
-        savedAt: Number(parsed.savedAt) || Date.now()
-      };
-    } catch {
-      return null;
-    }
-  }
-  saveWorkspace(snapshot) {
-    const projects = Array.isArray(snapshot.projects) ? snapshot.projects : [];
-    const activeProjectId = snapshot.activeProjectId && projects.some((p) => p.id === snapshot.activeProjectId) ? snapshot.activeProjectId : projects[0]?.id || "";
-    const payload = {
-      version: 1,
-      activeProjectId,
-      projects,
-      savedAt: Date.now()
-    };
-    fs9.mkdirSync(this.projectsDir, { recursive: true });
-    const tmpFile = `${this.workspaceFile}.tmp.${process.pid}.${Date.now()}`;
-    fs9.writeFileSync(tmpFile, JSON.stringify(payload), "utf8");
-    fs9.renameSync(tmpFile, this.workspaceFile);
-    return payload;
-  }
-  saveSingleProjectFile(filePath, project) {
-    const dir = path10.dirname(filePath);
-    fs9.mkdirSync(dir, { recursive: true });
-    const payload = {
-      format: "karastudio-project",
-      version: 1,
-      savedAt: Date.now(),
-      project
-    };
-    fs9.writeFileSync(filePath, JSON.stringify(payload, null, 2), "utf8");
-  }
-  loadSingleProjectFile(filePath) {
-    if (!fileExistsSafe(filePath)) {
-      throw new Error("Không tìm thấy file dự án.");
-    }
-    const raw = fs9.readFileSync(filePath, "utf8");
-    const parsed = JSON.parse(raw);
-    const project = parsed?.project || (parsed?.id ? parsed : void 0);
-    if (!project || typeof project.id !== "string") {
-      throw new Error("File dự án (.ksproj) không đúng định dạng.");
-    }
-    return sanitizeProjectForRestore(project);
-  }
-};
-
-// server/local/pythonDaemon.mjs
-import { execSync as execSync2, spawn as spawn3 } from "child_process";
+// server/local/projectLibrary.mjs
 import fs6 from "fs";
-import path7 from "path";
-import { StringDecoder } from "string_decoder";
-var DaemonCancelledError = class extends Error {
-  constructor(message = "Python daemon job was cancelled by user") {
-    super(message);
-    this.name = "DaemonCancelledError";
-  }
-};
-var DaemonTransportError = class extends Error {
-  constructor(message) {
-    super(message);
-    this.name = "DaemonTransportError";
-  }
-};
-var DaemonTimeoutError = class extends Error {
-  constructor(message) {
-    super(message);
-    this.name = "DaemonTimeoutError";
-  }
-};
-var DaemonRpcError = class extends Error {
-  code;
-  data;
-  constructor(message, code = -32e3, data) {
-    super(message);
-    this.name = "DaemonRpcError";
-    this.code = code;
-    this.data = data;
-  }
-};
-var MAX_STDERR_TAIL_CHARS = 4096;
-var MAX_CANCELLED_JOBS = 500;
-function killChildProcessSync(proc) {
-  if (!proc || proc.killed || !proc.pid) return;
-  try {
-    if (process.platform === "win32") {
-      execSync2(`taskkill /F /T /PID ${proc.pid}`, { stdio: "ignore", timeout: 2e3 });
-    } else {
-      proc.kill("SIGKILL");
-    }
-  } catch {
-    try {
-      proc.kill();
-    } catch {
-    }
-  }
-}
-var PythonDaemonManager = class {
-  projectRoot;
-  scriptPath;
-  resolvePythonBin;
-  buildEnv;
-  redactSecret;
-  idleTimeoutSec;
-  onLog;
-  proc = null;
-  activePyBin = null;
-  stdoutDecoder = new StringDecoder("utf8");
-  stderrDecoder = new StringDecoder("utf8");
-  stdoutCarry = "";
-  stderrTail = "";
-  stderrCarry = "";
-  seq = 0;
-  queueTail = Promise.resolve();
-  inFlight = /* @__PURE__ */ new Map();
-  cancelledJobs = /* @__PURE__ */ new Set();
-  constructor(options) {
-    this.projectRoot = options.projectRoot;
-    this.scriptPath = options.scriptPath || path7.join(options.projectRoot, "python_worker", "ai_daemon.py");
-    this.resolvePythonBin = options.resolvePythonBin;
-    this.buildEnv = options.buildEnv;
-    this.redactSecret = options.redactSecret || ((text) => text);
-    this.idleTimeoutSec = options.idleTimeoutSec;
-    this.onLog = options.onLog;
-  }
-  getScriptPath() {
-    return this.scriptPath;
-  }
-  getPid() {
-    return this.proc && !this.proc.killed && this.proc.pid ? this.proc.pid : null;
-  }
-  isRunning() {
-    return Boolean(this.proc && !this.proc.killed && this.proc.exitCode === null && this.proc.stdin?.writable);
-  }
-  isJobCancelled(jobId) {
-    return Boolean(jobId && this.cancelledJobs.has(jobId));
-  }
-  markJobCancelled(jobId) {
-    if (this.cancelledJobs.has(jobId)) return;
-    if (this.cancelledJobs.size >= MAX_CANCELLED_JOBS) {
-      const oldest = this.cancelledJobs.values().next().value;
-      if (oldest) this.cancelledJobs.delete(oldest);
-    }
-    this.cancelledJobs.add(jobId);
-  }
-  safeRedact(text) {
-    try {
-      return this.redactSecret(text);
-    } catch {
-      return text;
-    }
-  }
-  rejectAllInFlight(makeError) {
-    for (const entry of [...this.inFlight.values()]) {
-      if (entry.settled) continue;
-      entry.settled = true;
-      if (entry.timer) {
-        clearTimeout(entry.timer);
-        entry.timer = null;
-      }
-      this.inFlight.delete(entry.id);
-      entry.reject(makeError(entry));
-    }
-  }
-  resetProcess(reason) {
-    const procToKill = this.proc;
-    this.proc = null;
-    this.activePyBin = null;
-    this.stdoutDecoder = new StringDecoder("utf8");
-    this.stderrDecoder = new StringDecoder("utf8");
-    this.stdoutCarry = "";
-    this.stderrCarry = "";
-    if (procToKill) {
-      killChildProcessSync(procToKill);
-    }
-    if (reason) {
-      const safeReason = this.safeRedact(reason);
-      this.rejectAllInFlight(
-        (entry) => entry.cancelled ? new DaemonCancelledError() : new DaemonTransportError(safeReason)
-      );
-    }
-  }
-  handleStdoutChunk(chunk) {
-    this.stdoutCarry += typeof chunk === "string" ? chunk : this.stdoutDecoder.write(chunk);
-    const lines = this.stdoutCarry.split(/\r?\n/);
-    this.stdoutCarry = lines.pop() || "";
-    for (const rawLine of lines) {
-      const trimmed = rawLine.trim();
-      if (!trimmed) continue;
-      let msg;
-      try {
-        const parsed = JSON.parse(trimmed);
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          throw new Error("JSON message is not an object");
-        }
-        msg = parsed;
-      } catch (err) {
-        const errMsg = err instanceof Error ? err.message : String(err);
-        this.resetProcess(`Daemon malformed stdout JSON: ${errMsg}`);
-        return;
-      }
-      if (msg.method === "progress" && msg.params && typeof msg.params === "object") {
-        const p = msg.params;
-        const targetId = p.id !== void 0 && p.id !== null ? String(p.id) : "";
-        const entry = targetId ? this.inFlight.get(targetId) : void 0;
-        if (entry && !entry.settled && !entry.cancelled) {
-          const pct = Number(p.progress);
-          const message = this.safeRedact(String(p.message ?? ""));
-          try {
-            entry.onProgress?.(Number.isFinite(pct) ? pct : 0, message);
-          } catch {
-          }
-        }
-        continue;
-      }
-      if (msg.id !== void 0 && msg.id !== null) {
-        const reqId = String(msg.id);
-        const entry = this.inFlight.get(reqId);
-        if (!entry || entry.settled) continue;
-        entry.settled = true;
-        if (entry.timer) {
-          clearTimeout(entry.timer);
-          entry.timer = null;
-        }
-        this.inFlight.delete(reqId);
-        if (entry.cancelled) {
-          entry.reject(new DaemonCancelledError());
-          continue;
-        }
-        if (msg.error && typeof msg.error === "object") {
-          const rpcErr = msg.error;
-          const errMessage = this.safeRedact(String(rpcErr.message || "Unknown Python daemon RPC error"));
-          const code = typeof rpcErr.code === "number" ? rpcErr.code : -32e3;
-          entry.reject(new DaemonRpcError(errMessage, code, rpcErr.data));
-        } else {
-          const resultObj = msg.result && typeof msg.result === "object" && !Array.isArray(msg.result) ? msg.result : {};
-          entry.resolve(resultObj);
-        }
-      }
-    }
-  }
-  handleStderrChunk(chunk) {
-    const raw = typeof chunk === "string" ? chunk : this.stderrDecoder.write(chunk);
-    const redacted = this.safeRedact(raw);
-    this.stderrTail = (this.stderrTail + redacted).slice(-MAX_STDERR_TAIL_CHARS);
-    if (this.onLog) {
-      this.stderrCarry += redacted;
-      const lines = this.stderrCarry.split(/\r?\n/);
-      this.stderrCarry = lines.pop() || "";
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (trimmed) {
-          try {
-            this.onLog(trimmed);
-          } catch {
-          }
-        }
-      }
-    }
-  }
-  ensureStarted() {
-    if (!fs6.existsSync(this.scriptPath)) {
-      throw new DaemonTransportError(`Daemon script not found: ${this.scriptPath}`);
-    }
-    const pyBin = this.resolvePythonBin();
-    if (this.isRunning() && this.activePyBin === pyBin && this.proc) {
-      return this.proc;
-    }
-    if (this.proc) {
-      this.resetProcess("Restarting daemon due to Python binary change or dead pipe");
-    }
-    const args = [this.scriptPath];
-    if (typeof this.idleTimeoutSec === "number" && Number.isFinite(this.idleTimeoutSec) && this.idleTimeoutSec > 0) {
-      args.push("--idle-timeout", String(this.idleTimeoutSec));
-    }
-    this.stderrTail = "";
-    this.stderrCarry = "";
-    this.stdoutCarry = "";
-    const proc = spawn3(pyBin, args, {
-      cwd: this.projectRoot,
-      env: this.buildEnv(),
-      windowsHide: true,
-      stdio: ["pipe", "pipe", "pipe"]
-    });
-    this.proc = proc;
-    this.activePyBin = pyBin;
-    proc.stderr?.on("data", (chunk) => {
-      this.handleStderrChunk(chunk);
-    });
-    proc.stdout?.on("data", (chunk) => {
-      if (this.proc !== proc) return;
-      this.handleStdoutChunk(chunk);
-    });
-    proc.stdin?.on("error", (err) => {
-      if (this.proc !== proc) return;
-      this.resetProcess(`Daemon stdin pipe error: ${err instanceof Error ? err.message : String(err)}`);
-    });
-    proc.once("error", (err) => {
-      if (this.proc !== proc) return;
-      this.proc = null;
-      this.activePyBin = null;
-      const detail = this.safeRedact(err instanceof Error ? err.message : String(err));
-      this.rejectAllInFlight(
-        (entry) => entry.cancelled ? new DaemonCancelledError() : new DaemonTransportError(`Daemon spawn error: ${detail}`)
-      );
-    });
-    proc.once("close", (code, signal) => {
-      if (this.proc !== proc) return;
-      this.proc = null;
-      this.activePyBin = null;
-      const tail = this.stderrTail.slice(-400).trim();
-      const detail = tail ? ` (stderr: ${tail})` : "";
-      this.rejectAllInFlight(
-        (entry) => entry.cancelled ? new DaemonCancelledError() : new DaemonTransportError(
-          `Daemon exited unexpectedly (code=${code ?? "null"}, signal=${signal ?? "null"})${detail}`
-        )
-      );
-    });
-    return proc;
-  }
-  call(method, params = {}, options = {}) {
-    if (this.isJobCancelled(options.jobId)) {
-      return Promise.reject(new DaemonCancelledError());
-    }
-    const run = async () => {
-      if (this.isJobCancelled(options.jobId)) {
-        throw new DaemonCancelledError();
-      }
-      const proc = this.ensureStarted();
-      if (!proc.stdin || !proc.stdin.writable) {
-        this.resetProcess("Daemon stdin is not writable");
-        throw new DaemonTransportError("Daemon stdin is not writable");
-      }
-      const reqId = `req_${++this.seq}_${Date.now()}`;
-      const defaultTimeout = method === "ping" || method === "health" || method === "unload" || method === "shutdown" ? 15e3 : 6e5;
-      const timeoutMs = typeof options.timeoutMs === "number" && options.timeoutMs > 0 ? options.timeoutMs : defaultTimeout;
-      return await new Promise((resolve, reject) => {
-        const entry = {
-          id: reqId,
-          jobId: options.jobId,
-          onProgress: options.onProgress,
-          resolve,
-          reject,
-          timer: null,
-          cancelled: false,
-          settled: false
-        };
-        entry.timer = setTimeout(() => {
-          if (entry.settled) return;
-          entry.settled = true;
-          this.inFlight.delete(reqId);
-          const tail = this.safeRedact(this.stderrTail.slice(-300).trim());
-          this.resetProcess();
-          reject(
-            new DaemonTimeoutError(
-              `Daemon call '${method}' timed out after ${timeoutMs}ms${tail ? ` (${tail})` : ""}`
-            )
-          );
-        }, timeoutMs);
-        entry.timer.unref?.();
-        this.inFlight.set(reqId, entry);
-        const payload = JSON.stringify({
-          jsonrpc: "2.0",
-          id: reqId,
-          method,
-          params
-        });
-        try {
-          proc.stdin.write(`${payload}
-`, "utf8", (writeErr) => {
-            if (writeErr && !entry.settled) {
-              entry.settled = true;
-              if (entry.timer) {
-                clearTimeout(entry.timer);
-                entry.timer = null;
-              }
-              this.inFlight.delete(reqId);
-              this.resetProcess(`Daemon stdin write error: ${writeErr.message}`);
-              reject(new DaemonTransportError(this.safeRedact(writeErr.message)));
-            }
-          });
-        } catch (err) {
-          if (!entry.settled) {
-            entry.settled = true;
-            if (entry.timer) {
-              clearTimeout(entry.timer);
-              entry.timer = null;
-            }
-            this.inFlight.delete(reqId);
-            const msg = this.safeRedact(err instanceof Error ? err.message : String(err));
-            this.resetProcess(`Daemon stdin write failed: ${msg}`);
-            reject(new DaemonTransportError(msg));
-          }
-        }
-      });
-    };
-    const resultPromise = this.queueTail.then(run, run);
-    this.queueTail = resultPromise.then(
-      () => void 0,
-      () => void 0
-    );
-    return resultPromise;
-  }
-  cancelJob(jobId) {
-    if (jobId) {
-      this.markJobCancelled(jobId);
-    }
-    let killedTarget = false;
-    for (const entry of [...this.inFlight.values()]) {
-      if (!jobId || entry.jobId === jobId) {
-        entry.cancelled = true;
-        killedTarget = true;
-        if (!entry.settled) {
-          entry.settled = true;
-          if (entry.timer) {
-            clearTimeout(entry.timer);
-            entry.timer = null;
-          }
-          this.inFlight.delete(entry.id);
-          entry.reject(new DaemonCancelledError());
-        }
-      }
-    }
-    if (killedTarget || !jobId) {
-      this.resetProcess();
-    }
-  }
-  terminate() {
-    for (const entry of [...this.inFlight.values()]) {
-      entry.cancelled = true;
-      if (!entry.settled) {
-        entry.settled = true;
-        if (entry.timer) {
-          clearTimeout(entry.timer);
-          entry.timer = null;
-        }
-        this.inFlight.delete(entry.id);
-        entry.reject(new DaemonCancelledError("Python daemon terminated"));
-      }
-    }
-    this.resetProcess();
-  }
-};
-
-// server/local/semaphore.mjs
-var AsyncSemaphore = class {
-  maxConcurrency;
-  activeCount = 0;
-  queue = [];
-  reservedSlots = /* @__PURE__ */ new Map();
-  constructor(maxConcurrency = 1) {
-    this.maxConcurrency = Math.max(1, Math.floor(maxConcurrency));
-  }
-  get max() {
-    return this.maxConcurrency;
-  }
-  get active() {
-    return this.activeCount;
-  }
-  get pending() {
-    return this.queue.length;
-  }
-  get reservedCount() {
-    return this.reservedSlots.size;
-  }
-  setMaxConcurrency(n) {
-    this.maxConcurrency = Math.max(1, Math.floor(n));
-    this.drain();
-  }
-  acquire(jobId = null, priority = 0) {
-    if (jobId && this.reservedSlots.has(jobId)) {
-      const timer = this.reservedSlots.get(jobId);
-      clearTimeout(timer);
-      this.reservedSlots.delete(jobId);
-      return Promise.resolve();
-    }
-    return new Promise((resolve) => {
-      this.queue.push({ resolve, jobId, priority: Number(priority) || 0 });
-      if (this.queue.length > 1) {
-        this.queue.sort((a, b) => b.priority - a.priority);
-      }
-      this.drain();
-    });
-  }
-  releaseWithHandoff(jobId, ttlMs = 5e3) {
-    if (!jobId) {
-      this.release();
-      return;
-    }
-    const existingIdx = this.queue.findIndex((item) => item.jobId === jobId);
-    if (existingIdx !== -1) {
-      const [nextItem] = this.queue.splice(existingIdx, 1);
-      nextItem.resolve();
-      return;
-    }
-    const prevTimer = this.reservedSlots.get(jobId);
-    if (prevTimer) {
-      clearTimeout(prevTimer);
-    }
-    const timer = setTimeout(() => {
-      if (this.reservedSlots.has(jobId)) {
-        this.reservedSlots.delete(jobId);
-        this.activeCount = Math.max(0, this.activeCount - 1);
-        this.drain();
-      }
-    }, Math.max(50, ttlMs));
-    if (typeof timer.unref === "function") {
-      timer.unref();
-    }
-    this.reservedSlots.set(jobId, timer);
-  }
-  release() {
-    this.activeCount = Math.max(0, this.activeCount - 1);
-    this.drain();
-  }
-  clearReservations() {
-    for (const timer of this.reservedSlots.values()) {
-      clearTimeout(timer);
-    }
-    const released = this.reservedSlots.size;
-    this.reservedSlots.clear();
-    this.activeCount = Math.max(0, this.activeCount - released);
-    this.drain();
-  }
-  drain() {
-    while (this.activeCount < this.maxConcurrency && this.queue.length > 0) {
-      this.activeCount++;
-      const next = this.queue.shift();
-      next.resolve();
-    }
-  }
-};
+import path6 from "path";
 
 // server/local/tempGc.mjs
 import fs10 from "fs";
@@ -5453,6 +4711,1209 @@ function cleanTemp(options) {
   };
 }
 
+// server/local/projectLibrary.mjs
+function safeProjectId(raw) {
+  return String(raw || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 96);
+}
+function deepCloneJson(val) {
+  try {
+    return JSON.parse(JSON.stringify(val));
+  } catch {
+    return val && typeof val === "object" ? { ...val } : val;
+  }
+}
+function fileExistsSafe(filePath) {
+  if (!filePath || typeof filePath !== "string") return false;
+  try {
+    return fs6.existsSync(filePath) && fs6.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+function writeJsonAtomic(filePath, data, pretty = false) {
+  fs6.mkdirSync(path6.dirname(filePath), { recursive: true });
+  const text = pretty ? JSON.stringify(data, null, 2) : JSON.stringify(data);
+  const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  try {
+    fs6.writeFileSync(tmp, text, "utf8");
+    fs6.renameSync(tmp, filePath);
+  } catch {
+    try {
+      if (fs6.existsSync(tmp)) fs6.unlinkSync(tmp);
+    } catch {
+    }
+    fs6.writeFileSync(filePath, text, "utf8");
+  }
+}
+function hasMeaningfulProjectContent(project) {
+  if (!project || typeof project !== "object") return false;
+  if (project.currentVideo && project.currentVideo.filePath) return true;
+  if (project.backgroundVideo && project.backgroundVideo.filePath) return true;
+  if (project.instrumentalPath || project.vocalsPath) return true;
+  if (Array.isArray(project.audioTracks) && project.audioTracks.length > 0) return true;
+  if (Array.isArray(project.lyricsLines) && project.lyricsLines.length > 0) return true;
+  if (typeof project.customLyricsText === "string" && project.customLyricsText.trim().length > 0) return true;
+  return false;
+}
+function extractProjectSessionIds(project, tempDir = "") {
+  const sessions = /* @__PURE__ */ new Set();
+  const roots = /* @__PURE__ */ new Set();
+  const normTemp = tempDir ? path6.resolve(tempDir).replace(/\\/g, "/").replace(/\/+$/, "") : "";
+  const walk = (val, depth = 0) => {
+    if (depth > 10 || val === null || val === void 0) return;
+    if (typeof val === "string") {
+      extractTempReferencesFromString(val, normTemp, sessions, roots);
+      return;
+    }
+    if (Array.isArray(val)) {
+      for (const item of val) walk(item, depth + 1);
+      return;
+    }
+    if (typeof val === "object") {
+      for (const v of Object.values(val)) walk(v, depth + 1);
+    }
+  };
+  walk(project, 0);
+  return { sessionIds: Array.from(sessions), rootFiles: Array.from(roots) };
+}
+function buildIndexEntry(project, isolatedSettings, folderPath, tempDir = "") {
+  const { sessionIds, rootFiles } = extractProjectSessionIds(project, tempDir);
+  const lines = Array.isArray(project.lyricsLines) ? project.lyricsLines : [];
+  const timedLines = lines.filter((l) => l && l.hasTiming !== false && Number(l.endTime) > Number(l.startTime)).length;
+  const mediaPath = String(project.currentVideo?.filePath || "");
+  const mediaName = String(project.currentVideo?.fileName || (mediaPath ? path6.basename(mediaPath) : ""));
+  return {
+    id: String(project.id),
+    name: String(project.name || "Dự án Karaoke"),
+    createdAt: Number(project.createdAt) || Date.now(),
+    updatedAt: Number(project.updatedAt) || Date.now(),
+    mediaFileName: mediaName,
+    mediaFilePath: mediaPath,
+    duration: Number(project.duration || project.currentVideo?.duration || 0),
+    lyricsCount: lines.length,
+    timedLyricsCount: timedLines,
+    hasBeat: Boolean(project.instrumentalPath && fileExistsSafe(project.instrumentalPath)),
+    hasVocals: Boolean(project.vocalsPath && fileExistsSafe(project.vocalsPath)),
+    instrumentalPath: project.instrumentalPath || null,
+    vocalsPath: project.vocalsPath || null,
+    activeTemplateName: project.activeTemplateName || null,
+    selectedPreset: project.selectedPreset || null,
+    savedFilePath: isolatedSettings?.savedFilePath || project.__isolatedSettings?.savedFilePath || null,
+    sessionIds,
+    rootFiles,
+    folderPath
+  };
+}
+var ProjectLibraryStore = class {
+  constructor(projectsDir, sanitizeProjectFn) {
+    this.projectsDir = projectsDir;
+    this.libraryDir = path6.join(projectsDir, "library");
+    this.indexFile = path6.join(this.libraryDir, "projects_index.json");
+    this.isolationStateFile = path6.join(projectsDir, "isolation_state.json");
+    this.sanitizeProjectFn = typeof sanitizeProjectFn === "function" ? sanitizeProjectFn : (p) => p;
+    fs6.mkdirSync(this.libraryDir, { recursive: true });
+  }
+  getProjectDir(projectId) {
+    const id = safeProjectId(projectId);
+    if (!id) throw new Error("Invalid projectId");
+    return path6.join(this.libraryDir, id);
+  }
+  getProjectFilePath(projectId) {
+    return path6.join(this.getProjectDir(projectId), "project.ksproj");
+  }
+  loadIsolationState() {
+    try {
+      if (!fileExistsSafe(this.isolationStateFile)) return { version: 1, byProject: {} };
+      const parsed = JSON.parse(fs6.readFileSync(this.isolationStateFile, "utf8"));
+      const byProject = parsed && typeof parsed.byProject === "object" && !Array.isArray(parsed.byProject) ? parsed.byProject : {};
+      return { version: 1, byProject, updatedAt: Number(parsed?.updatedAt) || Date.now() };
+    } catch {
+      return { version: 1, byProject: {} };
+    }
+  }
+  saveIsolationState(byProject) {
+    const clean = byProject && typeof byProject === "object" && !Array.isArray(byProject) ? byProject : {};
+    const payload = { version: 1, updatedAt: Date.now(), byProject: clean };
+    writeJsonAtomic(this.isolationStateFile, payload, false);
+    return payload;
+  }
+  readIndex() {
+    try {
+      if (!fileExistsSafe(this.indexFile)) return { version: 1, projects: {} };
+      const parsed = JSON.parse(fs6.readFileSync(this.indexFile, "utf8"));
+      const projects = parsed && typeof parsed.projects === "object" && !Array.isArray(parsed.projects) ? parsed.projects : {};
+      return { version: 1, projects };
+    } catch {
+      return { version: 1, projects: {} };
+    }
+  }
+  writeIndex(projectsMap) {
+    writeJsonAtomic(this.indexFile, {
+      version: 1,
+      updatedAt: Date.now(),
+      projects: projectsMap
+    }, true);
+  }
+  saveProject(project, isolatedSettings = null, tempDir = "") {
+    if (!project || typeof project !== "object" || typeof project.id !== "string") {
+      throw new Error("Thiếu dữ liệu dự án hợp lệ.");
+    }
+    const id = safeProjectId(project.id);
+    if (!id) throw new Error("Mã dự án không hợp lệ.");
+    const dir = path6.join(this.libraryDir, id);
+    const filePath = path6.join(dir, "project.ksproj");
+    const bakPath = `${filePath}.bak`;
+    fs6.mkdirSync(dir, { recursive: true });
+    const isoState = this.loadIsolationState();
+    const mergedIso = isolatedSettings && typeof isolatedSettings === "object" ? deepCloneJson(isolatedSettings) : project.__isolatedSettings && typeof project.__isolatedSettings === "object" ? deepCloneJson(project.__isolatedSettings) : isoState.byProject[project.id] ? deepCloneJson(isoState.byProject[project.id]) : null;
+    const cleanProject = deepCloneJson(project);
+    if (mergedIso) {
+      cleanProject.__isolatedSettings = mergedIso;
+      isoState.byProject[project.id] = mergedIso;
+      this.saveIsolationState(isoState.byProject);
+    }
+    const payload = {
+      format: "karamax-project",
+      version: 2,
+      savedAt: Date.now(),
+      project: cleanProject,
+      isolatedSettings: mergedIso
+    };
+    if (fileExistsSafe(filePath)) {
+      try {
+        fs6.copyFileSync(filePath, bakPath);
+      } catch {
+      }
+    }
+    writeJsonAtomic(filePath, payload, false);
+    const idx = this.readIndex();
+    const entry = buildIndexEntry(cleanProject, mergedIso, dir, tempDir);
+    idx.projects[id] = entry;
+    this.writeIndex(idx.projects);
+    return { filePath, entry };
+  }
+  syncWorkspaceProjects(projects, tempDir = "") {
+    if (!Array.isArray(projects) || projects.length === 0) return;
+    const idx = this.readIndex();
+    const isoState = this.loadIsolationState();
+    let indexDirty = false;
+    for (const proj of projects) {
+      if (!proj || typeof proj.id !== "string" || proj.origin === "batch") continue;
+      const id = safeProjectId(proj.id);
+      if (!id) continue;
+      const alreadyIndexed = Boolean(idx.projects[id]);
+      if (!alreadyIndexed && !hasMeaningfulProjectContent(proj)) continue;
+      const dir = path6.join(this.libraryDir, id);
+      const filePath = path6.join(dir, "project.ksproj");
+      const mergedIso = proj.__isolatedSettings || isoState.byProject[proj.id] || null;
+      const cleanProject = deepCloneJson(proj);
+      if (mergedIso) cleanProject.__isolatedSettings = deepCloneJson(mergedIso);
+      const payload = {
+        format: "karamax-project",
+        version: 2,
+        savedAt: Date.now(),
+        project: cleanProject,
+        isolatedSettings: mergedIso
+      };
+      try {
+        writeJsonAtomic(filePath, payload, false);
+        idx.projects[id] = buildIndexEntry(cleanProject, mergedIso, dir, tempDir);
+        indexDirty = true;
+      } catch {
+      }
+    }
+    if (indexDirty) {
+      this.writeIndex(idx.projects);
+    }
+  }
+  loadProject(projectId) {
+    const id = safeProjectId(projectId);
+    if (!id) return null;
+    const filePath = path6.join(this.libraryDir, id, "project.ksproj");
+    const bakPath = `${filePath}.bak`;
+    const candidates = [filePath, bakPath].filter(fileExistsSafe);
+    for (const fp of candidates) {
+      try {
+        const parsed = JSON.parse(fs6.readFileSync(fp, "utf8"));
+        const rawProj = parsed?.project || (parsed?.id ? parsed : null);
+        if (!rawProj || typeof rawProj.id !== "string") continue;
+        const sanitized = this.sanitizeProjectFn(rawProj);
+        const isoState = this.loadIsolationState();
+        const isolatedSettings = parsed?.isolatedSettings || rawProj.__isolatedSettings || isoState.byProject[rawProj.id] || null;
+        if (isolatedSettings) {
+          sanitized.__isolatedSettings = deepCloneJson(isolatedSettings);
+        }
+        return { project: sanitized, isolatedSettings };
+      } catch {
+      }
+    }
+    return null;
+  }
+  listProjects({ tempDir = "", workspaceProjects = [], openProjectIds = [] } = {}) {
+    if (Array.isArray(workspaceProjects) && workspaceProjects.length > 0) {
+      this.syncWorkspaceProjects(workspaceProjects, tempDir);
+    }
+    const idx = this.readIndex();
+    const openSet = new Set(Array.isArray(openProjectIds) ? openProjectIds : []);
+    let indexChanged = false;
+    try {
+      for (const ent of fs6.readdirSync(this.libraryDir, { withFileTypes: true })) {
+        if (!ent.isDirectory()) continue;
+        const id = safeProjectId(ent.name);
+        if (!id || idx.projects[id]) continue;
+        const loaded = this.loadProject(id);
+        if (loaded?.project) {
+          idx.projects[id] = buildIndexEntry(loaded.project, loaded.isolatedSettings, path6.join(this.libraryDir, id), tempDir);
+          indexChanged = true;
+        }
+      }
+    } catch {
+    }
+    for (const id of Object.keys(idx.projects)) {
+      const fp = path6.join(this.libraryDir, id, "project.ksproj");
+      if (!fileExistsSafe(fp) && !fileExistsSafe(`${fp}.bak`)) {
+        delete idx.projects[id];
+        indexChanged = true;
+      }
+    }
+    if (indexChanged) this.writeIndex(idx.projects);
+    const results = [];
+    for (const [id, meta] of Object.entries(idx.projects)) {
+      let tempBytes = 0;
+      const sessionIds = Array.isArray(meta.sessionIds) ? meta.sessionIds : [];
+      if (tempDir) {
+        for (const sess of sessionIds) {
+          const sessPath = path6.join(tempDir, sess);
+          if (fs6.existsSync(sessPath)) {
+            tempBytes += measureEntrySafe(sessPath).bytes;
+          }
+        }
+        const rootFiles = Array.isArray(meta.rootFiles) ? meta.rootFiles : [];
+        for (const rf of rootFiles) {
+          const rfPath = path6.join(tempDir, rf);
+          if (fileExistsSafe(rfPath)) {
+            tempBytes += measureEntrySafe(rfPath).bytes;
+          }
+        }
+      }
+      const mediaPath = String(meta.mediaFilePath || "");
+      const mediaMissing = Boolean(mediaPath && !fileExistsSafe(mediaPath));
+      const hasBeat = Boolean(meta.instrumentalPath && fileExistsSafe(meta.instrumentalPath));
+      const hasVocals = Boolean(meta.vocalsPath && fileExistsSafe(meta.vocalsPath));
+      results.push({
+        id: meta.id || id,
+        name: meta.name || "Dự án Karaoke",
+        createdAt: Number(meta.createdAt) || 0,
+        updatedAt: Number(meta.updatedAt) || 0,
+        mediaFileName: meta.mediaFileName || "",
+        mediaFilePath: mediaPath,
+        mediaMissing,
+        duration: Number(meta.duration) || 0,
+        lyricsCount: Number(meta.lyricsCount) || 0,
+        timedLyricsCount: Number(meta.timedLyricsCount) || 0,
+        hasBeat,
+        hasVocals,
+        activeTemplateName: meta.activeTemplateName || null,
+        selectedPreset: meta.selectedPreset || null,
+        savedFilePath: meta.savedFilePath || null,
+        sessionCount: sessionIds.length,
+        tempBytes,
+        isOpen: openSet.has(meta.id || id)
+      });
+    }
+    results.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    return results;
+  }
+  renameProject(projectId, newName) {
+    const clean = String(newName || "").trim().slice(0, 140);
+    if (!clean) throw new Error("Tên dự án không được để trống.");
+    const loaded = this.loadProject(projectId);
+    if (!loaded?.project) throw new Error("Không tìm thấy dự án trong thư viện.");
+    loaded.project.name = clean;
+    loaded.project.updatedAt = Date.now();
+    return this.saveProject(loaded.project, loaded.isolatedSettings);
+  }
+  duplicateProject(projectId, customName = "", tempDir = "") {
+    const loaded = this.loadProject(projectId);
+    if (!loaded?.project) throw new Error("Không tìm thấy dự án cần nhân bản.");
+    const now = Date.now();
+    const newId = `proj_${now}_${Math.random().toString(36).slice(2, 7)}`;
+    const copyProj = deepCloneJson(loaded.project);
+    copyProj.id = newId;
+    copyProj.name = String(customName || "").trim() || `${copyProj.name || "Dự án"} (Bản sao)`;
+    copyProj.createdAt = now;
+    copyProj.updatedAt = now;
+    const copyIso = loaded.isolatedSettings ? deepCloneJson(loaded.isolatedSettings) : null;
+    if (copyIso) {
+      copyIso.savedFilePath = null;
+      copyProj.__isolatedSettings = copyIso;
+    }
+    const saved = this.saveProject(copyProj, copyIso, tempDir);
+    return { project: copyProj, isolatedSettings: copyIso, entry: saved.entry };
+  }
+  deleteProject(projectId, { tempDir = "", purgeTemp = false, activeSessionIds = [], activeRootFiles = [] } = {}) {
+    const id = safeProjectId(projectId);
+    if (!id) throw new Error("Mã dự án không hợp lệ.");
+    const idx = this.readIndex();
+    const meta = idx.projects[id] || null;
+    const loaded = this.loadProject(id);
+    const candidateSessions = new Set(Array.isArray(meta?.sessionIds) ? meta.sessionIds : []);
+    const candidateRoots = new Set(Array.isArray(meta?.rootFiles) ? meta.rootFiles : []);
+    if (loaded?.project) {
+      const refs = extractProjectSessionIds(loaded.project, tempDir);
+      for (const s of refs.sessionIds) candidateSessions.add(s);
+      for (const r of refs.rootFiles) candidateRoots.add(r);
+    }
+    const dir = path6.join(this.libraryDir, id);
+    if (fs6.existsSync(dir)) {
+      fs6.rmSync(dir, { recursive: true, force: true });
+    }
+    if (idx.projects[id]) {
+      delete idx.projects[id];
+      this.writeIndex(idx.projects);
+    }
+    const isoState = this.loadIsolationState();
+    if (isoState.byProject[projectId] || isoState.byProject[id]) {
+      delete isoState.byProject[projectId];
+      delete isoState.byProject[id];
+      this.saveIsolationState(isoState.byProject);
+    }
+    let freedBytes = 0;
+    const deletedSessions = [];
+    const keptSharedSessions = [];
+    if (purgeTemp && tempDir && (candidateSessions.size > 0 || candidateRoots.size > 0)) {
+      const protection = collectProtectedReferences({
+        tempDir,
+        projectsDir: this.projectsDir,
+        activeSessionIds,
+        activeRootFiles
+      });
+      if (!protection.abortedReason) {
+        for (const sessId of candidateSessions) {
+          if (protection.protectedSessions.has(sessId)) {
+            keptSharedSessions.push(sessId);
+            continue;
+          }
+          const sessPath = path6.join(tempDir, sessId);
+          if (fs6.existsSync(sessPath)) {
+            const res = deleteDirContentsSafely(sessPath);
+            freedBytes += res.freedBytes;
+            if (res.removedDir || !fs6.existsSync(sessPath)) {
+              deletedSessions.push(sessId);
+            }
+          }
+        }
+        for (const rf of candidateRoots) {
+          if (protection.protectedRootFiles.has(rf)) continue;
+          const rfPath = path6.join(tempDir, rf);
+          if (fileExistsSafe(rfPath)) {
+            try {
+              const sz = fs6.lstatSync(rfPath).size;
+              fs6.unlinkSync(rfPath);
+              freedBytes += sz;
+            } catch {
+            }
+          }
+        }
+      }
+    }
+    return {
+      ok: true,
+      deletedId: id,
+      freedBytes,
+      deletedSessions,
+      keptSharedSessions
+    };
+  }
+};
+
+// server/local/projects.mjs
+import fs9 from "fs";
+import path10 from "path";
+function fileExistsSafe2(filePath) {
+  if (!filePath || typeof filePath !== "string") return false;
+  try {
+    return fs9.existsSync(filePath) && fs9.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+function resolveStemWithSiblingFallback(stemPath) {
+  if (!stemPath || typeof stemPath !== "string") {
+    return { resolvedPath: null, ext: "" };
+  }
+  if (fileExistsSafe2(stemPath)) {
+    return { resolvedPath: stemPath, ext: path10.extname(stemPath).toLowerCase() };
+  }
+  const lower = stemPath.toLowerCase();
+  if (lower.endsWith(".wav") || lower.endsWith(".flac")) {
+    const altExt = lower.endsWith(".wav") ? ".flac" : ".wav";
+    const altPath = stemPath.slice(0, lower.endsWith(".wav") ? -4 : -5) + altExt;
+    if (fileExistsSafe2(altPath)) {
+      return { resolvedPath: altPath, ext: altExt };
+    }
+  }
+  return { resolvedPath: null, ext: "" };
+}
+function syncStemUrlExtension(url, ext) {
+  if (typeof url !== "string" || !url || ext !== ".wav" && ext !== ".flac") {
+    return url;
+  }
+  return url.replace(/\.(wav|flac)(\?.*)?$/i, `${ext}$2`);
+}
+function sanitizeProjectForRestore(project) {
+  const clone = { ...project };
+  if (clone.currentVideo && typeof clone.currentVideo === "object") {
+    const hasMainFile = fileExistsSafe2(clone.currentVideo.filePath);
+    const hasAudioSrc = fileExistsSafe2(clone.currentVideo.audioSourcePath);
+    clone.currentVideo = {
+      ...clone.currentVideo,
+      isMissing: !hasMainFile,
+      audioSourcePath: hasAudioSrc ? clone.currentVideo.audioSourcePath : null
+    };
+  }
+  if (clone.backgroundVideo && typeof clone.backgroundVideo === "object") {
+    const hasBgFile = fileExistsSafe2(clone.backgroundVideo.filePath);
+    clone.backgroundVideo = {
+      ...clone.backgroundVideo,
+      isMissing: !hasBgFile
+    };
+  }
+  if (clone.externalBeatTrack && typeof clone.externalBeatTrack === "object") {
+    const hasExtPath = typeof clone.externalBeatTrack.filePath === "string" && clone.externalBeatTrack.filePath.length > 0;
+    clone.externalBeatTrack = {
+      ...clone.externalBeatTrack,
+      isMissing: hasExtPath ? !fileExistsSafe2(clone.externalBeatTrack.filePath) : false
+    };
+  }
+  if (Array.isArray(clone.audioTracks)) {
+    clone.audioTracks = clone.audioTracks.map((trk) => {
+      if (!trk || typeof trk !== "object") return trk;
+      const hasTrkPath = typeof trk.filePath === "string" && trk.filePath.length > 0;
+      return {
+        ...trk,
+        isMissing: hasTrkPath ? !fileExistsSafe2(trk.filePath) : false
+      };
+    });
+  }
+  const inst = resolveStemWithSiblingFallback(clone.instrumentalPath);
+  if (!inst.resolvedPath) {
+    clone.instrumentalPath = null;
+    clone.instrumentalUrl = null;
+    clone.instrumentalWaveform = [];
+    if (clone.activeAudioTrack === "beat") {
+      clone.activeAudioTrack = "original";
+    }
+  } else {
+    clone.instrumentalPath = inst.resolvedPath;
+    clone.instrumentalUrl = syncStemUrlExtension(clone.instrumentalUrl, inst.ext);
+  }
+  const voc = resolveStemWithSiblingFallback(clone.vocalsPath);
+  if (!voc.resolvedPath) {
+    clone.vocalsPath = null;
+    clone.vocalsUrl = null;
+    clone.vocalsWaveform = [];
+  } else {
+    clone.vocalsPath = voc.resolvedPath;
+    clone.vocalsUrl = syncStemUrlExtension(clone.vocalsUrl, voc.ext);
+  }
+  if (typeof clone.vocalsDryPath === "string" && clone.vocalsDryPath) {
+    const dry = resolveStemWithSiblingFallback(clone.vocalsDryPath);
+    if (!dry.resolvedPath) {
+      clone.vocalsDryPath = null;
+      clone.vocalsDryUrl = null;
+    } else {
+      clone.vocalsDryPath = dry.resolvedPath;
+      clone.vocalsDryUrl = syncStemUrlExtension(clone.vocalsDryUrl, dry.ext);
+    }
+  }
+  if (typeof clone.customLyricsText === "string" && clone.customLyricsText) {
+    clone.customLyricsText = sanitizeHomoglyphsAndUnicode(clone.customLyricsText);
+  }
+  if (Array.isArray(clone.lyricsLines) && clone.lyricsLines.length > 0) {
+    clone.lyricsLines = clone.lyricsLines.map((l2) => {
+      if (!l2 || typeof l2 !== "object") return l2;
+      const cleanText = typeof l2.text === "string" ? sanitizeHomoglyphsAndUnicode(l2.text) : l2.text;
+      const cleanSylls = Array.isArray(l2.syllables) ? l2.syllables.map((sy) => sy && typeof sy.text === "string" ? { ...sy, text: sanitizeHomoglyphsAndUnicode(sy.text) } : sy) : l2.syllables;
+      return { ...l2, text: cleanText, syllables: cleanSylls };
+    });
+  }
+  return clone;
+}
+var ProjectWorkspaceStore = class {
+  projectsDir;
+  workspaceFile;
+  batchDir;
+  batchStateFile;
+  library;
+  constructor(projectRoot) {
+    this.projectsDir = path10.join(projectRoot, "projects");
+    this.workspaceFile = path10.join(this.projectsDir, "workspace_autosave.json");
+    this.batchDir = path10.join(this.projectsDir, "batch");
+    this.batchStateFile = path10.join(this.projectsDir, "batch_state.json");
+    fs9.mkdirSync(this.projectsDir, { recursive: true });
+    fs9.mkdirSync(this.batchDir, { recursive: true });
+    this.library = new ProjectLibraryStore(this.projectsDir, sanitizeProjectForRestore);
+  }
+  getWorkspaceFilePath() {
+    return this.workspaceFile;
+  }
+  getBatchProjectFilePath(projectId) {
+    const safeId = String(projectId || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 96);
+    if (!safeId) throw new Error("Invalid batch projectId");
+    return path10.join(this.batchDir, `${safeId}.ksproj`);
+  }
+  loadBatchState() {
+    try {
+      if (!fs9.existsSync(this.batchStateFile)) return null;
+      const raw = fs9.readFileSync(this.batchStateFile, "utf8");
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object") return null;
+      const queue = Array.isArray(parsed.batchQueue) ? parsed.batchQueue : [];
+      return {
+        version: Number(parsed.version) || 2,
+        batchQueue: queue,
+        batchConfig: parsed.batchConfig && typeof parsed.batchConfig === "object" ? parsed.batchConfig : null,
+        savedAt: Number(parsed.savedAt) || Date.now()
+      };
+    } catch {
+      return null;
+    }
+  }
+  saveBatchState(snapshot) {
+    const payload = {
+      version: 2,
+      batchQueue: Array.isArray(snapshot?.batchQueue) ? snapshot.batchQueue : [],
+      batchConfig: snapshot?.batchConfig && typeof snapshot.batchConfig === "object" ? snapshot.batchConfig : {},
+      savedAt: Date.now()
+    };
+    fs9.mkdirSync(this.projectsDir, { recursive: true });
+    const tmpFile = `${this.batchStateFile}.tmp.${process.pid}.${Date.now()}`;
+    fs9.writeFileSync(tmpFile, JSON.stringify(payload), "utf8");
+    fs9.renameSync(tmpFile, this.batchStateFile);
+    return payload;
+  }
+  saveBatchProject(projectId, project) {
+    fs9.mkdirSync(this.batchDir, { recursive: true });
+    const filePath = this.getBatchProjectFilePath(projectId);
+    const payload = {
+      format: "karastudio-project",
+      version: 1,
+      origin: "batch",
+      savedAt: Date.now(),
+      project: { ...project, id: projectId, origin: "batch" }
+    };
+    const tmpFile = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+    fs9.writeFileSync(tmpFile, JSON.stringify(payload), "utf8");
+    fs9.renameSync(tmpFile, filePath);
+    return { filePath, savedAt: payload.savedAt };
+  }
+  loadBatchProject(projectId) {
+    const filePath = this.getBatchProjectFilePath(projectId);
+    if (!fileExistsSafe2(filePath)) return null;
+    const raw = fs9.readFileSync(filePath, "utf8");
+    const parsed = JSON.parse(raw);
+    const project = parsed?.project || (parsed?.id ? parsed : void 0);
+    if (!project || typeof project.id !== "string") return null;
+    return sanitizeProjectForRestore(project);
+  }
+  deleteBatchProject(projectId) {
+    try {
+      const filePath = this.getBatchProjectFilePath(projectId);
+      if (fs9.existsSync(filePath)) {
+        fs9.unlinkSync(filePath);
+        return true;
+      }
+    } catch {
+    }
+    return false;
+  }
+  loadWorkspace() {
+    try {
+      if (!fs9.existsSync(this.workspaceFile)) return null;
+      const raw = fs9.readFileSync(this.workspaceFile, "utf8");
+      const parsed = JSON.parse(raw);
+      if (!parsed || !Array.isArray(parsed.projects) || parsed.projects.length === 0) {
+        return null;
+      }
+      const sanitizedProjects = parsed.projects.filter((p) => Boolean(p && typeof p.id === "string")).map((p) => sanitizeProjectForRestore(p));
+      if (sanitizedProjects.length === 0) return null;
+      const activeExists = sanitizedProjects.some((p) => p.id === parsed.activeProjectId);
+      return {
+        version: Number(parsed.version) || 1,
+        activeProjectId: activeExists ? String(parsed.activeProjectId) : sanitizedProjects[0].id,
+        projects: sanitizedProjects,
+        savedAt: Number(parsed.savedAt) || Date.now()
+      };
+    } catch {
+      return null;
+    }
+  }
+  saveWorkspace(snapshot, tempDir = "") {
+    const projects = Array.isArray(snapshot.projects) ? snapshot.projects : [];
+    const activeProjectId = snapshot.activeProjectId && projects.some((p) => p.id === snapshot.activeProjectId) ? snapshot.activeProjectId : projects[0]?.id || "";
+    const payload = {
+      version: 1,
+      activeProjectId,
+      projects,
+      savedAt: Date.now()
+    };
+    fs9.mkdirSync(this.projectsDir, { recursive: true });
+    const tmpFile = `${this.workspaceFile}.tmp.${process.pid}.${Date.now()}`;
+    fs9.writeFileSync(tmpFile, JSON.stringify(payload), "utf8");
+    fs9.renameSync(tmpFile, this.workspaceFile);
+    try {
+      this.library.syncWorkspaceProjects(projects, tempDir);
+    } catch {
+    }
+    return payload;
+  }
+  removeProjectFromWorkspaceFile(projectId) {
+    try {
+      if (!fs9.existsSync(this.workspaceFile)) return false;
+      const raw = fs9.readFileSync(this.workspaceFile, "utf8");
+      const parsed = JSON.parse(raw);
+      if (!parsed || !Array.isArray(parsed.projects)) return false;
+      const next = parsed.projects.filter((p) => p && p.id !== projectId);
+      if (next.length === parsed.projects.length) return false;
+      const nextActive = next.some((p) => p.id === parsed.activeProjectId) ? parsed.activeProjectId : next[0]?.id || "";
+      const tmpFile = `${this.workspaceFile}.tmp.${process.pid}.${Date.now()}`;
+      fs9.writeFileSync(tmpFile, JSON.stringify({ ...parsed, activeProjectId: nextActive, projects: next, savedAt: Date.now() }), "utf8");
+      fs9.renameSync(tmpFile, this.workspaceFile);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  saveSingleProjectFile(filePath, project) {
+    const dir = path10.dirname(filePath);
+    fs9.mkdirSync(dir, { recursive: true });
+    const payload = {
+      format: "karastudio-project",
+      version: 2,
+      savedAt: Date.now(),
+      project,
+      ...project?.__isolatedSettings ? { isolatedSettings: project.__isolatedSettings } : {}
+    };
+    const tmpFile = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+    try {
+      fs9.writeFileSync(tmpFile, JSON.stringify(payload, null, 2), "utf8");
+      fs9.renameSync(tmpFile, filePath);
+    } catch {
+      try {
+        if (fs9.existsSync(tmpFile)) fs9.unlinkSync(tmpFile);
+      } catch {
+      }
+      fs9.writeFileSync(filePath, JSON.stringify(payload, null, 2), "utf8");
+    }
+  }
+  loadSingleProjectFile(filePath) {
+    if (!fileExistsSafe2(filePath)) {
+      throw new Error("Không tìm thấy file dự án.");
+    }
+    const raw = fs9.readFileSync(filePath, "utf8");
+    const parsed = JSON.parse(raw);
+    const project = parsed?.project || (parsed?.id ? parsed : void 0);
+    if (!project || typeof project.id !== "string") {
+      throw new Error("File dự án (.ksproj) không đúng định dạng.");
+    }
+    const sanitized = sanitizeProjectForRestore(project);
+    const iso = parsed?.isolatedSettings || project.__isolatedSettings || null;
+    if (iso && typeof iso === "object") {
+      sanitized.__isolatedSettings = { ...iso, savedFilePath: filePath };
+    } else {
+      sanitized.__isolatedSettings = { savedFilePath: filePath };
+    }
+    return sanitized;
+  }
+};
+
+// server/local/pythonDaemon.mjs
+import { execSync as execSync2, spawn as spawn3 } from "child_process";
+import fs62 from "fs";
+import path7 from "path";
+import { StringDecoder } from "string_decoder";
+var DaemonCancelledError = class extends Error {
+  constructor(message = "Python daemon job was cancelled by user") {
+    super(message);
+    this.name = "DaemonCancelledError";
+  }
+};
+var DaemonTransportError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "DaemonTransportError";
+  }
+};
+var DaemonTimeoutError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "DaemonTimeoutError";
+  }
+};
+var DaemonRpcError = class extends Error {
+  code;
+  data;
+  constructor(message, code = -32e3, data) {
+    super(message);
+    this.name = "DaemonRpcError";
+    this.code = code;
+    this.data = data;
+  }
+};
+var MAX_STDERR_TAIL_CHARS = 4096;
+var MAX_CANCELLED_JOBS = 500;
+function killChildProcessSync(proc) {
+  if (!proc || proc.killed || !proc.pid) return;
+  try {
+    if (process.platform === "win32") {
+      execSync2(`taskkill /F /T /PID ${proc.pid}`, { stdio: "ignore", timeout: 2e3 });
+    } else {
+      proc.kill("SIGKILL");
+    }
+  } catch {
+    try {
+      proc.kill();
+    } catch {
+    }
+  }
+}
+var PythonDaemonManager = class {
+  projectRoot;
+  scriptPath;
+  resolvePythonBin;
+  buildEnv;
+  redactSecret;
+  idleTimeoutSec;
+  onLog;
+  proc = null;
+  activePyBin = null;
+  stdoutDecoder = new StringDecoder("utf8");
+  stderrDecoder = new StringDecoder("utf8");
+  stdoutCarry = "";
+  stderrTail = "";
+  stderrCarry = "";
+  seq = 0;
+  queueTail = Promise.resolve();
+  inFlight = /* @__PURE__ */ new Map();
+  cancelledJobs = /* @__PURE__ */ new Set();
+  constructor(options) {
+    this.projectRoot = options.projectRoot;
+    this.scriptPath = options.scriptPath || path7.join(options.projectRoot, "python_worker", "ai_daemon.py");
+    this.resolvePythonBin = options.resolvePythonBin;
+    this.buildEnv = options.buildEnv;
+    this.redactSecret = options.redactSecret || ((text) => text);
+    this.idleTimeoutSec = options.idleTimeoutSec;
+    this.onLog = options.onLog;
+  }
+  getScriptPath() {
+    return this.scriptPath;
+  }
+  getPid() {
+    return this.proc && !this.proc.killed && this.proc.pid ? this.proc.pid : null;
+  }
+  isRunning() {
+    return Boolean(this.proc && !this.proc.killed && this.proc.exitCode === null && this.proc.stdin?.writable);
+  }
+  isJobCancelled(jobId) {
+    return Boolean(jobId && this.cancelledJobs.has(jobId));
+  }
+  markJobCancelled(jobId) {
+    if (this.cancelledJobs.has(jobId)) return;
+    if (this.cancelledJobs.size >= MAX_CANCELLED_JOBS) {
+      const oldest = this.cancelledJobs.values().next().value;
+      if (oldest) this.cancelledJobs.delete(oldest);
+    }
+    this.cancelledJobs.add(jobId);
+  }
+  safeRedact(text) {
+    try {
+      return this.redactSecret(text);
+    } catch {
+      return text;
+    }
+  }
+  rejectAllInFlight(makeError) {
+    for (const entry of [...this.inFlight.values()]) {
+      if (entry.settled) continue;
+      entry.settled = true;
+      if (entry.timer) {
+        clearTimeout(entry.timer);
+        entry.timer = null;
+      }
+      this.inFlight.delete(entry.id);
+      entry.reject(makeError(entry));
+    }
+  }
+  resetProcess(reason) {
+    const procToKill = this.proc;
+    this.proc = null;
+    this.activePyBin = null;
+    this.stdoutDecoder = new StringDecoder("utf8");
+    this.stderrDecoder = new StringDecoder("utf8");
+    this.stdoutCarry = "";
+    this.stderrCarry = "";
+    if (procToKill) {
+      killChildProcessSync(procToKill);
+    }
+    if (reason) {
+      const safeReason = this.safeRedact(reason);
+      this.rejectAllInFlight(
+        (entry) => entry.cancelled ? new DaemonCancelledError() : new DaemonTransportError(safeReason)
+      );
+    }
+  }
+  handleStdoutChunk(chunk) {
+    this.stdoutCarry += typeof chunk === "string" ? chunk : this.stdoutDecoder.write(chunk);
+    const lines = this.stdoutCarry.split(/\r?\n/);
+    this.stdoutCarry = lines.pop() || "";
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) continue;
+      let msg;
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new Error("JSON message is not an object");
+        }
+        msg = parsed;
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        this.resetProcess(`Daemon malformed stdout JSON: ${errMsg}`);
+        return;
+      }
+      if (msg.method === "progress" && msg.params && typeof msg.params === "object") {
+        const p = msg.params;
+        const targetId = p.id !== void 0 && p.id !== null ? String(p.id) : "";
+        const entry = targetId ? this.inFlight.get(targetId) : void 0;
+        if (entry && !entry.settled && !entry.cancelled) {
+          const pct = Number(p.progress);
+          const message = this.safeRedact(String(p.message ?? ""));
+          try {
+            entry.onProgress?.(Number.isFinite(pct) ? pct : 0, message);
+          } catch {
+          }
+        }
+        continue;
+      }
+      if (msg.id !== void 0 && msg.id !== null) {
+        const reqId = String(msg.id);
+        const entry = this.inFlight.get(reqId);
+        if (!entry || entry.settled) continue;
+        entry.settled = true;
+        if (entry.timer) {
+          clearTimeout(entry.timer);
+          entry.timer = null;
+        }
+        this.inFlight.delete(reqId);
+        if (entry.cancelled) {
+          entry.reject(new DaemonCancelledError());
+          continue;
+        }
+        if (msg.error && typeof msg.error === "object") {
+          const rpcErr = msg.error;
+          const errMessage = this.safeRedact(String(rpcErr.message || "Unknown Python daemon RPC error"));
+          const code = typeof rpcErr.code === "number" ? rpcErr.code : -32e3;
+          entry.reject(new DaemonRpcError(errMessage, code, rpcErr.data));
+        } else {
+          const resultObj = msg.result && typeof msg.result === "object" && !Array.isArray(msg.result) ? msg.result : {};
+          entry.resolve(resultObj);
+        }
+      }
+    }
+  }
+  handleStderrChunk(chunk) {
+    const raw = typeof chunk === "string" ? chunk : this.stderrDecoder.write(chunk);
+    const redacted = this.safeRedact(raw);
+    this.stderrTail = (this.stderrTail + redacted).slice(-MAX_STDERR_TAIL_CHARS);
+    if (this.onLog) {
+      this.stderrCarry += redacted;
+      const lines = this.stderrCarry.split(/\r?\n/);
+      this.stderrCarry = lines.pop() || "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (trimmed) {
+          try {
+            this.onLog(trimmed);
+          } catch {
+          }
+        }
+      }
+    }
+  }
+  ensureStarted() {
+    if (!fs62.existsSync(this.scriptPath)) {
+      throw new DaemonTransportError(`Daemon script not found: ${this.scriptPath}`);
+    }
+    const pyBin = this.resolvePythonBin();
+    if (this.isRunning() && this.activePyBin === pyBin && this.proc) {
+      return this.proc;
+    }
+    if (this.proc) {
+      this.resetProcess("Restarting daemon due to Python binary change or dead pipe");
+    }
+    const args = [this.scriptPath];
+    if (typeof this.idleTimeoutSec === "number" && Number.isFinite(this.idleTimeoutSec) && this.idleTimeoutSec > 0) {
+      args.push("--idle-timeout", String(this.idleTimeoutSec));
+    }
+    this.stderrTail = "";
+    this.stderrCarry = "";
+    this.stdoutCarry = "";
+    const proc = spawn3(pyBin, args, {
+      cwd: this.projectRoot,
+      env: this.buildEnv(),
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "pipe"]
+    });
+    this.proc = proc;
+    this.activePyBin = pyBin;
+    proc.stderr?.on("data", (chunk) => {
+      this.handleStderrChunk(chunk);
+    });
+    proc.stdout?.on("data", (chunk) => {
+      if (this.proc !== proc) return;
+      this.handleStdoutChunk(chunk);
+    });
+    proc.stdin?.on("error", (err) => {
+      if (this.proc !== proc) return;
+      this.resetProcess(`Daemon stdin pipe error: ${err instanceof Error ? err.message : String(err)}`);
+    });
+    proc.once("error", (err) => {
+      if (this.proc !== proc) return;
+      this.proc = null;
+      this.activePyBin = null;
+      const detail = this.safeRedact(err instanceof Error ? err.message : String(err));
+      this.rejectAllInFlight(
+        (entry) => entry.cancelled ? new DaemonCancelledError() : new DaemonTransportError(`Daemon spawn error: ${detail}`)
+      );
+    });
+    proc.once("close", (code, signal) => {
+      if (this.proc !== proc) return;
+      this.proc = null;
+      this.activePyBin = null;
+      const tail = this.stderrTail.slice(-400).trim();
+      const detail = tail ? ` (stderr: ${tail})` : "";
+      this.rejectAllInFlight(
+        (entry) => entry.cancelled ? new DaemonCancelledError() : new DaemonTransportError(
+          `Daemon exited unexpectedly (code=${code ?? "null"}, signal=${signal ?? "null"})${detail}`
+        )
+      );
+    });
+    return proc;
+  }
+  call(method, params = {}, options = {}) {
+    if (this.isJobCancelled(options.jobId)) {
+      return Promise.reject(new DaemonCancelledError());
+    }
+    const run = async () => {
+      if (this.isJobCancelled(options.jobId)) {
+        throw new DaemonCancelledError();
+      }
+      const proc = this.ensureStarted();
+      if (!proc.stdin || !proc.stdin.writable) {
+        this.resetProcess("Daemon stdin is not writable");
+        throw new DaemonTransportError("Daemon stdin is not writable");
+      }
+      const reqId = `req_${++this.seq}_${Date.now()}`;
+      const defaultTimeout = method === "ping" || method === "health" || method === "unload" || method === "shutdown" ? 15e3 : 6e5;
+      const timeoutMs = typeof options.timeoutMs === "number" && options.timeoutMs > 0 ? options.timeoutMs : defaultTimeout;
+      return await new Promise((resolve, reject) => {
+        const entry = {
+          id: reqId,
+          jobId: options.jobId,
+          onProgress: options.onProgress,
+          resolve,
+          reject,
+          timer: null,
+          cancelled: false,
+          settled: false
+        };
+        entry.timer = setTimeout(() => {
+          if (entry.settled) return;
+          entry.settled = true;
+          this.inFlight.delete(reqId);
+          const tail = this.safeRedact(this.stderrTail.slice(-300).trim());
+          this.resetProcess();
+          reject(
+            new DaemonTimeoutError(
+              `Daemon call '${method}' timed out after ${timeoutMs}ms${tail ? ` (${tail})` : ""}`
+            )
+          );
+        }, timeoutMs);
+        entry.timer.unref?.();
+        this.inFlight.set(reqId, entry);
+        const payload = JSON.stringify({
+          jsonrpc: "2.0",
+          id: reqId,
+          method,
+          params
+        });
+        try {
+          proc.stdin.write(`${payload}
+`, "utf8", (writeErr) => {
+            if (writeErr && !entry.settled) {
+              entry.settled = true;
+              if (entry.timer) {
+                clearTimeout(entry.timer);
+                entry.timer = null;
+              }
+              this.inFlight.delete(reqId);
+              this.resetProcess(`Daemon stdin write error: ${writeErr.message}`);
+              reject(new DaemonTransportError(this.safeRedact(writeErr.message)));
+            }
+          });
+        } catch (err) {
+          if (!entry.settled) {
+            entry.settled = true;
+            if (entry.timer) {
+              clearTimeout(entry.timer);
+              entry.timer = null;
+            }
+            this.inFlight.delete(reqId);
+            const msg = this.safeRedact(err instanceof Error ? err.message : String(err));
+            this.resetProcess(`Daemon stdin write failed: ${msg}`);
+            reject(new DaemonTransportError(msg));
+          }
+        }
+      });
+    };
+    const resultPromise = this.queueTail.then(run, run);
+    this.queueTail = resultPromise.then(
+      () => void 0,
+      () => void 0
+    );
+    return resultPromise;
+  }
+  cancelJob(jobId) {
+    if (jobId) {
+      this.markJobCancelled(jobId);
+    }
+    let killedTarget = false;
+    for (const entry of [...this.inFlight.values()]) {
+      if (!jobId || entry.jobId === jobId) {
+        entry.cancelled = true;
+        killedTarget = true;
+        if (!entry.settled) {
+          entry.settled = true;
+          if (entry.timer) {
+            clearTimeout(entry.timer);
+            entry.timer = null;
+          }
+          this.inFlight.delete(entry.id);
+          entry.reject(new DaemonCancelledError());
+        }
+      }
+    }
+    if (killedTarget || !jobId) {
+      this.resetProcess();
+    }
+  }
+  terminate() {
+    for (const entry of [...this.inFlight.values()]) {
+      entry.cancelled = true;
+      if (!entry.settled) {
+        entry.settled = true;
+        if (entry.timer) {
+          clearTimeout(entry.timer);
+          entry.timer = null;
+        }
+        this.inFlight.delete(entry.id);
+        entry.reject(new DaemonCancelledError("Python daemon terminated"));
+      }
+    }
+    this.resetProcess();
+  }
+};
+
+// server/local/semaphore.mjs
+var AsyncSemaphore = class {
+  maxConcurrency;
+  activeCount = 0;
+  queue = [];
+  reservedSlots = /* @__PURE__ */ new Map();
+  constructor(maxConcurrency = 1) {
+    this.maxConcurrency = Math.max(1, Math.floor(maxConcurrency));
+  }
+  get max() {
+    return this.maxConcurrency;
+  }
+  get active() {
+    return this.activeCount;
+  }
+  get pending() {
+    return this.queue.length;
+  }
+  get reservedCount() {
+    return this.reservedSlots.size;
+  }
+  setMaxConcurrency(n) {
+    this.maxConcurrency = Math.max(1, Math.floor(n));
+    this.drain();
+  }
+  acquire(jobId = null, priority = 0) {
+    if (jobId && this.reservedSlots.has(jobId)) {
+      const timer = this.reservedSlots.get(jobId);
+      clearTimeout(timer);
+      this.reservedSlots.delete(jobId);
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      this.queue.push({ resolve, jobId, priority: Number(priority) || 0 });
+      if (this.queue.length > 1) {
+        this.queue.sort((a, b) => b.priority - a.priority);
+      }
+      this.drain();
+    });
+  }
+  releaseWithHandoff(jobId, ttlMs = 5e3) {
+    if (!jobId) {
+      this.release();
+      return;
+    }
+    const existingIdx = this.queue.findIndex((item) => item.jobId === jobId);
+    if (existingIdx !== -1) {
+      const [nextItem] = this.queue.splice(existingIdx, 1);
+      nextItem.resolve();
+      return;
+    }
+    const prevTimer = this.reservedSlots.get(jobId);
+    if (prevTimer) {
+      clearTimeout(prevTimer);
+    }
+    const timer = setTimeout(() => {
+      if (this.reservedSlots.has(jobId)) {
+        this.reservedSlots.delete(jobId);
+        this.activeCount = Math.max(0, this.activeCount - 1);
+        this.drain();
+      }
+    }, Math.max(50, ttlMs));
+    if (typeof timer.unref === "function") {
+      timer.unref();
+    }
+    this.reservedSlots.set(jobId, timer);
+  }
+  release() {
+    this.activeCount = Math.max(0, this.activeCount - 1);
+    this.drain();
+  }
+  clearReservations() {
+    for (const timer of this.reservedSlots.values()) {
+      clearTimeout(timer);
+    }
+    const released = this.reservedSlots.size;
+    this.reservedSlots.clear();
+    this.activeCount = Math.max(0, this.activeCount - released);
+    this.drain();
+  }
+  drain() {
+    while (this.activeCount < this.maxConcurrency && this.queue.length > 0) {
+      this.activeCount++;
+      const next = this.queue.shift();
+      next.resolve();
+    }
+  }
+};
+
 // server/local/templates.mjs
 import fs11 from "fs";
 import path12 from "path";
@@ -5461,7 +5922,7 @@ var MAX_RECENT_TEMPLATES = 12;
 function isRecord(v) {
   return Boolean(v && typeof v === "object" && !Array.isArray(v));
 }
-function fileExistsSafe2(filePath) {
+function fileExistsSafe22(filePath) {
   if (!filePath || typeof filePath !== "string") return false;
   try {
     return fs11.existsSync(filePath) && fs11.statSync(filePath).isFile();
@@ -5493,13 +5954,30 @@ function writeJsonAtomic2(filePath, data) {
     fs11.writeFileSync(filePath, content, "utf8");
   }
 }
+function deepCloneJsonSafe(val) {
+  try {
+    return JSON.parse(JSON.stringify(val));
+  } catch {
+    return isRecord(val) ? { ...val } : val;
+  }
+}
+function sanitizeTemplateSubtitleStyle(rawStyle) {
+  const style = isRecord(rawStyle) ? deepCloneJsonSafe(rawStyle) : {};
+  style.introCardTitle = "";
+  if (isRecord(style.karamax) && isRecord(style.karamax.decoration) && isRecord(style.karamax.decoration.introCard)) {
+    if (typeof style.karamax.decoration.introCard.title === "string") {
+      style.karamax.decoration.introCard.title = "";
+    }
+  }
+  return style;
+}
 function normalizeTemplatePayload(raw, fallbackName = "Mẫu cấu hình") {
   if (!isRecord(raw)) {
     throw new Error("Dữ liệu mẫu cấu hình không hợp lệ.");
   }
   const now = Date.now();
   if (isRecord(raw.settings) && isRecord(raw.settings.subtitleStyle)) {
-    const settings = raw.settings;
+    const settings = deepCloneJsonSafe(raw.settings);
     return {
       format: "karastudio-template",
       version: Number(raw.version) || 1,
@@ -5510,7 +5988,7 @@ function normalizeTemplatePayload(raw, fallbackName = "Mẫu cấu hình") {
       settings: {
         ...settings,
         selectedPreset: typeof settings.selectedPreset === "string" && settings.selectedPreset.trim() ? settings.selectedPreset.trim() : "custom",
-        subtitleStyle: { ...settings.subtitleStyle }
+        subtitleStyle: sanitizeTemplateSubtitleStyle(settings.subtitleStyle)
       }
     };
   }
@@ -5519,7 +5997,7 @@ function normalizeTemplatePayload(raw, fallbackName = "Mẫu cấu hình") {
     const nameFromProj = typeof projCandidate.name === "string" && projCandidate.name.trim() ? projCandidate.name.trim() : fallbackName;
     const settings = {
       selectedPreset: typeof projCandidate.selectedPreset === "string" && projCandidate.selectedPreset.trim() ? projCandidate.selectedPreset.trim() : "custom",
-      subtitleStyle: { ...projCandidate.subtitleStyle }
+      subtitleStyle: sanitizeTemplateSubtitleStyle(projCandidate.subtitleStyle)
     };
     if (typeof projCandidate.beatVolumeDb === "number") settings.beatVolumeDb = projCandidate.beatVolumeDb;
     if (typeof projCandidate.vocalVolumeDb === "number") settings.vocalVolumeDb = projCandidate.vocalVolumeDb;
@@ -5575,7 +6053,7 @@ var TemplateStore = class {
   }
   readMeta() {
     try {
-      if (fileExistsSafe2(this.configFile)) {
+      if (fileExistsSafe22(this.configFile)) {
         const parsed = JSON.parse(fs11.readFileSync(this.configFile, "utf8"));
         return {
           version: Number(parsed.version) || 1,
@@ -5626,7 +6104,7 @@ var TemplateStore = class {
     return this.defaultTemplatesDir;
   }
   loadDefaultTemplate() {
-    if (!fileExistsSafe2(this.defaultTemplateFile)) return null;
+    if (!fileExistsSafe22(this.defaultTemplateFile)) return null;
     try {
       const raw = JSON.parse(fs11.readFileSync(this.defaultTemplateFile, "utf8"));
       return normalizeTemplatePayload(raw, "Mẫu mặc định");
@@ -5638,7 +6116,7 @@ var TemplateStore = class {
     const meta = this.readMeta();
     const templatesDir = this.getTemplatesDir();
     const defaultTemplate = this.loadDefaultTemplate();
-    const validRecent = (meta.recentTemplates || []).filter((r) => fileExistsSafe2(r.filePath));
+    const validRecent = (meta.recentTemplates || []).filter((r) => fileExistsSafe22(r.filePath));
     if (validRecent.length !== (meta.recentTemplates || []).length) {
       this.writeMeta({ ...meta, recentTemplates: validRecent });
     }
@@ -5684,7 +6162,7 @@ var TemplateStore = class {
   }
   loadTemplateFile(filePath) {
     const trimmed = String(filePath || "").trim();
-    if (!fileExistsSafe2(trimmed)) {
+    if (!fileExistsSafe22(trimmed)) {
       throw new Error("Không tìm thấy tệp mẫu cấu hình.");
     }
     const normalizedPath = path12.normalize(trimmed);
@@ -5730,7 +6208,7 @@ var TemplateStore = class {
       forbiddenErr.statusCode = 403;
       throw forbiddenErr;
     }
-    if (fileExistsSafe2(effectiveTarget)) {
+    if (fileExistsSafe22(effectiveTarget)) {
       fs11.unlinkSync(effectiveTarget);
     }
     this.removeRecent(normalizedPath);
@@ -5742,7 +6220,7 @@ var TemplateStore = class {
     return this.getConfig();
   }
   resetDefaultTemplate() {
-    if (fileExistsSafe2(this.defaultTemplateFile)) {
+    if (fileExistsSafe22(this.defaultTemplateFile)) {
       fs11.unlinkSync(this.defaultTemplateFile);
     }
     return this.getConfig();
@@ -6259,15 +6737,28 @@ data: ${JSON.stringify(event)}
   const gcTimer = setTimeout(() => {
     try {
       const activeIds = collectActiveSessionIds();
+      const activeRootFiles = collectActiveRootFiles();
       cleanTemp({
         tempDir,
         projectsDir,
         includeRecentOrphans: false,
         maxAgeDays: 3,
         activeSessionIds: activeIds,
-        activeRootFiles: collectActiveRootFiles()
+        activeRootFiles
       });
-      enforceTempMaxSize(tempDir, activeIds, 4 * 1024 * 1024 * 1024);
+      const protection = collectProtectedReferences({
+        tempDir,
+        projectsDir,
+        activeSessionIds: activeIds,
+        activeRootFiles
+      });
+      if (!protection.abortedReason) {
+        const protectedAll = new Set(activeIds);
+        for (const sessId of protection.protectedSessions.keys()) {
+          protectedAll.add(sessId);
+        }
+        enforceTempMaxSize(tempDir, protectedAll, 4 * 1024 * 1024 * 1024);
+      }
     } catch {
     }
   }, 1500);
@@ -6425,7 +6916,7 @@ data: ${JSON.stringify(event)}
 import { execFileSync as execFileSync2, spawn as spawn2, spawnSync } from "child_process";
 import crypto22 from "crypto";
 import fs52 from "fs";
-import path6 from "path";
+import path62 from "path";
 var ffmpegBootstrapped = false;
 function ensureFfmpegPath() {
   if (!ffmpegBootstrapped) {
@@ -6466,9 +6957,9 @@ function hashFilePath(fp) {
 }
 function findSiblingLyricFileServer(mediaFilePath, dirFilesCache) {
   try {
-    const dir = path6.dirname(mediaFilePath);
-    const ext = path6.extname(mediaFilePath);
-    const stemLow = path6.basename(mediaFilePath, ext).toLowerCase();
+    const dir = path62.dirname(mediaFilePath);
+    const ext = path62.extname(mediaFilePath);
+    const stemLow = path62.basename(mediaFilePath, ext).toLowerCase();
     let entries = dirFilesCache?.get(dir);
     if (!entries) {
       entries = fs52.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name);
@@ -6476,11 +6967,11 @@ function findSiblingLyricFileServer(mediaFilePath, dirFilesCache) {
     }
     const found = /* @__PURE__ */ new Map();
     for (const name of entries) {
-      const eExt = path6.extname(name).toLowerCase();
+      const eExt = path62.extname(name).toLowerCase();
       if (!LYRIC_SIBLING_PRIORITY_SERVER.includes(eExt)) continue;
-      const eStem = path6.basename(name, path6.extname(name)).toLowerCase();
+      const eStem = path62.basename(name, path62.extname(name)).toLowerCase();
       if (eStem === stemLow && !found.has(eExt)) {
-        found.set(eExt, path6.join(dir, name));
+        found.set(eExt, path62.join(dir, name));
       }
     }
     for (const pExt of LYRIC_SIBLING_PRIORITY_SERVER) {
@@ -6496,13 +6987,13 @@ function inspectBatchMediaFiles(filePaths) {
   for (const rawPath of Array.isArray(filePaths) ? filePaths : []) {
     const fp = String(rawPath || "").trim();
     if (!fp) continue;
-    const ext = path6.extname(fp).toLowerCase();
+    const ext = path62.extname(fp).toLowerCase();
     const isVideo = VIDEO_EXTENSIONS.has(ext);
     const isAudio = AUDIO_EXTENSIONS_BATCH.has(ext);
     const siblingLyricPath = fs52.existsSync(fp) ? findSiblingLyricFileServer(fp, dirCache) : null;
     out.push({
       filePath: fp,
-      fileName: path6.basename(fp) || fp,
+      fileName: path62.basename(fp) || fp,
       isAudioOnly: !isVideo && isAudio,
       ...siblingLyricPath ? { siblingLyricPath } : {}
     });
@@ -6522,13 +7013,13 @@ function scanVideoFilesRecursive(rootFolder, maxDepth = 3, includeAudio = false)
     }
     dirCache.set(dir, entries.filter((e) => e.isFile()).map((e) => e.name));
     for (const entry of entries) {
-      const fullPath = path6.join(dir, entry.name);
+      const fullPath = path62.join(dir, entry.name);
       if (entry.isDirectory()) {
         if (!entry.name.startsWith(".") && entry.name !== "node_modules") {
           walk(fullPath, depth + 1);
         }
       } else if (entry.isFile()) {
-        const ext = path6.extname(entry.name).toLowerCase();
+        const ext = path62.extname(entry.name).toLowerCase();
         const isVideo = VIDEO_EXTENSIONS.has(ext);
         const isAudio = includeAudio && AUDIO_EXTENSIONS_BATCH.has(ext);
         if (isVideo || isAudio) {
@@ -6561,7 +7052,7 @@ function probeMediaMeta(filePath) {
   let probeOk = false;
   const cacheKey = (() => {
     try {
-      const resolved = path6.resolve(filePath);
+      const resolved = path62.resolve(filePath);
       return process.platform === "win32" ? resolved.toLowerCase() : resolved;
     } catch {
       return String(filePath || "");
@@ -6627,12 +7118,12 @@ function probeMediaMeta(filePath) {
     }
   }
   if (!probeOk) {
-    const extLow = path6.extname(String(filePath || "")).toLowerCase();
+    const extLow = path62.extname(String(filePath || "")).toLowerCase();
     hasVideo = VIDEO_EXTENSIONS.has(extLow);
   }
   const meta = {
     filePath,
-    fileName: path6.basename(filePath),
+    fileName: path62.basename(filePath),
     duration,
     width,
     height,
@@ -6711,8 +7202,8 @@ function tryReadValidPeaksCache(cachePath) {
   }
 }
 function writePeaksCacheAtomic(cachePath, cache) {
-  const dir = path6.dirname(cachePath);
-  const tmpPath = path6.join(
+  const dir = path62.dirname(cachePath);
+  const tmpPath = path62.join(
     dir,
     `.waveform.peaks.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}.tmp`
   );
@@ -6787,19 +7278,19 @@ function extractWavPeaks(filePath, numPeaks = 300, cacheTempDir = null) {
     const stat = fs52.statSync(filePath);
     if (!stat.isFile()) return [];
     const safeNumPeaks = Math.max(1, Math.min(1e4, Math.floor(Number(numPeaks) || 300)));
-    const resolvedFile = path6.resolve(filePath);
-    const fallbackTempDir = cacheTempDir || (process.env.KARASTUDIO_USER_DATA ? path6.join(process.env.KARASTUDIO_USER_DATA, "temp") : null);
-    let cachePath = path6.join(path6.dirname(filePath), "waveform.peaks.json");
+    const resolvedFile = path62.resolve(filePath);
+    const fallbackTempDir = cacheTempDir || (process.env.KARASTUDIO_USER_DATA ? path62.join(process.env.KARASTUDIO_USER_DATA, "temp") : null);
+    let cachePath = path62.join(path62.dirname(filePath), "waveform.peaks.json");
     if (fallbackTempDir) {
-      const resolvedTemp = path6.resolve(fallbackTempDir).toLowerCase();
-      const isInsideTemp = resolvedFile.toLowerCase().startsWith(resolvedTemp + path6.sep) || resolvedFile.toLowerCase().startsWith(resolvedTemp + "/");
+      const resolvedTemp = path62.resolve(fallbackTempDir).toLowerCase();
+      const isInsideTemp = resolvedFile.toLowerCase().startsWith(resolvedTemp + path62.sep) || resolvedFile.toLowerCase().startsWith(resolvedTemp + "/");
       if (!isInsideTemp) {
         fs52.mkdirSync(fallbackTempDir, { recursive: true });
         const extHash = crypto22.createHash("sha1").update(resolvedFile).digest("hex").slice(0, 16);
-        cachePath = path6.join(fallbackTempDir, `ext_peaks_${extHash}.json`);
+        cachePath = path62.join(fallbackTempDir, `ext_peaks_${extHash}.json`);
       }
     }
-    const entryKey = path6.basename(filePath);
+    const entryKey = path62.basename(filePath);
     const existingCache = tryReadValidPeaksCache(cachePath);
     const cachedEntry = existingCache.entries[entryKey];
     if (cachedEntry && typeof cachedEntry === "object" && cachedEntry.size === stat.size && cachedEntry.mtimeMs === stat.mtimeMs && cachedEntry.numPeaks === safeNumPeaks && Array.isArray(cachedEntry.peaks) && cachedEntry.peaks.length === safeNumPeaks && cachedEntry.peaks.every((v) => typeof v === "number" && Number.isFinite(v))) {
@@ -6961,12 +7452,12 @@ function extractVocalActivityMap(filePath, frameSec = 0.05) {
   try {
     const primary = extractSingleVocalActivityMap(filePath, frameSec);
     if (!primary) return null;
-    const baseName = path6.basename(filePath || "").toLowerCase();
+    const baseName = path62.basename(filePath || "").toLowerCase();
     if (baseName.startsWith("vocals_dry.")) {
-      const dir = path6.dirname(filePath);
-      const ext = path6.extname(filePath);
+      const dir = path62.dirname(filePath);
+      const ext = path62.extname(filePath);
       for (const candExt of [ext, ".wav", ".flac"]) {
-        const sibPath = path6.join(dir, `vocals${candExt}`);
+        const sibPath = path62.join(dir, `vocals${candExt}`);
         if (sibPath !== filePath && fs52.existsSync(sibPath)) {
           const wetMap = extractSingleVocalActivityMap(sibPath, frameSec);
           if (wetMap && wetMap.activeFlags.length > 0) {
@@ -7077,7 +7568,7 @@ function streamLocalMedia(req, res) {
     return;
   }
   const fileSize = stat.size;
-  const ext = path6.extname(filePath).toLowerCase();
+  const ext = path62.extname(filePath).toLowerCase();
   const contentType = MIME_BY_EXT[ext] || "application/octet-stream";
   const isAudioFile = ext === ".wav" || ext === ".mp3" || ext === ".flac" || ext === ".ogg" || ext === ".m4a" || ext === ".aac" || ext === ".opus";
   const isImageFile = ext === ".png" || ext === ".jpg" || ext === ".jpeg" || ext === ".webp" || ext === ".gif" || ext === ".svg";
@@ -9230,10 +9721,111 @@ function createProjectsRouter(ctx) {
       if (typeof body === "string") {
         body = JSON.parse(body);
       }
-      const saved = ctx.projectStore.saveWorkspace(body || {});
+      const saved = ctx.projectStore.saveWorkspace(body || {}, ctx.tempDir);
       res.json({ ok: true, savedAt: saved.savedAt, count: saved.projects.length });
     } catch (err) {
       res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+  router.get("/api/projects/isolation-state", (_req, res) => {
+    try {
+      const state = ctx.projectStore.library.loadIsolationState();
+      return res.json({ ok: true, ...state });
+    } catch (err) {
+      return res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+  router.post("/api/projects/isolation-state", (req, res) => {
+    try {
+      let body = req.body;
+      if (typeof body === "string") body = JSON.parse(body);
+      const saved = ctx.projectStore.library.saveIsolationState(body?.byProject || {});
+      return res.json({ ok: true, updatedAt: saved.updatedAt });
+    } catch (err) {
+      return res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+  router.get("/api/projects/library", (req, res) => {
+    try {
+      const ws = ctx.projectStore.loadWorkspace();
+      const wsProjects = Array.isArray(ws?.projects) ? ws.projects : [];
+      const rawOpen = String(req.query?.openIds || "").trim();
+      const openProjectIds = rawOpen ? rawOpen.split(",").map((s) => s.trim()).filter(Boolean) : wsProjects.map((p) => p.id);
+      const projects = ctx.projectStore.library.listProjects({
+        tempDir: ctx.tempDir,
+        workspaceProjects: wsProjects,
+        openProjectIds
+      });
+      const totalTempBytes = projects.reduce((sum, p) => sum + (Number(p.tempBytes) || 0), 0);
+      return res.json({ ok: true, count: projects.length, totalTempBytes, projects });
+    } catch (err) {
+      return res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+  router.post("/api/projects/library/save", (req, res) => {
+    try {
+      let body = req.body;
+      if (typeof body === "string") body = JSON.parse(body);
+      const project = body?.project;
+      const isolatedSettings = body?.isolatedSettings || null;
+      if (!project || typeof project !== "object") {
+        return res.status(400).json({ ok: false, error: "Thiếu dữ liệu dự án cần lưu." });
+      }
+      const saved = ctx.projectStore.library.saveProject(project, isolatedSettings, ctx.tempDir);
+      return res.json({ ok: true, filePath: saved.filePath, entry: saved.entry });
+    } catch (err) {
+      return res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+  router.get("/api/projects/library/:projectId", (req, res) => {
+    try {
+      const projectId = String(req.params.projectId || "").trim();
+      const loaded = ctx.projectStore.library.loadProject(projectId);
+      if (!loaded?.project) {
+        return res.status(404).json({ ok: false, error: "Không tìm thấy dự án trong thư viện." });
+      }
+      return res.json({ ok: true, project: loaded.project, isolatedSettings: loaded.isolatedSettings });
+    } catch (err) {
+      return res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+  router.post("/api/projects/library/:projectId/rename", (req, res) => {
+    try {
+      const projectId = String(req.params.projectId || "").trim();
+      const name = String(req.body?.name || "").trim();
+      const saved = ctx.projectStore.library.renameProject(projectId, name);
+      return res.json({ ok: true, entry: saved.entry });
+    } catch (err) {
+      return res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+  router.post("/api/projects/library/:projectId/duplicate", (req, res) => {
+    try {
+      const projectId = String(req.params.projectId || "").trim();
+      const name = String(req.body?.name || "").trim();
+      const dup = ctx.projectStore.library.duplicateProject(projectId, name, ctx.tempDir);
+      return res.json({ ok: true, project: dup.project, isolatedSettings: dup.isolatedSettings, entry: dup.entry });
+    } catch (err) {
+      return res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+  router.delete("/api/projects/library/:projectId", (req, res) => {
+    try {
+      const projectId = String(req.params.projectId || "").trim();
+      const purgeTemp = String(req.query?.purgeTemp || req.body?.purgeTemp || "") === "1" || req.body?.purgeTemp === true;
+      const removeFromWorkspace = String(req.query?.removeFromWorkspace || req.body?.removeFromWorkspace || "1") !== "0";
+      if (removeFromWorkspace) {
+        ctx.projectStore.removeProjectFromWorkspaceFile(projectId);
+      }
+      const result = ctx.projectStore.library.deleteProject(projectId, {
+        tempDir: ctx.tempDir,
+        purgeTemp,
+        activeSessionIds: ctx.collectActiveSessionIds(),
+        activeRootFiles: ctx.collectActiveRootFiles()
+      });
+      return res.json(result);
+    } catch (err) {
+      return res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
     }
   });
   router.post("/api/projects/save-file", (req, res) => {
@@ -16020,7 +16612,7 @@ var BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (
 function hashLyricsCacheKey(namespace, normalizedInput) {
   return crypto9.createHash("sha256").update(`${namespace}:${normalizedInput}`).digest("hex").slice(0, 32);
 }
-function writeJsonAtomic(filePath, payload) {
+function writeJsonAtomic3(filePath, payload) {
   const dir = path32.dirname(filePath);
   fs32.mkdirSync(dir, { recursive: true });
   const tmpPath = path32.join(
@@ -16112,7 +16704,7 @@ function saveSharedDiskCache(cacheFile, entries, nowMs) {
   }
   const resolved = path32.resolve(cacheFile);
   try {
-    writeJsonAtomic(resolved, {
+    writeJsonAtomic3(resolved, {
       version: 2,
       entries: Object.fromEntries(entries.entries())
     });
@@ -17252,7 +17844,7 @@ async function loadLoiNhacSongIndex(tempDir) {
         let savedMtime = -1;
         if (cachePath) {
           try {
-            writeJsonAtomic(cachePath, res.text);
+            writeJsonAtomic3(cachePath, res.text);
             savedMtime = fs42.statSync(cachePath).mtimeMs;
           } catch {
           }

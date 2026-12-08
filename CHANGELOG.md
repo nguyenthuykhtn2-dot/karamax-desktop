@@ -4,6 +4,15 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.5.6] - 2026-12-08 (Cô Lập 100% Dự Án Kiểu CapCut, Khóa Rò Rỉ Mẫu & Sửa Toàn Diện Menu Tệp)
+
+### Nâng cấp & Sửa lỗi
+- **Cô lập hoàn toàn từng dự án nhạc kiểu CapCut**: tách riêng cấu hình xuất video, AI, ghi nhịp và deep-clone kiểu chữ theo từng bài; chọn Mẫu (.kstpl) không còn đè tên bài hát cũ hay ảnh hưởng sang tab khác.
+- **Bổ sung hộp thoại Quản lý dự án (Ctrl+Shift+O)**: lưu tách từng dự án độc lập, hỗ trợ tìm kiếm, mở, đổi tên, nhân bản, xóa kèm dọn Beat/Vocal tạm và vá triệt để lỗi xóa nhầm Beat/Vocal của tab đang mở.
+- **Sửa toàn diện Menu Tệp**: khôi phục nút Xuất phụ đề chuẩn (.ASS/.LRC/.SRT), sửa Lưu dự án (Ctrl+S), Nhập âm thanh, Xuất Video/CapCut hoạt động chuẩn ở mọi chế độ và chống tạo tab trùng khi mở dự án gần đây.
+
+---
+
 ## [1.5.5] - 2026-12-08 (Chuẩn Hóa Thương Hiệu Karamax, Dọn Sạch Mã Cũ & Đồng Bộ Metadata Hệ Thống)
 
 ### Dọn dẹp & Chuẩn hóa

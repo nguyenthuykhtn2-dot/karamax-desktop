@@ -14,7 +14,7 @@ import {
   isEncryptedSecret,
   writeFileAtomicUtf8
 } from "../secretStore.mjs";
-import { cleanTemp } from "../tempGc.mjs";
+import { cleanTemp, collectProtectedReferences } from "../tempGc.mjs";
 import { TemplateStore } from "../templates.mjs";
 import { ParallelPrefetchManager, resolveElevenLabsModel } from "#runtime/parallelPipeline.mjs";
 import { enforceTempMaxSize, initUserDataLayout, migrateLegacyUserData } from "#runtime/userDataPaths.mjs";
@@ -486,15 +486,28 @@ data: ${JSON.stringify(event)}
   const gcTimer = setTimeout(() => {
     try {
       const activeIds = collectActiveSessionIds();
+      const activeRootFiles = collectActiveRootFiles();
       cleanTemp({
         tempDir,
         projectsDir,
         includeRecentOrphans: false,
         maxAgeDays: 3,
         activeSessionIds: activeIds,
-        activeRootFiles: collectActiveRootFiles()
+        activeRootFiles
       });
-      enforceTempMaxSize(tempDir, activeIds, 4 * 1024 * 1024 * 1024);
+      const protection = collectProtectedReferences({
+        tempDir,
+        projectsDir,
+        activeSessionIds: activeIds,
+        activeRootFiles
+      });
+      if (!protection.abortedReason) {
+        const protectedAll = new Set(activeIds);
+        for (const sessId of protection.protectedSessions.keys()) {
+          protectedAll.add(sessId);
+        }
+        enforceTempMaxSize(tempDir, protectedAll, 4 * 1024 * 1024 * 1024);
+      }
     } catch {
     }
   }, 1500);
