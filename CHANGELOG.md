@@ -4,6 +4,15 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.5.20] - 2026-12-09 (Biểu Tượng Logo Karamax Cho Tệp Dự Án & Tệp Xuất, Sửa Thứ Tự Hộp Thoại & Căn Giữa Nút)
+
+### Cải tiến & Sửa lỗi
+- **Gắn biểu tượng logo Karamax cho toàn bộ tệp dự án & tệp xuất (`karamax.nsi`, `electron/main.js`)**: tự động đăng ký định dạng tệp `.kmx` (Tệp phụ đề Karamax), `.ksproj` (Dự án Karamax) và `.kstpl` (Mẫu giao diện Karamax) với icon Equalizer-K chuẩn Windows 6 kích thước trong File Explorer, tự làm mới Shell Icon Cache ngay sau khi cài đặt / khởi chạy.
+- **Sửa lỗi hộp thoại `Phím tắt & Chuột ghi nhịp` bị ẩn sau hộp thoại `Thiết lập ghi nhịp thủ công` (`brandOverride.js`)**: nâng lớp xếp chồng (`z-index`) của hộp thoại con lên trên hộp thoại cha.
+- **Căn giữa chuẩn chữ trong nút `Cập nhật` & hộp thoại `Gói tách nhạc Local` (`autoUpdateAddon.css`, `setupWizardAddon.css`)**: sửa lỗi chữ bị lệch lên trên do thiếu căn giữa dọc trên nút `inline-flex`.
+
+---
+
 ## [1.5.19] - 2026-12-08 (Tinh Gọn Kim Cương Pro, Sửa Co Viền Ô Màu & Chuẩn Hóa Quản Lý Bộ Nhớ Đệm Cache)
 
 ### Sửa lỗi & Cải tiến giao diện

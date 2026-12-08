@@ -986,6 +986,71 @@ async function runHeadlessReleaseSmoke() {
   appendBackendLog("main", `Headless smoke result: ${JSON.stringify(report)}`);
   await cleanQuit();
 }
+function ensureWindowsFileAssociations() {
+  if (process.platform !== "win32" || !electron.app.isPackaged || process.env.KARASTUDIO_HEADLESS_SMOKE === "1") {
+    return;
+  }
+  setTimeout(() => {
+    try {
+      const exePath = process.execPath;
+      const icoCandidate = path.join(path.dirname(exePath), "karamax.ico");
+      const iconRef = `${fs.existsSync(icoCandidate) ? icoCandidate : exePath},0`;
+      const openCmd = `"${exePath}" "%1"`;
+      const regOpts = { windowsHide: true, stdio: "ignore", timeout: 3000 };
+
+      // Fast-path check: skip writes if already registered to this exact installation's icon
+      try {
+        const curSub = child_process.execFileSync(
+          "reg.exe",
+          ["query", "HKCU\\Software\\Classes\\Karamax.Subtitle.1\\DefaultIcon", "/ve"],
+          { windowsHide: true, encoding: "utf8", timeout: 2000 }
+        );
+        const curProj = child_process.execFileSync(
+          "reg.exe",
+          ["query", "HKCU\\Software\\Classes\\Karamax.Project.1\\DefaultIcon", "/ve"],
+          { windowsHide: true, encoding: "utf8", timeout: 2000 }
+        );
+        if (curSub.includes(iconRef) && curProj.includes(iconRef)) return;
+      } catch {
+        // Missing keys -> register below
+      }
+
+      const addVal = (key, valName, data) => {
+        const args = valName === ""
+          ? ["add", key, "/ve", "/t", "REG_SZ", "/d", data, "/f"]
+          : ["add", key, "/v", valName, "/t", "REG_SZ", "/d", data, "/f"];
+        child_process.execFileSync("reg.exe", args, regOpts);
+      };
+
+      const exeName = path.basename(exePath);
+      addVal(`HKCU\\Software\\Classes\\Applications\\${exeName}\\DefaultIcon`, "", iconRef);
+      addVal(`HKCU\\Software\\Classes\\Applications\\${exeName}\\shell\\open\\command`, "", openCmd);
+
+      const defs = [
+        [".kmx", "Karamax.Subtitle.1", "Tệp phụ đề Karamax (.kmx)", "application/x-karamax-subtitle"],
+        [".ksproj", "Karamax.Project.1", "Dự án Karamax (.ksproj)", "application/x-karamax-project"],
+        [".kstpl", "Karamax.Template.1", "Mẫu giao diện Karamax (.kstpl)", "application/x-karamax-template"]
+      ];
+      for (const [ext, progId, desc, mime] of defs) {
+        addVal(`HKCU\\Software\\Classes\\${ext}`, "", progId);
+        addVal(`HKCU\\Software\\Classes\\${ext}`, "Content Type", mime);
+        addVal(`HKCU\\Software\\Classes\\${ext}\\OpenWithProgids`, progId, "");
+        addVal(`HKCU\\Software\\Classes\\${progId}`, "", desc);
+        addVal(`HKCU\\Software\\Classes\\${progId}\\DefaultIcon`, "", iconRef);
+        addVal(`HKCU\\Software\\Classes\\${progId}\\shell\\open\\command`, "", openCmd);
+      }
+
+      try {
+        child_process.execFileSync("ie4uinit.exe", ["-show"], { windowsHide: true, stdio: "ignore", timeout: 3000 });
+      } catch {
+        // non-fatal
+      }
+      appendBackendLog("main", `Registered Windows file associations (.kmx, .ksproj, .kstpl) -> ${iconRef}`);
+    } catch (err) {
+      appendBackendLog("main", `Windows file association check skipped: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }, 2500);
+}
 electron.app.whenReady().then(async () => {
   try {
     electron.Menu.setApplicationMenu(null);
@@ -1000,6 +1065,7 @@ electron.app.whenReady().then(async () => {
     return;
   }
   createWindow();
+  ensureWindowsFileAssociations();
   electron.app.on("activate", () => {
     if (electron.BrowserWindow.getAllWindows().length === 0) createWindow();
   });

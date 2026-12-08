@@ -300,6 +300,31 @@ Section "Karamax Core" SecMain
     CreateShortcut "$SMPROGRAMS\${APP_NAME}\Gỡ cài đặt ${APP_NAME}.lnk" "$INSTDIR\Uninstall.exe" "" "$INSTDIR\Uninstall.exe" 0
     CreateShortcut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\karamax.ico" 0
     WriteRegStr HKCU "${REG_APP_KEY}" "CreatedShortcuts" "1"
+
+    ; Register Karamax logo icon & Windows File Explorer associations for .kmx, .ksproj, .kstpl (per-user HKCU, zero UAC)
+    WriteRegStr HKCU "Software\Classes\Applications\${APP_EXE}\DefaultIcon" "" "$INSTDIR\karamax.ico,0"
+    WriteRegStr HKCU "Software\Classes\Applications\${APP_EXE}\shell\open\command" "" '"$INSTDIR\${APP_EXE}" "%1"'
+
+    WriteRegStr HKCU "Software\Classes\.kmx" "" "Karamax.Subtitle.1"
+    WriteRegStr HKCU "Software\Classes\.kmx" "Content Type" "application/x-karamax-subtitle"
+    WriteRegStr HKCU "Software\Classes\.kmx\OpenWithProgids" "Karamax.Subtitle.1" ""
+    WriteRegStr HKCU "Software\Classes\Karamax.Subtitle.1" "" "Tệp phụ đề Karamax (.kmx)"
+    WriteRegStr HKCU "Software\Classes\Karamax.Subtitle.1\DefaultIcon" "" "$INSTDIR\karamax.ico,0"
+    WriteRegStr HKCU "Software\Classes\Karamax.Subtitle.1\shell\open\command" "" '"$INSTDIR\${APP_EXE}" "%1"'
+
+    WriteRegStr HKCU "Software\Classes\.ksproj" "" "Karamax.Project.1"
+    WriteRegStr HKCU "Software\Classes\.ksproj" "Content Type" "application/x-karamax-project"
+    WriteRegStr HKCU "Software\Classes\.ksproj\OpenWithProgids" "Karamax.Project.1" ""
+    WriteRegStr HKCU "Software\Classes\Karamax.Project.1" "" "Dự án Karamax (.ksproj)"
+    WriteRegStr HKCU "Software\Classes\Karamax.Project.1\DefaultIcon" "" "$INSTDIR\karamax.ico,0"
+    WriteRegStr HKCU "Software\Classes\Karamax.Project.1\shell\open\command" "" '"$INSTDIR\${APP_EXE}" "%1"'
+
+    WriteRegStr HKCU "Software\Classes\.kstpl" "" "Karamax.Template.1"
+    WriteRegStr HKCU "Software\Classes\.kstpl" "Content Type" "application/x-karamax-template"
+    WriteRegStr HKCU "Software\Classes\.kstpl\OpenWithProgids" "Karamax.Template.1" ""
+    WriteRegStr HKCU "Software\Classes\Karamax.Template.1" "" "Mẫu giao diện Karamax (.kstpl)"
+    WriteRegStr HKCU "Software\Classes\Karamax.Template.1\DefaultIcon" "" "$INSTDIR\karamax.ico,0"
+    WriteRegStr HKCU "Software\Classes\Karamax.Template.1\shell\open\command" "" '"$INSTDIR\${APP_EXE}" "%1"'
   ${EndIf}
 
   ; Force Windows Explorer / Desktop to immediately refresh cached shortcut & EXE icons on upgrade
@@ -334,5 +359,13 @@ Section "Uninstall"
   ${If} $R1 == "$INSTDIR"
     DeleteRegKey HKCU "${REG_UNINSTALL_KEY}"
     DeleteRegKey HKCU "${REG_APP_KEY}"
+    DeleteRegKey HKCU "Software\Classes\.kmx"
+    DeleteRegKey HKCU "Software\Classes\.ksproj"
+    DeleteRegKey HKCU "Software\Classes\.kstpl"
+    DeleteRegKey HKCU "Software\Classes\Karamax.Subtitle.1"
+    DeleteRegKey HKCU "Software\Classes\Karamax.Project.1"
+    DeleteRegKey HKCU "Software\Classes\Karamax.Template.1"
+    DeleteRegKey HKCU "Software\Classes\Applications\${APP_EXE}"
+    System::Call 'shell32.dll::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
   ${EndIf}
 SectionEnd

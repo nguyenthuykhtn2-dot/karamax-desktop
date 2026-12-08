@@ -72,6 +72,14 @@
       'div[role="dialog"][aria-label*="Temp"] .ks-modal-head p.ks-mono,',
       'div[role="dialog"][aria-label*="Cache"] .ks-modal-head p.ks-mono {',
       "  display: none !important;",
+      "}",
+      '.ks-modal-backdrop[style*="z-index: 60"],',
+      '.ks-modal-backdrop[style*="z-index:60"] {',
+      "  z-index: 160 !important;",
+      "}",
+      '.ks-modal-backdrop[style*="z-index: 105"],',
+      '.ks-modal-backdrop[style*="z-index:105"] {',
+      "  z-index: 135 !important;",
       "}"
     ].join("\n");
     (document.head || document.documentElement).appendChild(style);
