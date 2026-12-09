@@ -4,6 +4,19 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.5.30] - 2026-12-09 (Sóng Vocal Chuyên Nghiệp Chuẩn Flat-Dark Premiere Teal, RGB 3 Dải Tần, Đường Cao Độ Pitch F0 & Bắt Dính Onset ±15ms)
+
+### Giao diện & Công cụ căn nhịp Timeline
+- **Chế độ hiển thị sóng giọng hát đa tầng chuẩn phòng thu (`vocalWaveformAddon.js`, `vocalWaveformDsp.js`, `vocalWaveformAddon.css`)**:
+  - Thêm nút **`Sóng Vocal ▾`** theo đúng phong cách phẳng Flat-Dark Workstation (`#14161A / #298C82 / #46BDB0 / #B5CFE6` — **Phương án A: Premiere Teal & Slate**, không hiệu ứng neon chói) ngay cạnh `Dính chữ` / `Phổ âm` trên thanh Timeline.
+  - **Sóng Vocal (Chồng Beat mờ)**: áp dụng Noise Gate `-45dB` (làm phẳng sạch khoảng nghỉ/lấy hơi) + nén phi tuyến `|x|^0.45` (nổi rõ đuôi ngân nhỏ), phân 2 tầng Peak/RMS xanh ngọc trầm, tô bạc xanh băng cho âm bật phụ âm (`s, t, h, ch`), nền Beat mờ phía sau và dải hoạt động phẳng `3px` dưới đáy sóng. Tự động chuyển sang chế độ **RGB 3 dải tần** khi bài chưa tách Beat.
+  - **Sóng màu RGB (3 dải tần Studio Matte)**: lọc 3 dải Biquad IIR thời gian thực trong Web Worker (Bass `<250Hz`, Giọng hát Mid `300Hz–3.5kHz`, Phụ âm High `>3.6kHz`) giúp nhìn rõ tiếng hát ngay cả khi chưa tách nhạc.
+  - **Đường cao độ Pitch (F0)**: ước lượng cao độ YIN mượt trong Web Worker (`~84ms` cho trọn bài 4 phút!) vẽ khối nốt mờ + đường giai điệu `1.8px`, hỗ trợ đặc biệt cho nhạc Bolero ngân dài & luyến láy.
+  - **Vạch bắt dính Onset (`±15ms`)**: tự động phát hiện đầu âm tiết, vẽ vạch gióng nét đứt mảnh chiếu thẳng xuống hàng chữ và hỗ trợ **hít nam châm `±15ms`** khi kéo mép chữ/dịch câu trên Timeline (giữ phím `Alt` để tắt tạm bắt dính khi cần chỉnh tự do).
+  - Tương thích hoàn toàn với chế độ **Phổ âm (`Spectrogram`)**, **Zoom/Cuộn 60fps** và hoàn tác **`Ctrl+Z`**.
+
+---
+
 ## [1.5.29] - 2026-12-09 (Kéo Đèn Báo Nhịp 120fps Không Giật, Vá Toàn Bộ Thông Số Thẻ Tiêu Đề & Bộ Tùy Chỉnh Viền Stroke Đầy Đủ)
 
 ### Thẻ Tiêu Đề (Intro Card — Preview, WebCodecs & Skia Export đồng nhất 1:1)
