@@ -152,18 +152,57 @@ export function createSmoothColorPickerController() {
 export const smoothColorPicker = createSmoothColorPickerController();
 
 // ---------------------------------------------------------------------------
-// Smooth Numeric Scrubber (.ks-scrubber-val) Adaptive Store Coalescing
-// Prevents 125-1000Hz mousemove dragging on Font Size / Stroke Width / Shadow /
-// Position X-Y scrubbers from triggering hundreds of synchronous 6-panel React
-// commits & JSON.stringify(lyricsLines) autosave signatures per second.
+// Smooth Numeric Scrubber (.ks-scrubber-val) + 120fps Direct-DOM Signal Drag
+// 1. For Countdown Signal Lamp (Đèn báo nhịp: signalOffsetX, signalOffsetY,
+//    signalSpacing, countdownSize): applies transforms/gap directly to the GPU
+//    composited DOM element `[data-countdown-banner="true"]` at 120fps with
+//    ZERO React commits during drag, then commits the exact final value ONCE
+//    on mouseup (eliminating the 5-10fps choppy stutter completely).
+// 2. For Intro Card object scrubbers & all other `.ks-scrubber-val` controls:
+//    coalesces 125-1000Hz mousemove floods on direct requestAnimationFrame
+//    (16-52ms budget = 30-60fps) instead of double-hop setTimeout+rAF.
 // ---------------------------------------------------------------------------
+function getSignalPreviewScaleRatio() {
+  if (typeof document === "undefined") return 1;
+  try {
+    const frame = document.querySelector('[data-preview-canvas-frame="true"]');
+    const stageH = frame && frame.clientHeight > 0 ? frame.clientHeight : 540;
+    return Math.max(240, stageH) / 540;
+  } catch {
+    return 1;
+  }
+}
+
+function readCurrentSignalMetrics(st, actor) {
+  const style = st?.subtitleStyle || {};
+  const isCustomActor = Boolean(actor && actor !== "[Default]");
+  const actorDecor = isCustomActor ? style.actorStyles?.[actor]?.karamax?.decoration : null;
+  const baseDecor = style.karamax?.decoration || {};
+  const pickNum = (key, fallback) => {
+    if (actorDecor && typeof actorDecor[key] === "number" && Number.isFinite(actorDecor[key])) return actorDecor[key];
+    if (typeof baseDecor[key] === "number" && Number.isFinite(baseDecor[key])) return baseDecor[key];
+    return fallback;
+  };
+  const mode = (actorDecor && actorDecor.signalMode) || baseDecor.signalMode || "lits";
+  const cSize =
+    typeof style.countdownSize === "number" && Number.isFinite(style.countdownSize) ? style.countdownSize : 32;
+  return {
+    x: pickNum("signalOffsetX", 0),
+    y: pickNum("signalOffsetY", 0),
+    spacing: pickNum("signalSpacing", 10),
+    size: Math.max(10, cSize),
+    mode
+  };
+}
+
 export function installSmoothScrubberThrottle(useStudioStore) {
   if (!useStudioStore || typeof useStudioStore.getState !== "function") return null;
   const st0 = useStudioStore.getState();
   if (!st0 || st0.setKaramaxProperty?.__kmxSmoothScrubWrapped) return null;
 
-  const MIN_SCRUB_MS = 45;
-  const MAX_SCRUB_MS = 140;
+  const MIN_SCRUB_MS = 16;
+  const MAX_SCRUB_MS = 52;
+  const SIGNAL_KEEPALIVE_MS = 3800;
 
   let isScrubbing = false;
   let activeScrubEl = null;
@@ -176,8 +215,127 @@ export function installSmoothScrubberThrottle(useStudioStore) {
   let lastCommitEnd = 0;
   let adaptiveMs = MIN_SCRUB_MS;
 
+  // Direct-DOM GPU compositing state for Đèn báo nhịp during drag
+  let signalDraft = null; // { banner, x, y, spacing, size, baseSize, mode, scaleRatio, mountedAttempted, lastKeepAliveAt }
+
   const origSetKaramax = typeof st0.setKaramaxProperty === "function" ? st0.setKaramaxProperty : null;
   const origUpdateStyle = typeof st0.updateSubtitleStyle === "function" ? st0.updateSubtitleStyle : null;
+
+  function findSignalBannerEl() {
+    if (typeof document === "undefined" || typeof document.querySelector !== "function") return null;
+    try {
+      return document.querySelector('[data-countdown-banner="true"]');
+    } catch {
+      return null;
+    }
+  }
+
+  function applySignalDraftDom() {
+    if (!signalDraft) return false;
+    let banner = signalDraft.banner;
+    if (!banner || !banner.isConnected) {
+      banner = findSignalBannerEl();
+      signalDraft.banner = banner;
+    }
+    if (!banner || !banner.style) return false;
+
+    const sr = signalDraft.scaleRatio;
+    const tx = (signalDraft.x * sr).toFixed(2);
+    const ty = (signalDraft.y * sr).toFixed(2);
+    const sizeRatio = signalDraft.baseSize > 0 ? signalDraft.size / signalDraft.baseSize : 1;
+    const hasScale = Math.abs(sizeRatio - 1) > 0.002;
+
+    banner.style.willChange = "transform";
+    if (hasScale) {
+      const isLeftAligned = banner.classList?.contains?.("justify-start");
+      banner.style.transformOrigin = isLeftAligned ? "left center" : "center center";
+      banner.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${sizeRatio.toFixed(4)})`;
+    } else {
+      banner.style.transformOrigin = "";
+      banner.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
+    }
+
+    const innerSpan = banner.firstElementChild;
+    if (innerSpan && innerSpan.style) {
+      const rawGap = Math.max(2, Math.round(signalDraft.spacing * sr));
+      const finalGap = signalDraft.mode === "volume" ? Math.max(3, Math.round(rawGap * 0.6)) : rawGap;
+      innerSpan.style.gap = `${finalGap}px`;
+    }
+    return true;
+  }
+
+  function clearSignalDraftDom() {
+    if (!signalDraft) return;
+    const banner = signalDraft.banner;
+    if (banner && banner.style) {
+      banner.style.willChange = "";
+      banner.style.transformOrigin = "";
+      const sr = signalDraft.scaleRatio;
+      const hasOffset = Math.abs(signalDraft.x) > 1e-4 || Math.abs(signalDraft.y) > 1e-4;
+      banner.style.transform = hasOffset
+        ? `translate(${signalDraft.x * sr}px, ${signalDraft.y * sr}px)`
+        : "";
+    }
+    signalDraft = null;
+  }
+
+  function ensureSignalDraft(actor, field, value) {
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    if (!signalDraft) {
+      const st = useStudioStore.getState();
+      const metrics = readCurrentSignalMetrics(st, actor);
+      signalDraft = {
+        banner: findSignalBannerEl(),
+        x: metrics.x,
+        y: metrics.y,
+        spacing: metrics.spacing,
+        size: metrics.size,
+        baseSize: metrics.size,
+        mode: metrics.mode,
+        scaleRatio: getSignalPreviewScaleRatio(),
+        mountedAttempted: false,
+        lastKeepAliveAt: now
+      };
+    }
+
+    if (field === "x") signalDraft.x = value;
+    else if (field === "y") signalDraft.y = value;
+    else if (field === "spacing") signalDraft.spacing = value;
+    else if (field === "size") signalDraft.size = Math.max(8, value);
+
+    // If banner is currently unmounted (signalPreviewUntil expired), flush ONCE to mount it
+    if (!signalDraft.banner || !signalDraft.banner.isConnected) {
+      signalDraft.banner = findSignalBannerEl();
+      if (!signalDraft.banner && !signalDraft.mountedAttempted) {
+        signalDraft.mountedAttempted = true;
+        signalDraft.lastKeepAliveAt = now;
+        if (field === "size" && origUpdateStyle) {
+          origUpdateStyle({ countdownSize: Math.round(value) });
+          signalDraft.baseSize = Math.max(8, Math.round(value));
+        } else if (origSetKaramax) {
+          const propMap = {
+            x: "decoration.signalOffsetX",
+            y: "decoration.signalOffsetY",
+            spacing: "decoration.signalSpacing"
+          };
+          if (propMap[field]) origSetKaramax(actor, propMap[field], value);
+        }
+        signalDraft.banner = findSignalBannerEl();
+      }
+    }
+
+    // Keep preview alive during ultra-long drags (>3.8s) so React never unmounts the banner mid-drag
+    if (signalDraft.banner && now - signalDraft.lastKeepAliveAt > SIGNAL_KEEPALIVE_MS) {
+      signalDraft.lastKeepAliveAt = now;
+      try {
+        useStudioStore.getState()?.triggerSignalPreview?.(5500);
+      } catch {
+        // non-fatal
+      }
+    }
+
+    return applySignalDraftDom();
+  }
 
   function clearScrubSchedule() {
     if (scrubTimer !== null) {
@@ -209,7 +367,7 @@ export function installSmoothScrubberThrottle(useStudioStore) {
     } finally {
       const now = typeof performance !== "undefined" ? performance.now() : Date.now();
       const dt = Math.max(1, now - t0);
-      adaptiveMs = Math.max(MIN_SCRUB_MS, Math.min(MAX_SCRUB_MS, Math.round(dt * 2.2)));
+      adaptiveMs = Math.max(MIN_SCRUB_MS, Math.min(MAX_SCRUB_MS, Math.round(dt * 1.15)));
       lastCommitEnd = now;
     }
     return true;
@@ -225,13 +383,10 @@ export function installSmoothScrubberThrottle(useStudioStore) {
         flushPending();
       });
     } else {
-      const waitMs = Math.max(16, Math.round(adaptiveMs - elapsed));
+      const waitMs = Math.max(4, Math.round(adaptiveMs - elapsed));
       scrubTimer = setTimeout(() => {
         scrubTimer = null;
-        scrubRaf = requestAnimationFrame(() => {
-          scrubRaf = 0;
-          flushPending();
-        });
+        flushPending();
       }, waitMs);
     }
   }
@@ -257,6 +412,7 @@ export function installSmoothScrubberThrottle(useStudioStore) {
 
   function onMouseUpOrBlur() {
     if (!isScrubbing) return;
+    clearSignalDraftDom();
     flushPending();
     isScrubbing = false;
     activeScrubEl = null;
@@ -268,17 +424,61 @@ export function installSmoothScrubberThrottle(useStudioStore) {
     window.addEventListener("blur", onMouseUpOrBlur);
   }
 
+  const SIGNAL_DIRECT_PATHS = {
+    "decoration.signalOffsetX": "x",
+    "decoration.signalOffsetY": "y",
+    "decoration.signalSpacing": "spacing"
+  };
+
   const patchActions = {};
   if (origSetKaramax) {
     const wrappedSetKaramax = (actor, dotPath, value) => {
-      if (!isScrubbing || typeof value !== "number") {
-        if (pendingKaramax || pendingStylePatch) flushPending();
+      // Allow both numeric scrubbers AND Intro Card object patches during active .ks-scrubber-val drag
+      const isIntroObj = dotPath === "decoration.introCard" && value && typeof value === "object";
+      if (!isScrubbing || (typeof value !== "number" && !isIntroObj)) {
+        if (pendingKaramax || pendingStylePatch) {
+          clearSignalDraftDom();
+          flushPending();
+        }
         return origSetKaramax(actor, dotPath, value);
       }
+
+      if (typeof value === "number") {
+        updateInstantScrubText(value);
+        const sigField = SIGNAL_DIRECT_PATHS[dotPath];
+        if (sigField) {
+          if (pendingKaramax && (pendingKaramax.actor !== actor || pendingKaramax.dotPath !== dotPath)) {
+            flushPending();
+          }
+          pendingKaramax = { actor, dotPath, value };
+          const appliedDirect = ensureSignalDraft(actor, sigField, value);
+          if (appliedDirect) {
+            // 120fps pure GPU compositing: zero React commits during drag!
+            return;
+          }
+          // Fallback (Canvas Engine mode or unmounted banner): 60fps smooth rAF throttle
+          scheduleScrubFlush();
+          return;
+        }
+      }
+
+      if (isIntroObj) {
+        try {
+          const prevIc = useStudioStore.getState()?.subtitleStyle?.karamax?.decoration?.introCard || {};
+          for (const k of Object.keys(value)) {
+            if (typeof value[k] === "number" && value[k] !== prevIc[k]) {
+              updateInstantScrubText(value[k]);
+              break;
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+
       if (pendingKaramax && (pendingKaramax.actor !== actor || pendingKaramax.dotPath !== dotPath)) {
         flushPending();
       }
-      updateInstantScrubText(value);
       pendingKaramax = { actor, dotPath, value };
       scheduleScrubFlush();
     };
@@ -288,14 +488,27 @@ export function installSmoothScrubberThrottle(useStudioStore) {
 
   if (origUpdateStyle) {
     const wrappedUpdateStyle = (patch) => {
-      const vals = patch && typeof patch === "object" ? Object.values(patch) : [];
+      const keys = patch && typeof patch === "object" ? Object.keys(patch) : [];
+      const vals = keys.map((k) => patch[k]);
       const allNumeric = vals.length > 0 && vals.every((v) => typeof v === "number");
       if (!isScrubbing || !allNumeric) {
-        if (pendingKaramax || pendingStylePatch) flushPending();
+        if (pendingKaramax || pendingStylePatch) {
+          clearSignalDraftDom();
+          flushPending();
+        }
         return origUpdateStyle(patch);
       }
       if (vals.length === 1) updateInstantScrubText(vals[0]);
       pendingStylePatch = { ...(pendingStylePatch || {}), ...patch };
+
+      if (keys.length === 1 && keys[0] === "countdownSize") {
+        const appliedDirect = ensureSignalDraft("[Default]", "size", patch.countdownSize);
+        if (appliedDirect) {
+          // 120fps pure GPU scale preview: zero React commits during drag!
+          return;
+        }
+      }
+
       scheduleScrubFlush();
     };
     wrappedUpdateStyle.__kmxSmoothScrubWrapped = true;

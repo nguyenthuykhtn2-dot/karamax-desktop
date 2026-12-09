@@ -5,7 +5,11 @@
 //    image picker, & clear button below "Nhãn / Logo" replacing the "KA" circle.
 
 import { u as useStudioStore } from "../index-BMfrwukX.js";
-import { DEFAULT_INTRO_CARD_CONFIG, normalizeIntroCardConfig } from "../introCardEngine.js";
+import {
+  DEFAULT_INTRO_CARD_CONFIG,
+  normalizeIntroCardConfig,
+  getTemplateBaseTitleStrokePx
+} from "../introCardEngine.js";
 
 const DEFAULT_ACTOR_KEY = "[Default]";
 const API_BASE = "http://127.0.0.1:3008";
@@ -18,6 +22,10 @@ const IMAGE_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="w-3 h-3 shrink-0 text-[var(--ks-text-secondary)]"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>';
 const CLOSE_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="w-3 h-3"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
+const RESET_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="w-3 h-3"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>';
+const PIPETTE_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="w-3 h-3"><path d="m2 22 1-1h3l9-9"/><path d="M3 21v-3l9-9"/><path d="m15 6 3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a2.1 2.1 0 1 1-3 3l-3.8-3.8a2.1 2.1 0 1 1 3-3l.4.4Z"/></svg>';
 
 const round1 = (v) => Math.round(Number(v) * 10) / 10;
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
@@ -94,10 +102,24 @@ function makePropRow(id, labelText, depth) {
   return { row, ctrlInner };
 }
 
-function createScrubSecondField(getVal, onCommit) {
+function createScrubNumberField(opts) {
+  const {
+    min = 0,
+    max = 100,
+    step = 1,
+    decimals = 0,
+    unit = "",
+    compact = false,
+    title = "Kéo ngang để chỉnh nhanh hoặc bấm trực tiếp để nhập số",
+    getVal,
+    onCommit
+  } = opts;
+  const factor = Math.pow(10, decimals);
+  const roundTo = (v) => Math.round(Number(v) * factor) / factor;
+
   const wrap = document.createElement("div");
-  wrap.className = "kmx-ic-num-wrap";
-  wrap.title = "Kéo ngang để chỉnh nhanh hoặc bấm trực tiếp để nhập giây";
+  wrap.className = compact ? "kmx-ic-num-wrap is-compact" : "kmx-ic-num-wrap";
+  wrap.title = title;
 
   const input = document.createElement("input");
   input.type = "text";
@@ -105,11 +127,11 @@ function createScrubSecondField(getVal, onCommit) {
   input.className = "kmx-ic-num-input";
   input.readOnly = true;
 
-  const unit = document.createElement("span");
-  unit.className = "kmx-ic-num-unit";
-  unit.textContent = "s";
+  const unitEl = document.createElement("span");
+  unitEl.className = "kmx-ic-num-unit";
+  unitEl.textContent = unit;
   wrap.appendChild(input);
-  wrap.appendChild(unit);
+  if (unit) wrap.appendChild(unitEl);
 
   let editing = false;
   let dragging = false;
@@ -118,7 +140,10 @@ function createScrubSecondField(getVal, onCommit) {
   let startVal = 0;
 
   const syncText = (val) => {
-    if (!editing) input.value = (Number.isFinite(Number(val)) ? Number(val) : 0).toFixed(1);
+    if (!editing && !dragging) {
+      const n = Number.isFinite(Number(val)) ? Number(val) : 0;
+      input.value = n.toFixed(decimals);
+    }
   };
 
   const enterEdit = () => {
@@ -126,7 +151,7 @@ function createScrubSecondField(getVal, onCommit) {
     editing = true;
     wrap.classList.add("is-editing");
     input.readOnly = false;
-    input.value = Number(getVal()).toFixed(1);
+    input.value = Number(getVal()).toFixed(decimals);
     input.focus();
     input.select();
   };
@@ -138,7 +163,7 @@ function createScrubSecondField(getVal, onCommit) {
     input.readOnly = true;
     if (commit) {
       const parsed = Number(String(input.value || "").replace(",", ".").replace(/[^\d.-]/g, ""));
-      if (Number.isFinite(parsed)) onCommit(round1(clamp(parsed, 0, MAX_CUSTOM_SEC)));
+      if (Number.isFinite(parsed)) onCommit(roundTo(clamp(parsed, min, max)));
     }
     syncText(getVal());
   };
@@ -151,11 +176,11 @@ function createScrubSecondField(getVal, onCommit) {
     startX = ev.clientX;
     startVal = Number(getVal()) || 0;
     let lastVal = startVal;
-    let commitTimer = null;
+    let rafId = 0;
     const flushVal = () => {
-      if (commitTimer !== null) {
-        clearTimeout(commitTimer);
-        commitTimer = null;
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
       }
       onCommit(lastVal);
     };
@@ -164,12 +189,17 @@ function createScrubSecondField(getVal, onCommit) {
       const dx = mEv.clientX - startX;
       if (!moved && Math.abs(dx) >= 3) moved = true;
       if (moved) {
-        const nextVal = round1(clamp(startVal + dx * 0.1, 0, MAX_CUSTOM_SEC));
+        const mult = mEv.shiftKey ? 0.25 : mEv.altKey ? 4 : 1;
+        const deltaSteps = Math.round(dx / 3);
+        const nextVal = roundTo(clamp(startVal + deltaSteps * step * mult, min, max));
         if (nextVal === lastVal) return;
         lastVal = nextVal;
-        input.value = nextVal.toFixed(1);
-        if (commitTimer === null) {
-          commitTimer = setTimeout(flushVal, 60);
+        input.value = nextVal.toFixed(decimals);
+        if (!rafId) {
+          rafId = window.requestAnimationFrame(() => {
+            rafId = 0;
+            onCommit(lastVal);
+          });
         }
       }
     };
@@ -202,6 +232,81 @@ function createScrubSecondField(getVal, onCommit) {
   input.addEventListener("blur", () => exitEdit(true));
 
   return { wrap, input, syncText };
+}
+
+function createScrubSecondField(getVal, onCommit) {
+  return createScrubNumberField({
+    min: 0,
+    max: MAX_CUSTOM_SEC,
+    step: 0.1,
+    decimals: 1,
+    unit: "s",
+    title: "Kéo ngang để chỉnh nhanh hoặc bấm trực tiếp để nhập giây",
+    getVal,
+    onCommit
+  });
+}
+
+function createColorSwatchControl({ title, onCommit }) {
+  const wrap = document.createElement("div");
+  wrap.className = "kmx-ic-swatch-wrap";
+
+  const label = document.createElement("label");
+  label.className = "kmx-ic-swatch-label";
+  label.title = title || "Chọn màu";
+
+  const input = document.createElement("input");
+  input.type = "color";
+  input.className = "sr-only";
+  input.value = "#FFFFFF";
+
+  const box = document.createElement("span");
+  box.className = "kmx-ic-swatch-box";
+  box.style.backgroundColor = "#FFFFFF";
+
+  const handleCol = () => {
+    const hex = String(input.value || "#FFFFFF").toUpperCase();
+    box.style.backgroundColor = hex;
+    onCommit(hex);
+  };
+  input.addEventListener("input", handleCol);
+  input.addEventListener("change", handleCol);
+
+  label.appendChild(input);
+  label.appendChild(box);
+  wrap.appendChild(label);
+
+  if (typeof window !== "undefined" && "EyeDropper" in window) {
+    const pipBtn = document.createElement("button");
+    pipBtn.type = "button";
+    pipBtn.className = "ks-btn ks-btn-icon-sm ks-btn-ghost";
+    pipBtn.title = "Hút màu từ màn hình (Eyedropper)";
+    pipBtn.innerHTML = PIPETTE_SVG;
+    pipBtn.addEventListener("click", async (ev) => {
+      ev.preventDefault();
+      try {
+        const dropper = new window.EyeDropper();
+        const res = await dropper.open();
+        if (res?.sRGBHex) {
+          const hex = String(res.sRGBHex).toUpperCase();
+          input.value = hex;
+          box.style.backgroundColor = hex;
+          onCommit(hex);
+        }
+      } catch { /* user cancelled */ }
+    });
+    wrap.appendChild(pipBtn);
+  }
+
+  const syncColor = (hex) => {
+    const safe = /^#[0-9a-fA-F]{6}$/.test(hex || "") ? hex.toUpperCase() : "#FFFFFF";
+    if (document.activeElement !== input) {
+      input.value = safe;
+    }
+    box.style.backgroundColor = safe;
+  };
+
+  return { wrap, input, box, syncColor };
 }
 
 function applyStartSec(nextStartRaw) {
@@ -425,6 +530,313 @@ function initIntroCardProAddon() {
     if (logoClearBtn) logoClearBtn.style.display = ic.logoImagePath ? "" : "none";
   };
 
+  // --- Title Stroke (Viền chữ tiêu đề) Pro Controls ---
+  let strokeUi = null;
+
+  const getEffectiveTitleStrokePx = (ic) => {
+    const basePx = getTemplateBaseTitleStrokePx(ic.templateId);
+    if (ic.titleStrokeWidthPx !== null && Number.isFinite(ic.titleStrokeWidthPx)) {
+      return round1(ic.titleStrokeWidthPx);
+    }
+    return round1(basePx * (ic.titleStrokeScalePct / 100));
+  };
+
+  const syncTitleStrokeUi = () => {
+    const caseSelect = document.querySelector('[data-intro-text-case-select="true"]');
+    if (!caseSelect) return;
+    const caseRow = findPropRowAncestor(caseSelect);
+    if (!caseRow?.parentElement) return;
+
+    const nextSib = caseRow.nextElementSibling;
+    const anchorRow =
+      nextSib && /Giãn chữ|Viền/i.test(nextSib.firstElementChild?.textContent || "") ? nextSib : caseRow;
+    const parent = anchorRow.parentElement;
+    if (!parent) return;
+
+    let groupEl = document.getElementById("kmx-intro-stroke-group");
+    if (!groupEl || groupEl.parentElement !== parent) {
+      groupEl?.remove();
+      groupEl = document.createElement("div");
+      groupEl.id = "kmx-intro-stroke-group";
+      groupEl.className = "kmx-ic-stroke-group";
+      groupEl.setAttribute("data-intro-stroke-controls", "true");
+
+      // Header row: Toggle Stroke ON/OFF + effective px badge + Reset button
+      const hdr = makePropRow("kmx-intro-stroke-header-row", "Viền tiêu đề", 2);
+      hdr.row.classList.add("kmx-ic-stroke-header");
+
+      const toggleLabel = document.createElement("label");
+      toggleLabel.className = "kmx-ic-stroke-toggle";
+      const toggleChk = document.createElement("input");
+      toggleChk.type = "checkbox";
+      toggleChk.setAttribute("data-intro-stroke-enabled", "true");
+      toggleChk.addEventListener("change", () => {
+        const { ic } = getCurrentIntroState();
+        if (toggleChk.checked) {
+          const eff = getEffectiveTitleStrokePx(ic);
+          if (eff <= 0.05) {
+            patchIntroCard(
+              { titleStrokeEnabled: true, titleStrokeWidthPx: null, titleStrokeScalePct: 100, _strokePxSyncedScale: void 0 },
+              "hold"
+            );
+          } else {
+            patchIntroCard({ titleStrokeEnabled: true }, "hold");
+          }
+        } else {
+          patchIntroCard({ titleStrokeEnabled: false }, "hold");
+        }
+      });
+      const toggleText = document.createElement("span");
+      toggleText.textContent = "Stroke";
+      toggleLabel.appendChild(toggleChk);
+      toggleLabel.appendChild(toggleText);
+
+      const badge = document.createElement("span");
+      badge.className = "kmx-ic-stroke-badge";
+
+      const resetBtn = document.createElement("button");
+      resetBtn.type = "button";
+      resetBtn.className = "ks-btn ks-btn-icon-sm shrink-0 ml-auto";
+      resetBtn.setAttribute("data-intro-stroke-reset", "true");
+      resetBtn.title = "Khôi phục toàn bộ thông số viền mặc định của mẫu";
+      resetBtn.innerHTML = RESET_SVG;
+      resetBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        patchIntroCard(
+          {
+            titleStrokeEnabled: true,
+            titleStrokeScalePct: 100,
+            titleStrokeWidthPx: null,
+            _strokePxSyncedScale: void 0,
+            titleStrokeColor: "",
+            titleStrokeOpacityPct: 100,
+            titleStrokeJoin: "round",
+            titleStrokeOuterWidth: 0,
+            titleStrokeOuterColor: "#000000",
+            titleStrokeShadowBlur: null,
+            titleStrokeShadowColor: "",
+            titleStrokeShadowOffsetY: null
+          },
+          "hold"
+        );
+      });
+
+      hdr.ctrlInner.appendChild(toggleLabel);
+      hdr.ctrlInner.appendChild(badge);
+      hdr.ctrlInner.appendChild(resetBtn);
+      groupEl.appendChild(hdr.row);
+
+      // Detail rows (visible ONLY when title stroke is active)
+      const details = document.createElement("div");
+      details.id = "kmx-intro-stroke-details";
+
+      // Row 1: Độ dày viền (px) + Kiểu góc viền (round / miter / bevel)
+      const rWidth = makePropRow("kmx-intro-stroke-width-row", "Độ dày / Góc", 2);
+      const widthField = createScrubNumberField({
+        min: 0,
+        max: 24,
+        step: 0.5,
+        decimals: 1,
+        unit: "px",
+        compact: true,
+        title: "Kéo ngang chỉnh độ dày viền chữ tiêu đề (0.0 – 24.0 px)",
+        getVal: () => getEffectiveTitleStrokePx(getCurrentIntroState().ic),
+        onCommit: (v) => {
+          const { ic } = getCurrentIntroState();
+          const basePx = Math.max(0.5, getTemplateBaseTitleStrokePx(ic.templateId));
+          const syncedPct = Math.round(clamp((v / basePx) * 100, 0, 300));
+          patchIntroCard(
+            {
+              titleStrokeEnabled: v > 0.05,
+              titleStrokeWidthPx: round1(v),
+              titleStrokeScalePct: syncedPct,
+              _strokePxSyncedScale: syncedPct
+            },
+            "hold"
+          );
+        }
+      });
+      const joinSelect = document.createElement("select");
+      joinSelect.className = "kmx-ic-stroke-select";
+      joinSelect.setAttribute("data-intro-stroke-join", "true");
+      joinSelect.title = "Kiểu nối góc của nét viền chữ tiêu đề";
+      for (const [val, lbl] of [
+        ["round", "Bo tròn (Round)"],
+        ["miter", "Góc nhọn (Miter)"],
+        ["bevel", "Vát cạnh (Bevel)"]
+      ]) {
+        const opt = document.createElement("option");
+        opt.value = val;
+        opt.textContent = lbl;
+        joinSelect.appendChild(opt);
+      }
+      joinSelect.addEventListener("change", () => {
+        patchIntroCard({ titleStrokeJoin: joinSelect.value }, "hold");
+      });
+      rWidth.ctrlInner.appendChild(widthField.wrap);
+      rWidth.ctrlInner.appendChild(joinSelect);
+      details.appendChild(rWidth.row);
+
+      // Row 2: Màu viền + Độ rõ viền (%)
+      const rCol = makePropRow("kmx-intro-stroke-color-row", "Màu / Độ rõ", 2);
+      const colorSwatch = createColorSwatchControl({
+        title: "Màu viền chữ tiêu đề",
+        onCommit: (hex) => patchIntroCard({ titleStrokeColor: hex }, "hold")
+      });
+      const opacityField = createScrubNumberField({
+        min: 0,
+        max: 100,
+        step: 5,
+        decimals: 0,
+        unit: "%",
+        compact: true,
+        title: "Độ rõ (Opacity) của viền chữ tiêu đề (0 – 100%)",
+        getVal: () => getCurrentIntroState().ic.titleStrokeOpacityPct,
+        onCommit: (v) => patchIntroCard({ titleStrokeOpacityPct: Math.round(v) }, "hold")
+      });
+      rCol.ctrlInner.appendChild(colorSwatch.wrap);
+      const sep1 = document.createElement("span");
+      sep1.className = "kmx-ic-sub-sep";
+      sep1.textContent = "·";
+      rCol.ctrlInner.appendChild(sep1);
+      rCol.ctrlInner.appendChild(opacityField.wrap);
+      details.appendChild(rCol.row);
+
+      // Row 3: Viền kép ngoài (Outer Stroke 2)
+      const rOuter = makePropRow("kmx-intro-stroke-outer-row", "Viền kép (2)", 2);
+      const outerWidthField = createScrubNumberField({
+        min: 0,
+        max: 16,
+        step: 0.5,
+        decimals: 1,
+        unit: "px",
+        compact: true,
+        title: "Độ dày lớp viền ngoài thứ 2 (0 = tắt viền kép)",
+        getVal: () => getCurrentIntroState().ic.titleStrokeOuterWidth,
+        onCommit: (v) => patchIntroCard({ titleStrokeOuterWidth: round1(v) }, "hold")
+      });
+      const outerColorSwatch = createColorSwatchControl({
+        title: "Màu lớp viền ngoài thứ 2 (Viền kép)",
+        onCommit: (hex) => {
+          const { ic } = getCurrentIntroState();
+          const patch = { titleStrokeOuterColor: hex };
+          if (ic.titleStrokeOuterWidth <= 0.05) patch.titleStrokeOuterWidth = 2.0;
+          patchIntroCard(patch, "hold");
+        }
+      });
+      rOuter.ctrlInner.appendChild(outerWidthField.wrap);
+      rOuter.ctrlInner.appendChild(outerColorSwatch.wrap);
+      details.appendChild(rOuter.row);
+
+      // Row 4: Đổ bóng / Phát sáng viền (Shadow Blur + Offset Y + Color)
+      const rShadow = makePropRow("kmx-intro-stroke-shadow-row", "Bóng / Sáng", 2);
+      const shadowBlurField = createScrubNumberField({
+        min: 0,
+        max: 32,
+        step: 1,
+        decimals: 0,
+        unit: "px",
+        compact: true,
+        title: "Độ mờ bóng đổ / phát sáng sau viền tiêu đề (0 – 32 px)",
+        getVal: () => {
+          const v = getCurrentIntroState().ic.titleStrokeShadowBlur;
+          return v !== null ? v : 6;
+        },
+        onCommit: (v) => patchIntroCard({ titleStrokeShadowBlur: Math.round(v) }, "hold")
+      });
+      const yTag = document.createElement("span");
+      yTag.className = "kmx-ic-sub-tag";
+      yTag.textContent = "Y:";
+      const shadowOffYField = createScrubNumberField({
+        min: -12,
+        max: 16,
+        step: 1,
+        decimals: 0,
+        unit: "px",
+        compact: true,
+        title: "Độ lệch dọc bóng đổ (Offset Y: -12 – 16 px)",
+        getVal: () => {
+          const v = getCurrentIntroState().ic.titleStrokeShadowOffsetY;
+          return v !== null ? v : 2;
+        },
+        onCommit: (v) => patchIntroCard({ titleStrokeShadowOffsetY: Math.round(v) }, "hold")
+      });
+      const shadowColorSwatch = createColorSwatchControl({
+        title: "Màu bóng đổ / phát sáng viền chữ tiêu đề",
+        onCommit: (hex) => {
+          const { ic } = getCurrentIntroState();
+          const patch = { titleStrokeShadowColor: hex };
+          if (ic.titleStrokeShadowBlur === 0) patch.titleStrokeShadowBlur = 8;
+          patchIntroCard(patch, "hold");
+        }
+      });
+      rShadow.ctrlInner.appendChild(shadowBlurField.wrap);
+      rShadow.ctrlInner.appendChild(yTag);
+      rShadow.ctrlInner.appendChild(shadowOffYField.wrap);
+      rShadow.ctrlInner.appendChild(shadowColorSwatch.wrap);
+      details.appendChild(rShadow.row);
+
+      groupEl.appendChild(details);
+      anchorRow.insertAdjacentElement("afterend", groupEl);
+
+      strokeUi = {
+        groupEl,
+        toggleChk,
+        badge,
+        resetBtn,
+        details,
+        widthField,
+        joinSelect,
+        colorSwatch,
+        opacityField,
+        outerWidthField,
+        outerColorSwatch,
+        shadowBlurField,
+        shadowOffYField,
+        shadowColorSwatch
+      };
+    }
+
+    if (!strokeUi) return;
+    const { st, ic } = getCurrentIntroState();
+    const rawIc = st?.subtitleStyle?.karamax?.decoration?.introCard || {};
+    const effPx = getEffectiveTitleStrokePx(ic);
+    const hasActiveStroke = Boolean(ic.titleStrokeEnabled && effPx > 0.05);
+
+    strokeUi.toggleChk.checked = hasActiveStroke;
+    strokeUi.badge.textContent = hasActiveStroke ? `${effPx.toFixed(1)} px` : "Không viền";
+    strokeUi.badge.classList.toggle("is-off", !hasActiveStroke);
+    strokeUi.details.style.display = hasActiveStroke ? "" : "none";
+
+    const isModified = Boolean(
+      !ic.titleStrokeEnabled ||
+        ic.titleStrokeWidthPx !== null ||
+        ic.titleStrokeScalePct !== 100 ||
+        ic.titleStrokeOpacityPct !== 100 ||
+        ic.titleStrokeJoin !== "round" ||
+        ic.titleStrokeOuterWidth > 0.05 ||
+        ic.titleStrokeShadowBlur !== null ||
+        Boolean(ic.titleStrokeShadowColor) ||
+        ic.titleStrokeShadowOffsetY !== null ||
+        Boolean(rawIc.titleStrokeColor)
+    );
+    strokeUi.resetBtn.style.display = isModified ? "" : "none";
+
+    if (hasActiveStroke) {
+      strokeUi.widthField.syncText(effPx);
+      if (document.activeElement !== strokeUi.joinSelect) {
+        strokeUi.joinSelect.value = ic.titleStrokeJoin || "round";
+      }
+      strokeUi.colorSwatch.syncColor(ic.titleStrokeColor);
+      strokeUi.opacityField.syncText(ic.titleStrokeOpacityPct);
+      strokeUi.outerWidthField.syncText(ic.titleStrokeOuterWidth);
+      strokeUi.outerColorSwatch.syncColor(ic.titleStrokeOuterColor || "#000000");
+      strokeUi.shadowBlurField.syncText(ic.titleStrokeShadowBlur !== null ? ic.titleStrokeShadowBlur : 6);
+      strokeUi.shadowOffYField.syncText(ic.titleStrokeShadowOffsetY !== null ? ic.titleStrokeShadowOffsetY : 2);
+      strokeUi.shadowColorSwatch.syncColor(ic.titleStrokeShadowColor || "#000000");
+    }
+  };
+
   let rafScheduled = false;
   const scheduleSync = () => {
     if (rafScheduled) return;
@@ -433,6 +845,7 @@ function initIntroCardProAddon() {
       rafScheduled = false;
       syncCustomTimingUi();
       syncLogoPickerUi();
+      syncTitleStrokeUi();
     });
   };
 

@@ -4,6 +4,21 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.5.29] - 2026-12-09 (Kéo Đèn Báo Nhịp 120fps Không Giật, Vá Toàn Bộ Thông Số Thẻ Tiêu Đề & Bộ Tùy Chỉnh Viền Stroke Đầy Đủ)
+
+### Thẻ Tiêu Đề (Intro Card — Preview, WebCodecs & Skia Export đồng nhất 1:1)
+- **Vá triệt để toàn bộ thông số điều chỉnh không ăn trên đủ 12/12 mẫu (`introCardEngine.js`)**:
+  - **Cỡ chữ tiêu đề (`60–165%`), Cỡ chữ phụ (`60–165%`) & Giãn chữ (`-4..24 px`)**: khắc phục lỗi bị nén ngược về cỡ cũ trên tên bài hát dài/Liên Khúc — nay chữ tiêu đề tăng giảm kích thước rõ rệt theo đúng tỉ lệ và tự co ngang tinh tế để không tràn khung, đồng thời dải nền (`Xanh Lá KTV`, `Gạch Chéo Đỏ Đen`,...) tự giãn cao tương ứng.
+  - **Tỷ lệ tổng thể & Giãn cách dòng (`-24..48 px`)**: nới trần chiều rộng khung hình để phóng to không bị khựng sớm, đồng thời áp dụng giãn/thu dòng cả chiều dương lẫn chiều âm và khoảng cách giữa các tầng thanh tiêu đề.
+  - **100% 8 ô màu sắc, Ánh sáng lướt, Hiệu ứng Quét rèm chéo, Nhãn/Logo tròn & Phông VNI/TCVN3**: nối đủ mọi màu bị bỏ qua (`accentColor2` trên `Đỏ Hoàng Kim`, `Kính Mờ 3D`, `Cổ điển`; `accentColor`/`accentColor2`/`badgeTitle` trên `Hồng Tím Bolero`; `channelColor` + dải kênh trên `Gạch Chéo Đỏ Đen`; `secondaryColor` + `Ánh sáng lướt` + `Quét rèm chéo` trên `Basic Tinh Gọn` & `Cổ điển`; hiện đủ dòng kênh trên `Kính Mờ 3D`; hỗ trợ logo bìa tròn trên đủ 12 mẫu và chuẩn hóa mã chữ VNI/TCVN3 cho chữ phụ).
+- **Bộ tùy chỉnh thông số Viền chữ tiêu đề (Stroke) chuyên sâu (`introCardProAddon.js`, `introCardEngine.js`)**: tự động hiển thị ngay dưới mục *Phông chữ & Kiểu chữ* khi tiêu đề đang có viền, cho phép bật/tắt viền (`Stroke`), chỉnh **Độ dày viền (`0–24 px` đồng bộ 2 chiều với `%`)**, **Kiểu góc viền** (*Bo tròn / Góc nhọn / Vát cạnh*), **Màu & Độ rõ viền (`0–100%`)**, **Viền kép lớp thứ 2 (`0–16 px` + màu riêng)**, **Đổ bóng / Phát sáng viền (`Blur`, `Lệch Y`, màu bóng)** kèm nút khôi phục nhanh về viền mẫu.
+
+### Hiệu năng thao tác (120fps GPU Compositing)
+- **Dịch chuyển Đèn báo nhịp mượt 120fps tuyệt đối (`smoothColorPicker.js`)**: khi kéo `Lệch vị trí X/Y`, `Khoảng cách` hoặc `Cỡ` đèn báo nhịp, tọa độ `translate3d` / `scale` và `gap` được đẩy trực tiếp lên lớp GPU của `[data-countdown-banner]` với **0 lượt re-render React trong lúc kéo**, chỉ chốt đúng 1 lần duy nhất khi thả chuột (khắc phục triệt để tình trạng khựng 5–10 FPS trước đó).
+- **Tối ưu toàn bộ thanh kéo thông số khác**: hạ độ trễ gộp sự kiện từ `45–140 ms` xuống `16–52 ms` trực tiếp trên `requestAnimationFrame` (bao gồm cả các thông số thẻ tiêu đề).
+
+---
+
 ## [1.5.28] - 2026-12-09 (Gói Miễn Phí: 5 Bài/Ngày 1080p Không Watermark, Bài 6–7 Có Watermark, Giới Hạn Cứng 7 Bài/Ngày)
 
 ### Chính sách Bản quyền & Giới hạn hằng ngày

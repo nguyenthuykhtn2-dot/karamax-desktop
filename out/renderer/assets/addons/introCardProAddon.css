@@ -99,3 +99,110 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Title Stroke (Viền chữ tiêu đề) Pro Controls */
+.kmx-ic-stroke-group {
+  border-top: 1px solid var(--ks-border-subtle, #2A2A2A);
+  background-color: var(--ks-bg-panel, #1E1E1E);
+}
+
+.kmx-ic-stroke-header {
+  background-color: var(--ks-bg-panel-alt, #232323);
+}
+
+.kmx-ic-stroke-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+  font-size: 10.5px;
+  color: var(--ks-text-primary, #E6E6E6);
+}
+
+.kmx-ic-stroke-toggle input[type="checkbox"] {
+  accent-color: var(--ks-accent, #2680EB);
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  cursor: pointer;
+}
+
+.kmx-ic-stroke-badge {
+  font-size: 9.5px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  border: 1px solid rgba(75, 156, 245, 0.35);
+  background-color: rgba(38, 128, 235, 0.14);
+  color: #93C5FD;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.kmx-ic-stroke-badge.is-off {
+  border-color: var(--ks-border, #353535);
+  background-color: transparent;
+  color: var(--ks-text-muted, #7A7A7A);
+}
+
+.kmx-ic-stroke-select {
+  height: 22px;
+  flex: 1 1 0%;
+  min-width: 72px;
+  padding: 0 6px;
+  border-radius: 3px;
+  border: 1px solid var(--ks-border-control, #404040);
+  background-color: var(--ks-bg-control, #2A2A2A);
+  color: var(--ks-text-primary, #E6E6E6);
+  font-size: 11px;
+  outline: none;
+}
+
+.kmx-ic-stroke-select:focus {
+  border-color: var(--ks-accent, #2680EB);
+}
+
+.kmx-ic-swatch-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.kmx-ic-swatch-label {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+.kmx-ic-swatch-box {
+  width: 26px;
+  height: 16px;
+  border-radius: 2px;
+  border: 1px solid var(--ks-border-control, #454545);
+  display: block;
+  box-sizing: border-box;
+}
+
+.kmx-ic-num-wrap.is-compact {
+  min-width: 52px;
+  padding: 0 4px;
+}
+
+.kmx-ic-num-wrap.is-compact .kmx-ic-num-input {
+  width: 30px;
+}
+
+.kmx-ic-sub-sep {
+  color: var(--ks-text-muted, #6E6E6E);
+  font-size: 10px;
+  user-select: none;
+}
+
+.kmx-ic-sub-tag {
+  font-size: 10px;
+  color: var(--ks-text-secondary, #9E9E9E);
+  user-select: none;
+  flex-shrink: 0;
+}

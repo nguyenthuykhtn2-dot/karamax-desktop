@@ -296,6 +296,25 @@ export const INTRO_CARD_TEMPLATE_MAP = Object.freeze(
   Object.fromEntries(INTRO_CARD_TEMPLATES.map((t) => [t.id, t]))
 );
 
+export const TEMPLATE_BASE_TITLE_STROKE_PX = Object.freeze({
+  "organ-gold": 3.2,
+  "crimson-broadcast": 3.6,
+  "live-stage-led": 3.8,
+  "sport-slash": 2.6,
+  "remix-cyber-neon": 3.6,
+  "modern-glass": 2.2,
+  "basic-minimal": 1.8,
+  "bolero-gold-serif": 4.8,
+  "bolero-magenta": 7.5,
+  "emerald-vertical": 8.5,
+  "glass-3d-ruby": 7.0,
+  "classic-center": 5.0
+});
+
+export function getTemplateBaseTitleStrokePx(templateId) {
+  return TEMPLATE_BASE_TITLE_STROKE_PX[templateId] ?? 3.6;
+}
+
 export const DEFAULT_INTRO_CARD_CONFIG = Object.freeze({
   templateId: "organ-gold",
   subtitle: "",
@@ -311,7 +330,16 @@ export const DEFAULT_INTRO_CARD_CONFIG = Object.freeze({
   subFontStyle: "auto",
   titleTextCase: "auto",
   titleLetterSpacing: 0,
+  titleStrokeEnabled: true,
   titleStrokeScalePct: 100,
+  titleStrokeWidthPx: null,
+  titleStrokeOpacityPct: 100,
+  titleStrokeJoin: "round",
+  titleStrokeOuterWidth: 0,
+  titleStrokeOuterColor: "#000000",
+  titleStrokeShadowBlur: null,
+  titleStrokeShadowColor: "",
+  titleStrokeShadowOffsetY: null,
   position: "bottom",
   offsetX: 0,
   offsetY: 0,
@@ -427,7 +455,44 @@ export function normalizeIntroCardConfig(style) {
     subFontStyle: validStyle(raw.subFontStyle),
     titleTextCase: raw.titleTextCase === "upper" || raw.titleTextCase === "preserve" ? raw.titleTextCase : "auto",
     titleLetterSpacing: clamp(Number.isFinite(Number(raw.titleLetterSpacing)) ? Number(raw.titleLetterSpacing) : 0, -4, 24),
-    titleStrokeScalePct: clamp(raw.titleStrokeScalePct !== void 0 && raw.titleStrokeScalePct !== "" ? Number(raw.titleStrokeScalePct) : 100, 0, 200),
+    titleStrokeEnabled: raw.titleStrokeEnabled !== false,
+    titleStrokeScalePct: clamp(raw.titleStrokeScalePct !== void 0 && raw.titleStrokeScalePct !== "" ? Number(raw.titleStrokeScalePct) : 100, 0, 300),
+    titleStrokeWidthPx:
+      raw.titleStrokeWidthPx !== void 0 &&
+      raw.titleStrokeWidthPx !== null &&
+      raw.titleStrokeWidthPx !== "" &&
+      Number.isFinite(Number(raw.titleStrokeWidthPx)) &&
+      (raw._strokePxSyncedScale === void 0 || Number(raw.titleStrokeScalePct) === Number(raw._strokePxSyncedScale))
+        ? clamp(Number(raw.titleStrokeWidthPx), 0, 24)
+        : null,
+    titleStrokeOpacityPct: clamp(
+      raw.titleStrokeOpacityPct !== void 0 && raw.titleStrokeOpacityPct !== "" && Number.isFinite(Number(raw.titleStrokeOpacityPct))
+        ? Number(raw.titleStrokeOpacityPct)
+        : 100,
+      0,
+      100
+    ),
+    titleStrokeJoin: raw.titleStrokeJoin === "miter" || raw.titleStrokeJoin === "bevel" ? raw.titleStrokeJoin : "round",
+    titleStrokeOuterWidth: clamp(
+      raw.titleStrokeOuterWidth !== void 0 && raw.titleStrokeOuterWidth !== "" && Number.isFinite(Number(raw.titleStrokeOuterWidth))
+        ? Number(raw.titleStrokeOuterWidth)
+        : 0,
+      0,
+      16
+    ),
+    titleStrokeOuterColor: pickCol(raw.titleStrokeOuterColor, "#000000"),
+    titleStrokeShadowBlur:
+      raw.titleStrokeShadowBlur !== void 0 && raw.titleStrokeShadowBlur !== null && raw.titleStrokeShadowBlur !== "" && Number.isFinite(Number(raw.titleStrokeShadowBlur))
+        ? clamp(Number(raw.titleStrokeShadowBlur), 0, 32)
+        : null,
+    titleStrokeShadowColor:
+      typeof raw.titleStrokeShadowColor === "string" && raw.titleStrokeShadowColor.trim().startsWith("#")
+        ? raw.titleStrokeShadowColor.trim()
+        : "",
+    titleStrokeShadowOffsetY:
+      raw.titleStrokeShadowOffsetY !== void 0 && raw.titleStrokeShadowOffsetY !== null && raw.titleStrokeShadowOffsetY !== "" && Number.isFinite(Number(raw.titleStrokeShadowOffsetY))
+        ? clamp(Number(raw.titleStrokeShadowOffsetY), -12, 16)
+        : null,
     position: raw.position === "top" || raw.position === "center" || raw.position === "bottom" ? raw.position : tpl.defaultPosition,
     offsetX: Number.isFinite(Number(raw.offsetX)) ? Number(raw.offsetX) : 0,
     offsetY: Number.isFinite(Number(raw.offsetY)) ? Number(raw.offsetY) : 0,
@@ -605,26 +670,74 @@ function chamferRectPath(ctx, x, y, w, h, cutTL, cutTR = cutTL, cutBR = cutTL, c
 
 function resolveFontStyleFlags(mode, defWeight, defItalic) {
   if (mode === "regular") return { weight: 400, italic: false };
-  if (mode === "bold") return { weight: Math.max(800, defWeight || 800), italic: false };
-  if (mode === "italic") return { weight: 500, italic: true };
-  if (mode === "bold-italic") return { weight: Math.max(800, defWeight || 800), italic: true };
+  if (mode === "bold") return { weight: Math.max(900, defWeight || 900), italic: false };
+  if (mode === "italic") return { weight: 400, italic: true };
+  if (mode === "bold-italic") return { weight: Math.max(900, defWeight || 900), italic: true };
   return { weight: defWeight, italic: defItalic };
 }
 
-function fitTextFontRaw(ctx, text, weight, italic, basePx, minPx, fontStack, maxWidth, letterSpacingPx = 0) {
-  let px = Math.round(basePx);
+function fitTextFontRaw(ctx, text, weight, italic, basePxAt100, minPx, fontStack, maxWidth, letterSpacingPx = 0, userScale = 1) {
+  const safeScale = clamp(Number(userScale) || 1, 0.5, 2.2);
   const styleStr = italic ? "italic " : "";
-  if ("letterSpacing" in ctx) {
-    ctx.letterSpacing = Math.abs(letterSpacingPx) > 0.05 ? `${letterSpacingPx.toFixed(2)}px` : "0px";
-  }
-  ctx.font = `${styleStr}${weight} ${px}px ${fontStack}`;
+  const hasLS = "letterSpacing" in ctx;
+  const setLS = (ls) => {
+    if (hasLS) {
+      ctx.letterSpacing = Math.abs(ls) > 0.05 ? `${ls.toFixed(2)}px` : "0px";
+    }
+  };
+
+  setLS(letterSpacingPx);
+  const desiredPx = Math.max(Math.round(minPx * Math.min(1, safeScale)), Math.round(basePxAt100 * safeScale));
+  ctx.font = `${styleStr}${weight} ${desiredPx}px ${fontStack}`;
   let tw = ctx.measureText(text).width;
-  if (tw > maxWidth && maxWidth > 20) {
-    px = Math.max(Math.round(minPx), Math.floor(px * (maxWidth / tw)));
-    ctx.font = `${styleStr}${weight} ${px}px ${fontStack}`;
-    tw = ctx.measureText(text).width;
+
+  if (tw <= maxWidth || maxWidth <= 20) {
+    return { px: desiredPx, tw, scaleX: 1 };
   }
-  return { px, tw };
+
+  // Compute the natural 100% fitted height without extra letterSpacing distortion so that
+  // dragging Title Size (e.g. 100% -> 135% -> 165%) or Letter Spacing ALWAYS produces a clear,
+  // responsive broadcast typography change even on 60+ character Liên Khúc titles.
+  setLS(0);
+  const base100Px = Math.max(Math.round(minPx), Math.round(basePxAt100));
+  ctx.font = `${styleStr}${weight} ${base100Px}px ${fontStack}`;
+  const twBase0 = ctx.measureText(text).width;
+  const fit100Px = twBase0 > maxWidth
+    ? Math.max(Math.round(minPx), Math.floor(base100Px * (maxWidth / twBase0)))
+    : base100Px;
+
+  setLS(letterSpacingPx);
+  let px = Math.max(Math.round(minPx * 0.78), Math.round(fit100Px * safeScale));
+  ctx.font = `${styleStr}${weight} ${px}px ${fontStack}`;
+  tw = ctx.measureText(text).width;
+
+  let scaleX = 1;
+  if (tw > maxWidth) {
+    const minCompressX = safeScale > 1.02 || Math.abs(letterSpacingPx) > 0.2 ? 0.52 : 0.78;
+    const neededX = maxWidth / tw;
+    if (neededX >= minCompressX) {
+      scaleX = neededX;
+    } else {
+      scaleX = minCompressX;
+      px = Math.max(Math.round(minPx * 0.72), Math.floor(px * (neededX / minCompressX)));
+      ctx.font = `${styleStr}${weight} ${px}px ${fontStack}`;
+      tw = ctx.measureText(text).width;
+      scaleX = tw > maxWidth ? Math.max(0.45, maxWidth / tw) : 1;
+    }
+  }
+  return { px, tw, scaleX };
+}
+
+function withScaleX(ctx, x, y, scaleX, drawFn) {
+  if (Math.abs((scaleX || 1) - 1) <= 0.004) {
+    drawFn(x, y);
+    return;
+  }
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(scaleX, 1);
+  drawFn(0, 0);
+  ctx.restore();
 }
 
 function drawSheenOverlay(ctx, x, y, w, h, elapsedSec, enabled, skewPx = 0) {
@@ -757,6 +870,7 @@ function drawLogoOrMonogram(ctx, cx, cy, size, logoImg, badgeTitle, accentColor,
   ctx.strokeStyle = ringGrad;
   ctx.stroke();
   ctx.fillStyle = textColor || accentColor;
+  if ("letterSpacing" in ctx) ctx.letterSpacing = "0px";
   ctx.font = `900 ${Math.round(r * 0.96)}px ${fontStack}`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
@@ -933,7 +1047,7 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
   const scale = (cfg.scalePct / 100) * (opts.isThumbnail ? 1.0 : 1.0);
   const titleScale = cfg.titleSizePct / 100;
   const subScale = cfg.subSizePct / 100;
-  const strokeScale = clamp(cfg.titleStrokeScalePct / 100, 0, 2);
+  const strokeScale = clamp(cfg.titleStrokeScalePct / 100, 0, 3);
   const bgAlpha = cfg.bgOpacityPct / 100;
   const u = Math.min(width / 1280, height / 720) * scale;
   const offX = cfg.offsetX * (height / 540);
@@ -941,10 +1055,16 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
   const titleTrackingPx = cfg.titleLetterSpacing * u;
   const lineGap = cfg.lineGapPx * u;
   const growH = Math.max(0, lineGap);
-  const sizeExtraH = (Math.max(0, (titleScale - 1) * 18) + Math.max(0, (subScale - 1) * 14)) * u;
+  const signedGapH = lineGap;
+  const sizeExtraTitleH = Math.max(0, (titleScale - 1) * 22) * u;
+  const sizeExtraSubH = Math.max(0, (subScale - 1) * 16) * u;
+  const sizeExtraH = sizeExtraTitleH + sizeExtraSubH;
+  const hasExplicitLogo = Boolean(
+    cfg.useWatermarkLogo && explicitIntroLogo && explicitIntroLogo.complete !== false && (explicitIntroLogo.width > 0 || explicitIntroLogo.naturalWidth > 0)
+  );
 
-  // Typography-aware wrapper used automatically by ALL 12 templates
-  const fitTextFont = (c, text, weight, italic, basePx, minPx, stack, maxWidth) => {
+  // Typography-aware wrappers used automatically by ALL 12 templates
+  const fitTextFont = (c, text, weight, italic, basePxAt100, minPx, stack, maxWidth, userScale = 1) => {
     const isTitle = stack === fontStack;
     const styleMode = isTitle ? cfg.titleFontStyle : cfg.subFontStyle;
     const resolvedFlags = resolveFontStyleFlags(styleMode, weight, italic);
@@ -953,17 +1073,86 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
       text,
       resolvedFlags.weight,
       resolvedFlags.italic,
-      basePx,
+      basePxAt100,
       minPx,
       stack,
       maxWidth,
-      isTitle ? titleTrackingPx : 0
+      isTitle ? titleTrackingPx : 0,
+      userScale
     );
   };
-  const strokeTitle = (c, text, x, y, baseWidth) => {
-    if (strokeScale <= 0.01) return;
-    c.lineWidth = Math.max(0.8, baseWidth * strokeScale);
-    c.strokeText(text, x, y);
+  const fitTitleFont = (c, text, weight, italic, basePxAt100, minPx, maxWidth) =>
+    fitTextFont(c, text, weight, italic, basePxAt100, minPx, fontStack, maxWidth, titleScale);
+  const fitSubFont = (c, text, weight, italic, basePxAt100, minPx, maxWidth, applySubScale = true) =>
+    fitTextFont(c, text, weight, italic, basePxAt100, minPx, uiFontStack, maxWidth, applySubScale ? subScale : 1);
+  const drawFittedFill = (c, text, x, y, fitInfo) => {
+    withScaleX(c, x, y, fitInfo?.scaleX ?? 1, (dx, dy) => {
+      c.fillText(text, dx, dy);
+    });
+  };
+  const drawTitleWithStroke = (c, text, x, y, fitInfo, baseStrokeW, fillStyleOrFn, opts2 = {}) => {
+    const strokeAlpha = clamp(cfg.titleStrokeOpacityPct / 100, 0, 1);
+    const effBaseW = cfg.titleStrokeWidthPx !== null
+      ? cfg.titleStrokeWidthPx * u
+      : baseStrokeW * strokeScale;
+    const hasStroke = cfg.titleStrokeEnabled && strokeAlpha > 0.005 && effBaseW > 0.05;
+    const outerW = hasStroke && cfg.titleStrokeOuterWidth > 0.05 ? cfg.titleStrokeOuterWidth * u : 0;
+
+    const customBlur = cfg.titleStrokeShadowBlur !== null ? cfg.titleStrokeShadowBlur * u : null;
+    const customCol = cfg.titleStrokeShadowColor || null;
+    const customOffY = cfg.titleStrokeShadowOffsetY !== null ? cfg.titleStrokeShadowOffsetY * u : null;
+
+    const defShadowColor = opts2.shadowColor !== void 0 ? opts2.shadowColor : "rgba(0,0,0,0.75)";
+    const defShadowBlur = opts2.shadowBlur !== void 0 ? opts2.shadowBlur : 6 * u;
+    const defShadowOffY = opts2.shadowOffsetY !== void 0 ? opts2.shadowOffsetY : 2.5 * u;
+
+    const finalShadowColor = customCol || defShadowColor;
+    const finalShadowBlur = customBlur !== null ? customBlur : defShadowBlur;
+    const finalShadowOffY = customOffY !== null ? customOffY : defShadowOffY;
+    const hasShadow = Boolean(finalShadowColor && finalShadowColor !== "transparent" && (finalShadowBlur > 0.05 || Math.abs(finalShadowOffY) > 0.05));
+
+    withScaleX(c, x, y, fitInfo?.scaleX ?? 1, (dx, dy) => {
+      c.lineJoin = cfg.titleStrokeJoin || "round";
+      c.miterLimit = 4;
+
+      if (hasStroke) {
+        c.shadowColor = hasShadow ? finalShadowColor : "transparent";
+        c.shadowBlur = hasShadow ? finalShadowBlur : 0;
+        c.shadowOffsetX = 0;
+        c.shadowOffsetY = hasShadow ? finalShadowOffY : 0;
+
+        if (outerW > 0.05) {
+          c.lineWidth = Math.max(0.8, effBaseW + outerW * 2);
+          c.strokeStyle = hexToRgba(cfg.titleStrokeOuterColor, strokeAlpha);
+          c.strokeText(text, dx, dy);
+          c.shadowColor = "transparent";
+          c.shadowBlur = 0;
+          c.shadowOffsetY = 0;
+        }
+
+        c.lineWidth = Math.max(0.8, effBaseW);
+        c.strokeStyle = hexToRgba(cfg.titleStrokeColor, strokeAlpha);
+        c.strokeText(text, dx, dy);
+
+        if (opts2.fillGlowColor && customBlur === null && !customCol) {
+          c.shadowColor = opts2.fillGlowColor;
+          c.shadowBlur = opts2.fillGlowBlur !== void 0 ? opts2.fillGlowBlur : 10 * u;
+          c.shadowOffsetY = 0;
+        } else {
+          c.shadowColor = "transparent";
+          c.shadowBlur = 0;
+          c.shadowOffsetY = 0;
+        }
+      } else {
+        c.shadowColor = hasShadow ? finalShadowColor : "transparent";
+        c.shadowBlur = hasShadow ? finalShadowBlur : 0;
+        c.shadowOffsetX = 0;
+        c.shadowOffsetY = hasShadow ? finalShadowOffY : 0;
+      }
+
+      c.fillStyle = typeof fillStyleOrFn === "function" ? fillStyleOrFn(dx, dy, fitInfo?.px || 32) : fillStyleOrFn;
+      c.fillText(text, dx, dy);
+    });
   };
 
   // Compute anchor Y based on position (bottom / center / top)
@@ -983,11 +1172,11 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
   // =========================================================================
   if (tplId === "organ-gold") {
     const skew = 22 * u;
-    const totalW = Math.min(width * 0.88, 1020 * u);
+    const totalW = Math.min(width * 0.94, 1020 * u);
     const baseX = (width - totalW) * 0.5;
-    const topH = 82 * u + sizeExtraH + growH;
-    const botH = 44 * u;
-    const gapY = 10 * u;
+    const topH = Math.max(64 * u, 82 * u + sizeExtraH + signedGapH * 0.65);
+    const botH = Math.max(36 * u, 44 * u + sizeExtraSubH * 0.35);
+    const gapY = Math.max(2 * u, 10 * u + signedGapH * 0.35);
     const topY = anchorY - (topH + gapY + botH) * 0.5;
     const botY = topY + topH + gapY;
 
@@ -1051,15 +1240,17 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
     } else {
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      const bf = fitTextFont(ctx, badgeTitle, 900, true, 28 * u, 13 * u, uiFontStack, lbW - 14 * u);
+      const dispBadge = fmtSub(badgeTitle);
+      const bf = fitSubFont(ctx, dispBadge, 900, true, 28 * u, 13 * u, lbW - 14 * u, false);
       ctx.fillStyle = cfg.accentColor;
       ctx.shadowColor = "rgba(0,0,0,0.85)";
       ctx.shadowBlur = 4 * u;
-      ctx.fillText(badgeTitle, logoCenterX, topY + (badgeSub ? topH * 0.39 : topH * 0.52));
+      drawFittedFill(ctx, dispBadge, logoCenterX, topY + (badgeSub ? topH * 0.39 : topH * 0.52), bf);
       if (badgeSub) {
-        fitTextFont(ctx, badgeSub, 600, true, 12 * u, 9 * u, uiFontStack, lbW - 14 * u);
+        const dispBadgeSub = fmtSub(badgeSub);
+        const bsf = fitSubFont(ctx, dispBadgeSub, 600, true, 12 * u, 9 * u, lbW - 14 * u, false);
         ctx.fillStyle = "#E2E8F0";
-        ctx.fillText(badgeSub, logoCenterX, topY + topH * 0.72);
+        drawFittedFill(ctx, dispBadgeSub, logoCenterX, topY + topH * 0.72, bsf);
       }
     }
     ctx.restore();
@@ -1101,26 +1292,26 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
     const textLeft = mainX + skew + 22 * u;
-    const textMaxW = mbW - skew - 34 * u;
+    const textMaxW = mbW - skew - 30 * u;
     const dispTitle = fmtTitle(titleText);
-    fitTextFont(ctx, dispTitle, 800, false, 33 * u * titleScale, 14 * u, fontStack, textMaxW);
-    ctx.shadowColor = "rgba(0,0,0,0.85)";
-    ctx.shadowBlur = 6 * u;
-    ctx.shadowOffsetY = 2 * u;
-    ctx.lineJoin = "round";
-    ctx.strokeStyle = cfg.titleStrokeColor;
+    const fTitle = fitTitleFont(ctx, dispTitle, 800, false, 33 * u, 14 * u, textMaxW);
     const ogMidY = topY + topH * 0.52;
-    const ogHalfSep = (15 * u + sizeExtraH * 0.42) + lineGap * 0.5;
+    const ogHalfSep = Math.max(11 * u, (15 * u + sizeExtraH * 0.38) + signedGapH * 0.45);
     const tY = secondLine ? ogMidY - ogHalfSep : ogMidY;
-    strokeTitle(ctx, dispTitle, textLeft, tY, Math.max(1.5, 3.2 * u));
-    ctx.fillStyle = cfg.titleColor;
-    ctx.fillText(dispTitle, textLeft, tY);
+    drawTitleWithStroke(ctx, dispTitle, textLeft, tY, fTitle, Math.max(1.5, 3.2 * u), cfg.titleColor, {
+      shadowColor: "rgba(0,0,0,0.85)",
+      shadowBlur: 6 * u,
+      shadowOffsetY: 2 * u
+    });
 
     if (secondLine) {
-      fitTextFont(ctx, fmtSub(secondLine), 700, true, 18.5 * u * subScale, 11 * u, uiFontStack, textMaxW);
+      const dispSub = fmtSub(secondLine);
+      const fSub = fitSubFont(ctx, dispSub, 700, true, 18.5 * u, 11 * u, textMaxW);
+      ctx.shadowColor = "rgba(0,0,0,0.85)";
       ctx.shadowBlur = 4 * u;
+      ctx.shadowOffsetY = 1.5 * u;
       ctx.fillStyle = cfg.subColor;
-      ctx.fillText(fmtSub(secondLine), textLeft + 2 * u, ogMidY + ogHalfSep);
+      drawFittedFill(ctx, dispSub, textLeft + 2 * u, ogMidY + ogHalfSep, fSub);
     }
     ctx.restore();
     ctx.restore();
@@ -1176,12 +1367,12 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
       ctx.save();
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      const chUpper = channelText.toUpperCase();
-      fitTextFont(ctx, chUpper, 800, true, 21 * u * subScale, 10 * u, uiFontStack, bInnerW - 22 * u);
+      const chUpper = fmtSub(channelText.toUpperCase());
+      const fCh = fitSubFont(ctx, chUpper, 800, true, 21 * u, 10 * u, bInnerW - 22 * u);
       ctx.shadowColor = "rgba(0,0,0,0.85)";
       ctx.shadowBlur = 4 * u;
       ctx.fillStyle = cfg.channelColor;
-      ctx.fillText(chUpper, bInnerX + bInnerW * 0.5 + skew * 0.3, botY + botH * 0.53);
+      drawFittedFill(ctx, chUpper, bInnerX + bInnerW * 0.5 + skew * 0.3, botY + botH * 0.53, fCh);
       ctx.restore();
       ctx.restore();
     }
@@ -1191,11 +1382,11 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
   // TEMPLATE 2: CRIMSON-BROADCAST ("Đỏ Hoàng Kim" — Gold monogram + Glossy crimson dual band)
   // =========================================================================
   else if (tplId === "crimson-broadcast") {
-    const totalW = Math.min(width * 0.94, 1140 * u);
+    const totalW = Math.min(width * 0.96, 1140 * u);
     const baseX = (width - totalW) * 0.5;
-    const topH = 88 * u + sizeExtraH + growH;
-    const botH = 48 * u;
-    const gapY = 8 * u;
+    const topH = Math.max(66 * u, 88 * u + sizeExtraH + signedGapH * 0.65);
+    const botH = Math.max(38 * u, 48 * u + sizeExtraSubH * 0.35);
+    const gapY = Math.max(2 * u, 8 * u + signedGapH * 0.35);
     const topY = anchorY - (topH + gapY + botH) * 0.5;
     const botY = topY + topH + gapY;
     const skew = 28 * u;
@@ -1258,7 +1449,7 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
     ctx.restore();
     ctx.restore();
 
-    // Metallic Gold Diagonal Divider Slash between Logo and Title
+    // Metallic Gold Diagonal Divider Slash between Logo and Title + Secondary Accent2 trim
     ctx.save();
     const divGrad = ctx.createLinearGradient(baseX + logoW, topY, baseX + logoW + 24 * u, topY + topH);
     divGrad.addColorStop(0, shadeHex(cfg.accentColor, 50));
@@ -1267,9 +1458,14 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
     slantRectPath(ctx, baseX + logoW - 4 * u, topY - 2 * u, 13 * u, topH + 4 * u, skew);
     ctx.fillStyle = divGrad;
     ctx.fill();
-    // Thin top & bottom metallic gold accent line across whole top bar
+    // Secondary accent2 razor slash beside gold divider
+    slantRectPath(ctx, baseX + logoW + 10 * u, topY, 4.5 * u, topH, skew);
+    ctx.fillStyle = hexToRgba(cfg.accentColor2, 0.92);
+    ctx.fill();
+    // Thin top & bottom metallic accent lines across whole top bar
     ctx.fillStyle = hexToRgba(cfg.accentColor, 0.85);
     ctx.fillRect(baseX + skew, topY, totalW - skew, Math.max(1.5, 2.2 * u));
+    ctx.fillStyle = hexToRgba(cfg.accentColor2, 0.85);
     ctx.fillRect(baseX, topY + topH - Math.max(1.5, 2.2 * u), totalW - skew * 0.7, Math.max(1.5, 2.2 * u));
     ctx.restore();
 
@@ -1282,15 +1478,17 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
     ctx.textBaseline = "middle";
     const brandX = emblemX + emblemSize * 0.62;
     const brandMaxW = baseX + logoW - brandX - 6 * u;
-    fitTextFont(ctx, badgeTitle.toUpperCase(), 900, false, 24 * u, 12 * u, uiFontStack, brandMaxW);
+    const dispBrand = fmtSub(badgeTitle.toUpperCase());
+    const fBrand = fitSubFont(ctx, dispBrand, 900, false, 24 * u, 12 * u, brandMaxW, false);
     ctx.fillStyle = cfg.accentColor;
     ctx.shadowColor = "rgba(0,0,0,0.8)";
     ctx.shadowBlur = 4 * u;
-    ctx.fillText(badgeTitle.toUpperCase(), brandX, topY + (badgeSub ? topH * 0.39 : topH * 0.52));
+    drawFittedFill(ctx, dispBrand, brandX, topY + (badgeSub ? topH * 0.39 : topH * 0.52), fBrand);
     if (badgeSub) {
-      fitTextFont(ctx, badgeSub.toUpperCase(), 600, false, 10.5 * u, 8 * u, uiFontStack, brandMaxW);
+      const dispBSub = fmtSub(badgeSub.toUpperCase());
+      const fBSub = fitSubFont(ctx, dispBSub, 600, false, 10.5 * u, 8 * u, brandMaxW, false);
       ctx.fillStyle = "#F8FAFC";
-      ctx.fillText(badgeSub.toUpperCase(), brandX, topY + topH * 0.71);
+      drawFittedFill(ctx, dispBSub, brandX, topY + topH * 0.71, fBSub);
     }
     ctx.restore();
 
@@ -1302,26 +1500,26 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     const tCx = rightX + rightW * 0.5;
-    const tMaxW = rightW - skew * 1.5 - 24 * u;
+    const tMaxW = rightW - skew * 1.4 - 20 * u;
     const dispTitle = fmtTitle(titleText, true);
-    fitTextFont(ctx, dispTitle, 900, false, 38 * u * titleScale, 15 * u, fontStack, tMaxW);
-    ctx.shadowColor = "rgba(0,0,0,0.82)";
-    ctx.shadowBlur = 7 * u;
-    ctx.shadowOffsetY = 2.5 * u;
-    ctx.lineJoin = "round";
-    ctx.strokeStyle = cfg.titleStrokeColor;
+    const fTitle = fitTitleFont(ctx, dispTitle, 900, false, 38 * u, 15 * u, tMaxW);
     const cbMidY = topY + topH * 0.52;
-    const cbHalfSep = (16 * u + sizeExtraH * 0.42) + lineGap * 0.5;
+    const cbHalfSep = Math.max(12 * u, (16 * u + sizeExtraH * 0.38) + signedGapH * 0.45);
     const tY = secondLine ? cbMidY - cbHalfSep : cbMidY;
-    strokeTitle(ctx, dispTitle, tCx, tY, Math.max(1.5, 3.6 * u));
-    ctx.fillStyle = cfg.titleColor;
-    ctx.fillText(dispTitle, tCx, tY);
+    drawTitleWithStroke(ctx, dispTitle, tCx, tY, fTitle, Math.max(1.5, 3.6 * u), cfg.titleColor, {
+      shadowColor: "rgba(0,0,0,0.82)",
+      shadowBlur: 7 * u,
+      shadowOffsetY: 2.5 * u
+    });
 
     if (secondLine) {
-      fitTextFont(ctx, fmtSub(secondLine), 700, false, 18.5 * u * subScale, 10 * u, uiFontStack, tMaxW);
+      const dispSub = fmtSub(secondLine);
+      const fSub = fitSubFont(ctx, dispSub, 700, false, 18.5 * u, 10 * u, tMaxW);
+      ctx.shadowColor = "rgba(0,0,0,0.82)";
       ctx.shadowBlur = 4 * u;
+      ctx.shadowOffsetY = 1.5 * u;
       ctx.fillStyle = cfg.subColor;
-      ctx.fillText(fmtSub(secondLine), tCx, cbMidY + cbHalfSep);
+      drawFittedFill(ctx, dispSub, tCx, cbMidY + cbHalfSep, fSub);
     }
     ctx.restore();
     ctx.restore();
@@ -1351,7 +1549,7 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
       slantRectPath(ctx, bX, botY, bW, botH, skew * 0.55);
       ctx.fillStyle = bGrad;
       ctx.fill();
-      ctx.strokeStyle = "rgba(255,255,255,0.28)";
+      ctx.strokeStyle = hexToRgba(cfg.accentColor2, 0.55);
       ctx.lineWidth = Math.max(1, 1.5 * u);
       ctx.stroke();
       ctx.restore();
@@ -1361,12 +1559,12 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
       ctx.save();
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      const chUpper = channelText.toUpperCase();
-      fitTextFont(ctx, chUpper, 800, false, 22 * u * subScale, 10 * u, uiFontStack, bW - skew - 28 * u);
+      const chUpper = fmtSub(channelText.toUpperCase());
+      const fCh = fitSubFont(ctx, chUpper, 800, false, 22 * u, 10 * u, bW - skew - 28 * u);
       ctx.shadowColor = "rgba(0,0,0,0.85)";
       ctx.shadowBlur = 4 * u;
       ctx.fillStyle = cfg.channelColor;
-      ctx.fillText(chUpper, bX + bW * 0.5 + skew * 0.25, botY + botH * 0.53);
+      drawFittedFill(ctx, chUpper, bX + bW * 0.5 + skew * 0.25, botY + botH * 0.53, fCh);
       ctx.restore();
       ctx.restore();
     }
@@ -1377,12 +1575,16 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
   // =========================================================================
   else if (tplId === "sport-slash") {
     const skew = 22 * u;
-    const totalW = Math.min(width * 0.84, 960 * u);
+    const totalW = Math.min(width * 0.94, 960 * u);
     const baseX = (width - totalW) * 0.5;
-    const topH = 60 * u;
-    const botH = 54 * u;
-    const gapY = Math.max(2 * u, 12 * u + lineGap);
-    const topY = anchorY - (topH + gapY + botH) * 0.5;
+    const topH = Math.max(48 * u, 60 * u + sizeExtraTitleH);
+    const botH = Math.max(42 * u, 54 * u + sizeExtraSubH);
+    const hasSubOrAuthor = Boolean(subText || authorText);
+    const showChannelStrip = Boolean(channelText && hasSubOrAuthor);
+    const chanH = showChannelStrip ? Math.max(22 * u, 26 * u + sizeExtraSubH * 0.25) : 0;
+    const gapY = Math.max(2 * u, 12 * u + signedGapH);
+    const chanGap = showChannelStrip ? Math.max(2 * u, 6 * u + signedGapH * 0.25) : 0;
+    const topY = anchorY - (topH + gapY + botH + chanGap + chanH) * 0.5;
     const botY = topY + topH + gapY;
     const logoW = 215 * u;
     const slashW = 12 * u;
@@ -1451,9 +1653,16 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
     } else {
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      fitTextFont(ctx, badgeTitle.toUpperCase(), 900, true, 22 * u, 11 * u, uiFontStack, logoW - 22 * u);
+      const dispBadge = fmtSub(badgeTitle.toUpperCase());
+      const fB = fitSubFont(ctx, dispBadge, 900, true, 22 * u, 11 * u, logoW - 22 * u, false);
       ctx.fillStyle = cfg.accentColor2 || "#FFFFFF";
-      ctx.fillText(badgeTitle.toUpperCase(), lCx, topY + topH * 0.52);
+      drawFittedFill(ctx, dispBadge, lCx, topY + (badgeSub ? topH * 0.38 : topH * 0.52), fB);
+      if (badgeSub) {
+        const dispBSub = fmtSub(badgeSub.toUpperCase());
+        const fBs = fitSubFont(ctx, dispBSub, 600, true, 10.5 * u, 8 * u, logoW - 22 * u, false);
+        ctx.fillStyle = hexToRgba(cfg.accentColor2 || "#FFFFFF", 0.78);
+        drawFittedFill(ctx, dispBSub, lCx, topY + topH * 0.74, fBs);
+      }
     }
     ctx.restore();
 
@@ -1462,19 +1671,17 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     const dispTitle = fmtTitle(titleText, true);
-    fitTextFont(ctx, dispTitle, 900, false, 32 * u * titleScale, 14 * u, fontStack, mW - 32 * u);
-    ctx.shadowColor = "rgba(0,0,0,0.85)";
-    ctx.shadowBlur = 5 * u;
-    ctx.lineJoin = "round";
-    ctx.strokeStyle = cfg.titleStrokeColor;
-    strokeTitle(ctx, dispTitle, mX + mW * 0.5 + skew * 0.4, topY + topH * 0.53, Math.max(1.2, 2.6 * u));
-    ctx.fillStyle = cfg.titleColor;
-    ctx.fillText(dispTitle, mX + mW * 0.5 + skew * 0.4, topY + topH * 0.53);
+    const fTitle = fitTitleFont(ctx, dispTitle, 900, false, 32 * u, 14 * u, mW - 26 * u);
+    drawTitleWithStroke(ctx, dispTitle, mX + mW * 0.5 + skew * 0.4, topY + topH * 0.53, fTitle, Math.max(1.2, 2.6 * u), cfg.titleColor, {
+      shadowColor: "rgba(0,0,0,0.85)",
+      shadowBlur: 5 * u,
+      shadowOffsetY: 2 * u
+    });
     ctx.restore();
     ctx.restore();
 
     // Tier 2: Bottom Artist / Author Bar (4 crimson speed slashes on LEFT + black bar + crimson end cap!)
-    const botText = [subText, authorText, !subText && !authorText ? channelText : ""].filter(Boolean).join("  ·  ");
+    const botText = hasSubOrAuthor ? [subText, authorText].filter(Boolean).join("  ·  ") : channelText;
     if (botText) {
       const p2 = getTierProgress(phaseInfo, 0.22);
       const env2 = computeMotionEnvelope(activeAnim, p2, 1, width, height, isOut);
@@ -1521,13 +1728,44 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
       ctx.save();
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      const upperBot = botText.toUpperCase();
-      fitTextFont(ctx, upperBot, 800, false, 26 * u * subScale, 12 * u, uiFontStack, bBarW - 28 * u);
+      const upperBot = fmtSub(botText.toUpperCase());
+      const fBot = fitSubFont(ctx, upperBot, 800, false, 26 * u, 12 * u, bBarW - 24 * u);
       ctx.shadowColor = "rgba(0,0,0,0.85)";
       ctx.shadowBlur = 4 * u;
-      ctx.fillStyle = cfg.subColor;
-      ctx.fillText(upperBot, bBarX + bBarW * 0.5 + skew * 0.4, botY + botH * 0.53);
+      ctx.fillStyle = hasSubOrAuthor ? cfg.subColor : cfg.channelColor;
+      drawFittedFill(ctx, upperBot, bBarX + bBarW * 0.5 + skew * 0.4, botY + botH * 0.53, fBot);
       ctx.restore();
+      ctx.restore();
+    }
+
+    // Tier 3 (when both subtitle/author AND channelLine are set): sleek slanted channel footer strip
+    if (showChannelStrip) {
+      const p3 = getTierProgress(phaseInfo, 0.3);
+      const env3 = computeMotionEnvelope(activeAnim, p3, 1, width, height, isOut);
+      const chY = botY + botH + chanGap;
+      const chW = Math.min(totalW * 0.56, 480 * u);
+      const chX = baseX + totalW - chW - 18 * u;
+      ctx.save();
+      applyTierTransform(ctx, chX + chW * 0.5, chY + chanH * 0.5, env3);
+      if (env3.clipPct < 0.999) {
+        ctx.beginPath();
+        ctx.rect(chX - 14 * u, chY - 6 * u, (chW + 32 * u) * env3.clipPct, chanH + 12 * u);
+        ctx.clip();
+      }
+      slantRectPath(ctx, chX, chY, 8 * u, chanH, skew * 0.45);
+      ctx.fillStyle = hexToRgba(cfg.accentColor, bgAlpha);
+      ctx.fill();
+      slantRectPath(ctx, chX + 11 * u, chY, chW - 11 * u, chanH, skew * 0.45);
+      ctx.fillStyle = hexToRgba(shadeHex(cfg.secondaryColor, -12), bgAlpha * 0.92);
+      ctx.fill();
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      const chDisp = fmtSub(channelText.toUpperCase());
+      const fCh = fitSubFont(ctx, chDisp, 700, false, 14.5 * u, 9 * u, chW - 28 * u);
+      ctx.shadowColor = "rgba(0,0,0,0.85)";
+      ctx.shadowBlur = 3 * u;
+      ctx.fillStyle = cfg.channelColor;
+      drawFittedFill(ctx, chDisp, chX + 11 * u + (chW - 11 * u) * 0.5 + skew * 0.2, chY + chanH * 0.52, fCh);
       ctx.restore();
     }
   }
@@ -1536,11 +1774,13 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
   // TEMPLATE 4: BOLERO-MAGENTA ("Hồng Tím Bolero" — Soft-fade magenta + frosted white ribbons)
   // =========================================================================
   else if (tplId === "bolero-magenta") {
-    const ribbonW = Math.min(width * 0.68, 780 * u);
-    const topH = 98 * u + sizeExtraH + growH;
-    const botH = 44 * u;
-    const topY = anchorY - (topH + botH) * 0.5;
-    const botY = topY + topH;
+    const ribbonW = Math.min(width * 0.92, 780 * u);
+    const hasBadgeKicker = Boolean(badgeTitle);
+    const topH = Math.max(76 * u, (hasBadgeKicker ? 106 : 98) * u + sizeExtraH + signedGapH * 0.7);
+    const botH = Math.max(36 * u, 44 * u + sizeExtraSubH * 0.35);
+    const gapBetween = Math.max(0, signedGapH * 0.25);
+    const topY = anchorY - (topH + gapBetween + botH) * 0.5;
+    const botY = topY + topH + gapBetween;
 
     // Tier 1: Magenta-purple soft-fade ribbon anchored flush left
     const p1 = getTierProgress(phaseInfo, 0);
@@ -1554,49 +1794,81 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
     }
     const g1 = ctx.createLinearGradient(0, topY, ribbonW, topY);
     g1.addColorStop(0, hexToRgba(cfg.primaryColor, bgAlpha));
-    g1.addColorStop(0.55, hexToRgba(shadeHex(cfg.primaryColor, -14), bgAlpha * 0.92));
-    g1.addColorStop(0.82, hexToRgba(cfg.primaryColor, bgAlpha * 0.45));
+    g1.addColorStop(0.62, hexToRgba(shadeHex(cfg.primaryColor, -14), bgAlpha * 0.92));
+    g1.addColorStop(0.86, hexToRgba(cfg.primaryColor, bgAlpha * 0.45));
     g1.addColorStop(1, hexToRgba(cfg.primaryColor, 0));
     ctx.fillStyle = g1;
     ctx.fillRect(0, topY, ribbonW, topH);
 
-    // Subtle luminous highlight top edge
-    const edgeG = ctx.createLinearGradient(0, topY, ribbonW * 0.8, topY);
-    edgeG.addColorStop(0, "rgba(255,255,255,0.45)");
+    // Left vertical accent pillar + luminous top highlight line (accentColor)
+    ctx.fillStyle = hexToRgba(cfg.accentColor, Math.max(0.75, bgAlpha));
+    ctx.fillRect(0, topY, 6 * u, topH);
+    const edgeG = ctx.createLinearGradient(0, topY, ribbonW * 0.85, topY);
+    edgeG.addColorStop(0, hexToRgba(cfg.accentColor, 0.9));
+    edgeG.addColorStop(0.55, "rgba(255,255,255,0.45)");
     edgeG.addColorStop(1, "rgba(255,255,255,0)");
     ctx.fillStyle = edgeG;
-    ctx.fillRect(0, topY, ribbonW * 0.8, Math.max(1.2, 2 * u));
+    ctx.fillRect(0, topY, ribbonW * 0.85, Math.max(1.5, 2.4 * u));
 
-    drawSheenOverlay(ctx, 0, topY, ribbonW * 0.85, topH, elapsed, cfg.sheenEnabled, 0);
+    // Bottom divider hairline accent (accentColor2)
+    const botEdgeG = ctx.createLinearGradient(0, topY + topH, ribbonW * 0.88, topY + topH);
+    botEdgeG.addColorStop(0, hexToRgba(cfg.accentColor2, 0.95));
+    botEdgeG.addColorStop(0.68, hexToRgba(cfg.accentColor2, 0.55));
+    botEdgeG.addColorStop(1, hexToRgba(cfg.accentColor2, 0));
+    ctx.fillStyle = botEdgeG;
+    ctx.fillRect(0, topY + topH - Math.max(1.5, 2.5 * u), ribbonW * 0.88, Math.max(1.5, 2.5 * u));
+
+    drawSheenOverlay(ctx, 0, topY, ribbonW * 0.88, topH, elapsed, cfg.sheenEnabled, 0);
+
+    // Optional explicit circular cover logo on the left
+    let padX = Math.max(24 * u, width * 0.032);
+    if (hasExplicitLogo) {
+      const emSz = Math.min(topH * 0.72, 68 * u);
+      drawLogoOrMonogram(ctx, padX + emSz * 0.45, topY + topH * 0.5, emSz, explicitIntroLogo, badgeTitle, cfg.accentColor, cfg.titleColor, uiFontStack);
+      padX += emSz + 14 * u;
+    }
 
     // Title (royal blue + thick crisp white outline) + Author/Sub (white)
-    const padX = Math.max(24 * u, width * 0.032);
-    const maxW = ribbonW * 0.78 - padX;
+    const maxW = Math.max(120 * u, ribbonW * 0.88 - padX);
     const secondLine = [authorText, subText].filter(Boolean).join("  ·  ");
     ctx.save();
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
+
+    if (hasBadgeKicker) {
+      const dispBadge = fmtSub(badgeTitle.toUpperCase());
+      const fBg = fitSubFont(ctx, dispBadge, 800, false, 11.5 * u, 8.5 * u, maxW * 0.45, false);
+      const pw = Math.min(maxW * 0.5, fBg.tw * fBg.scaleX + 14 * u);
+      const ph = 16.5 * u;
+      const py = topY + 14 * u;
+      roundedRectPath(ctx, padX, py - ph * 0.5, pw, ph, ph * 0.5);
+      ctx.fillStyle = hexToRgba(cfg.accentColor, 0.28);
+      ctx.fill();
+      ctx.strokeStyle = hexToRgba(cfg.accentColor, 0.72);
+      ctx.lineWidth = Math.max(0.8, 1 * u);
+      ctx.stroke();
+      ctx.fillStyle = "#FFFFFF";
+      drawFittedFill(ctx, dispBadge, padX + 7 * u, py + 0.5 * u, fBg);
+    }
+
     const dispTitle = fmtTitle(titleText);
-    fitTextFont(ctx, dispTitle, 900, false, 44 * u * titleScale, 16 * u, fontStack, maxW);
-    ctx.lineJoin = "round";
-    ctx.shadowColor = "rgba(0,0,0,0.42)";
-    ctx.shadowBlur = 7 * u;
-    ctx.shadowOffsetY = 2.5 * u;
-    ctx.strokeStyle = cfg.titleStrokeColor;
-    const bmMidY = topY + topH * 0.54;
-    const bmHalfSep = (19 * u + sizeExtraH * 0.42) + lineGap * 0.5;
-    const tY = secondLine ? bmMidY - bmHalfSep : topY + topH * 0.52;
-    strokeTitle(ctx, dispTitle, padX, tY, Math.max(3, 7.5 * u));
-    ctx.shadowBlur = 0;
-    ctx.fillStyle = cfg.titleColor;
-    ctx.fillText(dispTitle, padX, tY);
+    const fTitle = fitTitleFont(ctx, dispTitle, 900, false, 42 * u, 16 * u, maxW);
+    const bmMidY = topY + topH * (hasBadgeKicker ? 0.60 : 0.54);
+    const bmHalfSep = Math.max(13 * u, (18.5 * u + sizeExtraH * 0.38) + signedGapH * 0.45);
+    const tY = secondLine ? bmMidY - bmHalfSep : bmMidY;
+    drawTitleWithStroke(ctx, dispTitle, padX, tY, fTitle, Math.max(3, 7.5 * u), cfg.titleColor, {
+      shadowColor: "rgba(0,0,0,0.42)",
+      shadowBlur: 7 * u,
+      shadowOffsetY: 2.5 * u
+    });
 
     if (secondLine) {
-      fitTextFont(ctx, fmtSub(secondLine), 800, false, 22 * u * subScale, 11 * u, uiFontStack, maxW);
+      const dispSub = fmtSub(secondLine);
+      const fSub = fitSubFont(ctx, dispSub, 800, false, 22 * u, 11 * u, maxW);
       ctx.shadowColor = "rgba(0,0,0,0.55)";
       ctx.shadowBlur = 4 * u;
       ctx.fillStyle = cfg.subColor;
-      ctx.fillText(fmtSub(secondLine), padX + 2 * u, bmMidY + bmHalfSep);
+      drawFittedFill(ctx, dispSub, padX + 2 * u, bmMidY + bmHalfSep, fSub);
     }
     ctx.restore();
     ctx.restore();
@@ -1607,7 +1879,7 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
       const env2 = computeMotionEnvelope(activeAnim, p2, -1, width, height, isOut);
       ctx.save();
       applyTierTransform(ctx, ribbonW * 0.5, botY + botH * 0.5, env2);
-      const bW = ribbonW * 0.92;
+      const bW = ribbonW * 0.94;
       if (env2.clipPct < 0.999) {
         ctx.beginPath();
         ctx.rect(0, botY - 4 * u, (bW + 20 * u) * env2.clipPct, botH + 10 * u);
@@ -1615,19 +1887,23 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
       }
       const g2 = ctx.createLinearGradient(0, botY, bW, botY);
       g2.addColorStop(0, hexToRgba(cfg.secondaryColor, bgAlpha * 0.94));
-      g2.addColorStop(0.58, hexToRgba(cfg.secondaryColor, bgAlpha * 0.78));
+      g2.addColorStop(0.62, hexToRgba(cfg.secondaryColor, bgAlpha * 0.78));
       g2.addColorStop(1, hexToRgba(cfg.secondaryColor, 0));
       ctx.fillStyle = g2;
       ctx.fillRect(0, botY, bW, botH);
+      // Left matching accent2 tick
+      ctx.fillStyle = hexToRgba(cfg.accentColor2, Math.max(0.75, bgAlpha));
+      ctx.fillRect(0, botY, 6 * u, botH);
 
       ctx.save();
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
-      fitTextFont(ctx, channelText, 900, false, 24 * u * subScale, 11 * u, uiFontStack, bW * 0.78 - padX);
+      const dispCh = fmtSub(channelText);
+      const fCh = fitSubFont(ctx, dispCh, 900, false, 24 * u, 11 * u, Math.max(120 * u, bW * 0.85 - padX));
       ctx.shadowColor = "rgba(255,255,255,0.6)";
       ctx.shadowBlur = 3 * u;
       ctx.fillStyle = cfg.channelColor;
-      ctx.fillText(channelText, padX, botY + botH * 0.52);
+      drawFittedFill(ctx, dispCh, padX, botY + botH * 0.52, fCh);
       ctx.restore();
       ctx.restore();
     }
@@ -1637,41 +1913,63 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
   // TEMPLATE 5: EMERALD-VERTICAL ("Xanh Lá KTV" — Vertical green KARAOKE pillar + 3 horizontal tiers)
   // =========================================================================
   else if (tplId === "emerald-vertical") {
-    const totalW = Math.min(width * 0.84, 960 * u);
+    const totalW = Math.min(width * 0.95, 960 * u);
     const baseX = (width - totalW) * 0.5;
-    const pillarW = 44 * u;
-    const tier1H = 66 * u + growH * 0.5;
-    const tier2H = 62 * u + growH * 0.8;
-    const tier3H = 28 * u;
-    const totalH = tier1H + tier2H + tier3H;
+    const pillarW = hasExplicitLogo ? 56 * u : 44 * u;
+    const tier1H = Math.max(48 * u, 66 * u + sizeExtraTitleH + signedGapH * 0.45);
+    const tier2H = Math.max(44 * u, 62 * u + sizeExtraSubH + signedGapH * 0.75);
+    const tier3H = Math.max(24 * u, 28 * u + sizeExtraSubH * 0.35);
+    const tierGap = Math.max(0, signedGapH * 0.16);
+    const totalH = tier1H + tier2H + tier3H + tierGap * 2;
     const topY = anchorY - totalH * 0.5;
     const barX = baseX + pillarW;
     const barW = totalW - pillarW;
 
-    // Pillar pops in first
+    // Pillar animates cohesively with activeAnim (never stuck ignoring animIn/animOut)
     const pPillar = getTierProgress(phaseInfo, 0);
-    const pillarScaleY = isIn ? easeOutBack(clamp(pPillar * 1.4, 0, 1)) : isOut ? easeInOutQuad(pPillar) : 1;
+    const pillarEnv = computeMotionEnvelope(activeAnim, pPillar, -1, width, height, isOut);
     ctx.save();
-    ctx.globalAlpha *= clamp(pPillar * 2.2, 0, 1);
-    ctx.translate(baseX + pillarW * 0.5, topY + totalH * 0.5);
-    ctx.scale(1, pillarScaleY);
-    ctx.translate(-(baseX + pillarW * 0.5), -(topY + totalH * 0.5));
+    applyTierTransform(ctx, baseX + pillarW * 0.5, topY + totalH * 0.5, pillarEnv);
+    if (activeAnim === "wipe-diagonal" && pillarEnv.clipPct < 0.999) {
+      const pillarScaleY = isIn ? easeOutBack(clamp(pPillar * 1.4, 0, 1)) : isOut ? easeInOutQuad(pPillar) : 1;
+      ctx.translate(baseX + pillarW * 0.5, topY + totalH * 0.5);
+      ctx.scale(1, pillarScaleY);
+      ctx.translate(-(baseX + pillarW * 0.5), -(topY + totalH * 0.5));
+    }
     const pGrad = ctx.createLinearGradient(baseX, topY, baseX + pillarW, topY + totalH);
     pGrad.addColorStop(0, hexToRgba(shadeHex(cfg.accentColor, 20), bgAlpha));
     pGrad.addColorStop(1, hexToRgba(shadeHex(cfg.accentColor, -22), bgAlpha));
     ctx.fillStyle = pGrad;
     ctx.fillRect(baseX, topY, pillarW, totalH);
-    // Vertical rotated text "KARAOKE" (or badgeTitle)
-    ctx.save();
-    ctx.translate(baseX + pillarW * 0.52, topY + totalH * 0.5);
-    ctx.rotate(-Math.PI / 2);
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    const vText = (badgeTitle || "KARAOKE").toUpperCase();
-    fitTextFont(ctx, vText, 700, false, 20 * u, 10 * u, uiFontStack, totalH - 16 * u);
-    ctx.fillStyle = "rgba(240, 253, 244, 0.92)";
-    ctx.fillText(vText, 0, 0);
-    ctx.restore();
+    if (hasExplicitLogo) {
+      const emSz = Math.min(pillarW * 0.88, 46 * u);
+      drawLogoOrMonogram(ctx, baseX + pillarW * 0.5, topY + emSz * 0.62, emSz, explicitIntroLogo, badgeTitle, "#FFFFFF", "#FFFFFF", uiFontStack);
+      // Vertical rotated text below logo
+      const remTop = topY + emSz * 1.15;
+      const remH = Math.max(24 * u, topY + totalH - remTop - 6 * u);
+      ctx.save();
+      ctx.translate(baseX + pillarW * 0.52, remTop + remH * 0.5);
+      ctx.rotate(-Math.PI / 2);
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      const vText = fmtSub((badgeTitle || "KARAOKE").toUpperCase());
+      const fV = fitSubFont(ctx, vText, 700, false, 16 * u, 9 * u, remH, false);
+      ctx.fillStyle = "rgba(240, 253, 244, 0.92)";
+      drawFittedFill(ctx, vText, 0, 0, fV);
+      ctx.restore();
+    } else {
+      // Vertical rotated text "KARAOKE" (or badgeTitle)
+      ctx.save();
+      ctx.translate(baseX + pillarW * 0.52, topY + totalH * 0.5);
+      ctx.rotate(-Math.PI / 2);
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      const vText = fmtSub((badgeTitle || "KARAOKE").toUpperCase());
+      const fV = fitSubFont(ctx, vText, 700, false, 20 * u, 10 * u, totalH - 16 * u, false);
+      ctx.fillStyle = "rgba(240, 253, 244, 0.92)";
+      drawFittedFill(ctx, vText, 0, 0, fV);
+      ctx.restore();
+    }
     ctx.restore();
 
     // Helper for the 3 staggered right-fading bands
@@ -1687,36 +1985,32 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
       }
       const g = ctx.createLinearGradient(barX, bandY, barX + barW, bandY);
       g.addColorStop(0, hexToRgba(colHex, bgAlpha * alphaBoost));
-      g.addColorStop(0.68, hexToRgba(colHex, bgAlpha * 0.85 * alphaBoost));
-      g.addColorStop(0.96, hexToRgba(colHex, 0));
+      g.addColorStop(0.78, hexToRgba(colHex, bgAlpha * 0.88 * alphaBoost));
+      g.addColorStop(0.98, hexToRgba(colHex, 0));
       ctx.fillStyle = g;
       ctx.fillRect(barX, bandY, barW, bandH);
-      drawContent(barX + 18 * u, bandY, barW * 0.82 - 24 * u, bandH);
+      drawContent(barX + 18 * u, bandY, barW * 0.92 - 22 * u, bandH);
       ctx.restore();
     };
 
-    // Tier 1: Silver top band + Bold emerald uppercase title with white outline
+    // Tier 1: Silver top band + Bold emerald uppercase title with customizable stroke
     drawBand(topY, tier1H, cfg.primaryColor, 0.1, 1, (tx, ty, maxW, h) => {
-      drawSheenOverlay(ctx, barX, ty, barW * 0.85, h, elapsed, cfg.sheenEnabled, 0);
+      drawSheenOverlay(ctx, barX, ty, barW * 0.9, h, elapsed, cfg.sheenEnabled, 0);
       ctx.save();
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
       const dispTitle = fmtTitle(titleText, true);
-      fitTextFont(ctx, dispTitle, 900, false, 44 * u * titleScale, 16 * u, fontStack, maxW);
-      ctx.lineJoin = "round";
-      ctx.shadowColor = "rgba(0,0,0,0.45)";
-      ctx.shadowBlur = 6 * u;
-      ctx.shadowOffsetY = 2.5 * u;
-      ctx.strokeStyle = cfg.titleStrokeColor;
-      strokeTitle(ctx, dispTitle, tx, ty + h * 0.54, Math.max(3, 8.5 * u));
-      ctx.shadowBlur = 0;
-      ctx.fillStyle = cfg.titleColor;
-      ctx.fillText(dispTitle, tx, ty + h * 0.54);
+      const fTitle = fitTitleFont(ctx, dispTitle, 900, false, 44 * u, 16 * u, maxW);
+      drawTitleWithStroke(ctx, dispTitle, tx, ty + h * 0.54, fTitle, Math.max(3, 8.5 * u), cfg.titleColor, {
+        shadowColor: "rgba(0,0,0,0.45)",
+        shadowBlur: 6 * u,
+        shadowOffsetY: 2.5 * u
+      });
       ctx.restore();
     });
 
     // Tier 2: Steel-grey middle band + Author & Artist lines
-    drawBand(topY + tier1H, tier2H, cfg.secondaryColor, 0.2, 0.96, (tx, ty, maxW, h) => {
+    drawBand(topY + tier1H + tierGap, tier2H, cfg.secondaryColor, 0.2, 0.96, (tx, ty, maxW, h) => {
       ctx.save();
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
@@ -1727,27 +2021,31 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
       const lineB = authorText && subText ? subText : "";
       if (lineA && lineB) {
         const emMid = ty + h * 0.51;
-        const emSep = Math.max(8 * u, 13 * u + lineGap * 0.35);
-        fitTextFont(ctx, lineA, 800, false, 21 * u * subScale, 11 * u, uiFontStack, maxW);
-        ctx.fillText(lineA, tx, emMid - emSep);
-        fitTextFont(ctx, lineB, 800, false, 21 * u * subScale, 11 * u, uiFontStack, maxW);
-        ctx.fillText(lineB, tx, emMid + emSep);
+        const emSep = Math.max(8 * u, 13.5 * u + sizeExtraSubH * 0.35 + signedGapH * 0.45);
+        const dispA = fmtSub(lineA);
+        const fA = fitSubFont(ctx, dispA, 800, false, 21 * u, 11 * u, maxW);
+        drawFittedFill(ctx, dispA, tx, emMid - emSep, fA);
+        const dispB = fmtSub(lineB);
+        const fB = fitSubFont(ctx, dispB, 800, false, 21 * u, 11 * u, maxW);
+        drawFittedFill(ctx, dispB, tx, emMid + emSep, fB);
       } else if (lineA) {
-        fitTextFont(ctx, lineA, 800, false, 23 * u * subScale, 11 * u, uiFontStack, maxW);
-        ctx.fillText(lineA, tx, ty + h * 0.52);
+        const dispA = fmtSub(lineA);
+        const fA = fitSubFont(ctx, dispA, 800, false, 23 * u, 11 * u, maxW);
+        drawFittedFill(ctx, dispA, tx, ty + h * 0.52, fA);
       }
       ctx.restore();
     });
 
     // Tier 3: Jet-black bottom footer strip + Channel / Website credit
-    drawBand(topY + tier1H + tier2H, tier3H, cfg.accentColor2 || "#0B0D10", 0.3, 1, (tx, ty, maxW, h) => {
+    drawBand(topY + tier1H + tier2H + tierGap * 2, tier3H, cfg.accentColor2 || "#0B0D10", 0.3, 1, (tx, ty, maxW, h) => {
       if (!channelText) return;
       ctx.save();
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
-      fitTextFont(ctx, channelText, 600, false, 15.5 * u * subScale, 9 * u, uiFontStack, maxW);
+      const dispCh = fmtSub(channelText);
+      const fCh = fitSubFont(ctx, dispCh, 600, false, 15.5 * u, 9 * u, maxW);
       ctx.fillStyle = cfg.channelColor;
-      ctx.fillText(channelText, tx, ty + h * 0.52);
+      drawFittedFill(ctx, dispCh, tx, ty + h * 0.52, fCh);
       ctx.restore();
     });
   }
@@ -1756,11 +2054,11 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
   // TEMPLATE 6: GLASS-3D-RUBY ("Kính Mờ 3D Đỏ Xanh" — Frosted glass card + stepped border + 3D ruby/blue)
   // =========================================================================
   else if (tplId === "glass-3d-ruby") {
-    const totalW = Math.min(width * 0.94, 1120 * u);
+    const totalW = Math.min(width * 0.96, 1120 * u);
     const baseX = (width - totalW) * 0.5;
-    const totalH = 148 * u + sizeExtraH + growH;
+    const totalH = Math.max(122 * u, 148 * u + sizeExtraH + signedGapH * 0.8);
     const topY = anchorY - totalH * 0.5;
-    const botStripH = 38 * u;
+    const botStripH = Math.max(30 * u, 38 * u + sizeExtraSubH * 0.3);
 
     const p1 = getTierProgress(phaseInfo, 0);
     const env1 = computeMotionEnvelope(activeAnim, p1, 0, width, height, isOut);
@@ -1794,10 +2092,10 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
     ctx.lineWidth = Math.max(1, 1.4 * u);
     ctx.strokeRect(baseX, topY, totalW, totalH);
 
-    // Iconic stepped geometric framing line (gold/black stepped divider matching reference!)
-    const stepX = baseX + totalW * 0.73;
+    // Iconic stepped geometric framing line (accentColor -> accentColor2 gradient)
+    const stepX = baseX + totalW * 0.76;
     const midY = topY + totalH - botStripH;
-    const stepTopY = topY + totalH * 0.34;
+    const stepTopY = topY + totalH * 0.32;
     ctx.beginPath();
     ctx.moveTo(baseX + totalW * 0.11, topY + totalH);
     ctx.lineTo(baseX + totalW * 0.11, midY);
@@ -1807,71 +2105,111 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
     ctx.strokeStyle = "rgba(0,0,0,0.68)";
     ctx.lineWidth = Math.max(2, 4.5 * u);
     ctx.stroke();
-    ctx.strokeStyle = hexToRgba(cfg.accentColor, 0.85);
-    ctx.lineWidth = Math.max(1, 1.8 * u);
+    const stepGrad = ctx.createLinearGradient(baseX + totalW * 0.11, midY, baseX + totalW, stepTopY);
+    stepGrad.addColorStop(0, hexToRgba(cfg.accentColor, 0.92));
+    stepGrad.addColorStop(0.6, hexToRgba(cfg.accentColor, 0.92));
+    stepGrad.addColorStop(1, hexToRgba(cfg.accentColor2, 0.95));
+    ctx.strokeStyle = stepGrad;
+    ctx.lineWidth = Math.max(1.2, 2.1 * u);
     ctx.stroke();
     ctx.restore();
 
     drawSheenOverlay(ctx, baseX, topY, totalW, totalH, elapsed, cfg.sheenEnabled, 0);
 
-    const textLeft = baseX + totalW * 0.125;
-    const textMaxW = totalW * 0.72;
+    // Optional circular cover emblem in left glass bay (totalW * 0.11 width)
+    if (hasExplicitLogo) {
+      const emSz = Math.min(totalW * 0.088, (totalH - botStripH) * 0.76);
+      drawLogoOrMonogram(ctx, baseX + totalW * 0.055, topY + (totalH - botStripH) * 0.5, emSz, explicitIntroLogo, badgeTitle, cfg.accentColor, cfg.accentColor, uiFontStack);
+    }
 
-    // Line 1: Tall bold 3D Ruby-Red Title with crisp white outline + bevel depth
+    // Metallic badge title in top-right stepped pocket
+    if (badgeTitle) {
+      ctx.save();
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      const dispBadge = fmtSub(badgeTitle.toUpperCase());
+      const badgeMaxW = baseX + totalW - stepX - 18 * u;
+      const fBg = fitSubFont(ctx, dispBadge, 800, false, 15 * u, 9 * u, badgeMaxW, false);
+      ctx.shadowColor = "rgba(0,0,0,0.75)";
+      ctx.shadowBlur = 4 * u;
+      ctx.fillStyle = cfg.accentColor;
+      drawFittedFill(ctx, dispBadge, baseX + totalW - 14 * u, (topY + stepTopY) * 0.5, fBg);
+      ctx.restore();
+    }
+
+    const textLeft = baseX + totalW * 0.125;
+    const textMaxW = totalW * 0.76;
+
+    // Line 1: Tall bold 3D Ruby-Red Title with customizable stroke + bevel depth
     ctx.save();
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
     const dispTitle = fmtTitle(titleText, true);
-    const fTitle = fitTextFont(ctx, dispTitle, 900, false, 52 * u * titleScale, 18 * u, fontStack, textMaxW);
-    ctx.lineJoin = "round";
-    // White outer halo + drop shadow
-    ctx.shadowColor = "rgba(0,0,0,0.65)";
-    ctx.shadowBlur = 7 * u;
-    ctx.shadowOffsetY = 3 * u;
-    ctx.strokeStyle = cfg.titleStrokeColor;
-    const l1Y = topY + 38 * u;
-    strokeTitle(ctx, dispTitle, textLeft, l1Y, Math.max(3, 7 * u));
-    ctx.shadowBlur = 0;
-    // 3D vertical ruby gradient fill
-    const rubyGrad = ctx.createLinearGradient(textLeft, l1Y - fTitle.px * 0.5, textLeft, l1Y + fTitle.px * 0.5);
-    rubyGrad.addColorStop(0, shadeHex(cfg.titleColor, 55));
-    rubyGrad.addColorStop(0.45, cfg.titleColor);
-    rubyGrad.addColorStop(1, shadeHex(cfg.titleColor, -55));
-    ctx.fillStyle = rubyGrad;
-    ctx.fillText(dispTitle, textLeft, l1Y);
+    const fTitle = fitTitleFont(ctx, dispTitle, 900, false, 50 * u, 18 * u, textMaxW * 0.86);
+    const l1Y = topY + Math.max(26 * u, 36 * u + sizeExtraTitleH * 0.35);
+    drawTitleWithStroke(
+      ctx,
+      dispTitle,
+      textLeft,
+      l1Y,
+      fTitle,
+      Math.max(3, 7 * u),
+      (dx, dy, px) => {
+        const rubyGrad = ctx.createLinearGradient(dx, dy - px * 0.5, dx, dy + px * 0.5);
+        rubyGrad.addColorStop(0, shadeHex(cfg.titleColor, 55));
+        rubyGrad.addColorStop(0.45, cfg.titleColor);
+        rubyGrad.addColorStop(1, shadeHex(cfg.titleColor, -55));
+        return rubyGrad;
+      },
+      {
+        shadowColor: "rgba(0,0,0,0.65)",
+        shadowBlur: 7 * u,
+        shadowOffsetY: 3 * u
+      }
+    );
 
     // Line 2: Bold Cobalt-Blue Artist with crisp white outline
     const pLine2 = getTierProgress(phaseInfo, 0.14);
     if (subText) {
       ctx.save();
       ctx.globalAlpha *= easeOutCubic(pLine2);
-      fitTextFont(ctx, subText, 900, false, 29 * u * subScale, 12 * u, uiFontStack, textMaxW);
-      ctx.lineWidth = Math.max(2.5, 5.2 * u);
-      ctx.strokeStyle = "#FFFFFF";
-      ctx.shadowColor = "rgba(0,0,0,0.55)";
-      ctx.shadowBlur = 4 * u;
-      ctx.strokeText(subText, textLeft, topY + 86 * u + sizeExtraH * 0.55 + lineGap);
-      ctx.shadowBlur = 0;
-      ctx.fillStyle = cfg.subColor;
-      ctx.fillText(subText, textLeft, topY + 86 * u + sizeExtraH * 0.55 + lineGap);
+      const dispSub = fmtSub(subText);
+      const fSub = fitSubFont(ctx, dispSub, 900, false, 28 * u, 12 * u, textMaxW);
+      const l2Y = Math.min(midY - 14 * u, Math.max(l1Y + 22 * u, topY + 84 * u + sizeExtraH * 0.48 + signedGapH * 0.65));
+      withScaleX(ctx, textLeft, l2Y, fSub.scaleX, (dx, dy) => {
+        ctx.lineJoin = "round";
+        ctx.lineWidth = Math.max(2.5, 5.0 * u);
+        ctx.strokeStyle = "#FFFFFF";
+        ctx.shadowColor = "rgba(0,0,0,0.55)";
+        ctx.shadowBlur = 4 * u;
+        ctx.strokeText(dispSub, dx, dy);
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = cfg.subColor;
+        ctx.fillText(dispSub, dx, dy);
+      });
       ctx.restore();
     }
 
-    // Line 3: Bold White Author/Channel with crisp black outline inside the bottom glass strip
-    const botLine = authorText || channelText;
+    // Line 3: Bold White Author & Channel with crisp black outline inside the bottom glass strip
+    const botLine = [authorText, channelText].filter(Boolean).join("  ·  ");
     const pLine3 = getTierProgress(phaseInfo, 0.24);
     if (botLine) {
       ctx.save();
       ctx.globalAlpha *= easeOutCubic(pLine3);
-      fitTextFont(ctx, botLine, 800, false, 24 * u * subScale, 11 * u, uiFontStack, textMaxW);
-      ctx.lineWidth = Math.max(2.2, 4.6 * u);
-      ctx.strokeStyle = "#000000";
-      ctx.shadowColor = "rgba(0,0,0,0.55)";
-      ctx.shadowBlur = 4 * u;
-      ctx.strokeText(botLine, textLeft, topY + totalH - botStripH * 0.48);
-      ctx.shadowBlur = 0;
-      ctx.fillStyle = cfg.channelColor;
-      ctx.fillText(botLine, textLeft, topY + totalH - botStripH * 0.48);
+      const dispBot = fmtSub(botLine);
+      const fBot = fitSubFont(ctx, dispBot, 800, false, 23 * u, 11 * u, textMaxW);
+      const l3Y = topY + totalH - botStripH * 0.48;
+      withScaleX(ctx, textLeft, l3Y, fBot.scaleX, (dx, dy) => {
+        ctx.lineJoin = "round";
+        ctx.lineWidth = Math.max(2.2, 4.4 * u);
+        ctx.strokeStyle = "#000000";
+        ctx.shadowColor = "rgba(0,0,0,0.55)";
+        ctx.shadowBlur = 4 * u;
+        ctx.strokeText(dispBot, dx, dy);
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = cfg.channelColor;
+        ctx.fillText(dispBot, dx, dy);
+      });
       ctx.restore();
     }
     ctx.restore();
@@ -1882,9 +2220,9 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
   // TEMPLATE 7: MODERN-GLASS ("Hiện Đại Tối Giản" — Sleek Apple/VEVO Frosted MV Lower-Third)
   // =========================================================================
   else if (tplId === "modern-glass") {
-    const totalW = Math.min(width * 0.78, 860 * u);
-    const totalH = 128 * u + sizeExtraH + growH;
-    const baseX = Math.max(width * 0.055, (width - totalW) * 0.34);
+    const totalW = Math.min(width * 0.92, 860 * u);
+    const totalH = Math.max(106 * u, 128 * u + sizeExtraH + signedGapH * 0.75);
+    const baseX = Math.max(width * 0.04, (width - totalW) * 0.34);
     const topY = anchorY - totalH * 0.5;
     const p1 = getTierProgress(phaseInfo, 0);
     const p2 = getTierProgress(phaseInfo, 0.14);
@@ -1990,9 +2328,9 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
     ctx.textBaseline = "middle";
 
     // Top micro-pill kicker + channel badge
-    const kickerText = (badgeTitle || "NOW PLAYING").toUpperCase();
-    fitTextFont(ctx, kickerText, 700, false, 12.5 * u * subScale, 9 * u, uiFontStack, textMaxW * 0.48);
-    const kw = Math.min(textMaxW * 0.52, ctx.measureText(kickerText).width + 18 * u);
+    const kickerText = fmtSub(([badgeTitle || "NOW PLAYING", badgeSub].filter(Boolean).join(" · ")).toUpperCase());
+    const fK = fitSubFont(ctx, kickerText, 700, false, 12.5 * u, 9 * u, textMaxW * 0.52);
+    const kw = Math.min(textMaxW * 0.56, fK.tw * fK.scaleX + 18 * u);
     const kh = 21 * u;
     const ky = topY + 23 * u;
     roundedRectPath(ctx, textX, ky - kh * 0.5, kw, kh, kh * 0.5);
@@ -2002,36 +2340,37 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
     ctx.lineWidth = Math.max(1, 1.1 * u);
     ctx.stroke();
     ctx.fillStyle = cfg.accentColor;
-    ctx.fillText(kickerText, textX + 9 * u, ky + 0.5 * u);
+    drawFittedFill(ctx, kickerText, textX + 9 * u, ky + 0.5 * u, fK);
 
     if (channelText) {
       const chX = textX + kw + 12 * u;
       const chMaxW = Math.max(40 * u, textX + textMaxW - chX);
-      fitTextFont(ctx, fmtSub(channelText), 600, false, 13.5 * u * subScale, 9 * u, uiFontStack, chMaxW);
+      const dispCh = fmtSub(channelText);
+      const fCh = fitSubFont(ctx, dispCh, 600, false, 13.5 * u, 9 * u, chMaxW);
       ctx.fillStyle = cfg.channelColor;
-      ctx.fillText(fmtSub(channelText), chX, ky + 0.5 * u);
+      drawFittedFill(ctx, dispCh, chX, ky + 0.5 * u, fCh);
     }
 
     // Main Song Title
     const secondLine = [subText, authorText].filter(Boolean).join("  ·  ");
     const dispTitle = fmtTitle(titleText, false);
-    fitTextFont(ctx, dispTitle, 800, false, 37 * u * titleScale, 15 * u, fontStack, textMaxW);
-    ctx.lineJoin = "round";
-    ctx.shadowColor = "rgba(0,0,0,0.65)";
-    ctx.shadowBlur = 8 * u;
-    ctx.shadowOffsetY = 2 * u;
-    ctx.strokeStyle = cfg.titleStrokeColor;
-    const tY = secondLine ? topY + 64 * u : topY + 74 * u;
-    strokeTitle(ctx, dispTitle, textX, tY, Math.max(1, 2.2 * u));
-    ctx.fillStyle = cfg.titleColor;
-    ctx.fillText(dispTitle, textX, tY);
+    const fTitle = fitTitleFont(ctx, dispTitle, 800, false, 37 * u, 15 * u, textMaxW);
+    const tY = secondLine ? topY + 62 * u + sizeExtraTitleH * 0.35 : topY + totalH * 0.58;
+    drawTitleWithStroke(ctx, dispTitle, textX, tY, fTitle, Math.max(1, 2.2 * u), cfg.titleColor, {
+      shadowColor: "rgba(0,0,0,0.65)",
+      shadowBlur: 8 * u,
+      shadowOffsetY: 2 * u
+    });
 
     // Subtitle & Author
     if (secondLine) {
-      fitTextFont(ctx, fmtSub(secondLine), 500, false, 18.5 * u * subScale, 10 * u, uiFontStack, textMaxW);
+      const dispSub = fmtSub(secondLine);
+      const fSub = fitSubFont(ctx, dispSub, 500, false, 18.5 * u, 10 * u, textMaxW);
+      ctx.shadowColor = "rgba(0,0,0,0.65)";
       ctx.shadowBlur = 4 * u;
       ctx.fillStyle = cfg.subColor;
-      ctx.fillText(fmtSub(secondLine), textX, topY + 102 * u + sizeExtraH * 0.65 + lineGap);
+      const subY = Math.max(tY + 20 * u, topY + 100 * u + sizeExtraH * 0.65 + signedGapH * 0.75);
+      drawFittedFill(ctx, dispSub, textX, subY, fSub);
     }
     ctx.restore();
     ctx.restore();
@@ -2042,9 +2381,9 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
   // TEMPLATE 8: BASIC-MINIMAL ("Basic Tinh Gọn" — Editorial Acoustic / Clean MV Lower-Third)
   // =========================================================================
   else if (tplId === "basic-minimal") {
-    const totalW = Math.min(width * 0.80, 880 * u);
-    const totalH = 124 * u + sizeExtraH + growH;
-    const baseX = Math.max(width * 0.06, (width - totalW) * 0.25);
+    const totalW = Math.min(width * 0.92, 880 * u);
+    const totalH = Math.max(102 * u, 124 * u + sizeExtraH + signedGapH * 0.75);
+    const baseX = Math.max(width * 0.05, (width - totalW) * 0.25);
     const topY = anchorY - totalH * 0.5;
     const p1 = getTierProgress(phaseInfo, 0);
     const p2 = getTierProgress(phaseInfo, 0.16);
@@ -2052,34 +2391,50 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
 
     ctx.save();
     applyTierTransform(ctx, baseX + totalW * 0.5, anchorY, env1);
+    if (env1.clipPct < 0.999) {
+      ctx.beginPath();
+      ctx.rect(baseX - 36 * u, topY - 16 * u, (totalW + 100 * u) * env1.clipPct, totalH + 32 * u);
+      ctx.clip();
+    }
 
-    // Soft feathered cinema gradient scrim (zero harsh box edges!)
+    // Soft feathered cinema gradient scrim (primaryColor -> secondaryColor)
     if (bgAlpha > 0.02) {
       const scrimW = totalW + 60 * u;
       const scGrad = ctx.createLinearGradient(baseX - 24 * u, topY, baseX + scrimW, topY);
-      scGrad.addColorStop(0, hexToRgba(cfg.primaryColor, bgAlpha * 0.82));
-      scGrad.addColorStop(0.65, hexToRgba(cfg.primaryColor, bgAlpha * 0.45));
-      scGrad.addColorStop(1, hexToRgba(cfg.primaryColor, 0));
+      scGrad.addColorStop(0, hexToRgba(cfg.primaryColor, bgAlpha * 0.84));
+      scGrad.addColorStop(0.55, hexToRgba(cfg.secondaryColor, bgAlpha * 0.54));
+      scGrad.addColorStop(1, hexToRgba(cfg.secondaryColor, 0));
       roundedRectPath(ctx, baseX - 24 * u, topY - 10 * u, scrimW, totalH + 20 * u, 10 * u);
       ctx.fillStyle = scGrad;
       ctx.fill();
+    }
+
+    // Glossy sheen sweep across the minimal banner
+    drawSheenOverlay(ctx, baseX - 14 * u, topY - 6 * u, totalW + 24 * u, totalH + 12 * u, elapsed, cfg.sheenEnabled, 0);
+
+    // Optional explicit circular logo emblem
+    let contentBaseX = baseX;
+    if (hasExplicitLogo) {
+      const emSz = Math.min(totalH * 0.62, 62 * u);
+      drawLogoOrMonogram(ctx, baseX + emSz * 0.5, topY + totalH * 0.5, emSz, explicitIntroLogo, badgeTitle, cfg.accentColor, cfg.titleColor, uiFontStack);
+      contentBaseX = baseX + emSz + 14 * u;
     }
 
     // Crisp vertical architectural accent line
     const vBarW = 4.5 * u;
     const vScaleY = isIn ? easeOutCubic(clamp(p1 * 1.4, 0, 1)) : isOut ? easeInOutQuad(p1) : 1;
     ctx.save();
-    ctx.translate(baseX + vBarW * 0.5, topY + totalH * 0.5);
+    ctx.translate(contentBaseX + vBarW * 0.5, topY + totalH * 0.5);
     ctx.scale(1, vScaleY);
-    ctx.translate(-(baseX + vBarW * 0.5), -(topY + totalH * 0.5));
+    ctx.translate(-(contentBaseX + vBarW * 0.5), -(topY + totalH * 0.5));
     ctx.shadowColor = "rgba(0,0,0,0.65)";
     ctx.shadowBlur = 6 * u;
     ctx.fillStyle = cfg.accentColor;
-    ctx.fillRect(baseX, topY + 6 * u, vBarW, totalH - 12 * u);
+    ctx.fillRect(contentBaseX, topY + 6 * u, vBarW, totalH - 12 * u);
     ctx.restore();
 
-    const textX = baseX + vBarW + 20 * u;
-    const textMaxW = totalW - vBarW - 28 * u;
+    const textX = contentBaseX + vBarW + 20 * u;
+    const textMaxW = Math.max(120 * u, baseX + totalW - textX - 8 * u);
     const metaTop = [badgeTitle, channelText].filter(Boolean).join("   ·   ").toUpperCase();
     const metaBot = [subText, authorText].filter(Boolean).join("   |   ");
 
@@ -2090,30 +2445,28 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
 
     // Clean tracked micro-kicker above title
     if (metaTop) {
-      fitTextFont(ctx, fmtSub(metaTop), 600, false, 13.5 * u * subScale, 9 * u, uiFontStack, textMaxW);
+      const dispTop = fmtSub(metaTop);
+      const fTop = fitSubFont(ctx, dispTop, 600, false, 13.5 * u, 9 * u, textMaxW);
       ctx.shadowColor = "rgba(0,0,0,0.85)";
       ctx.shadowBlur = 6 * u;
       ctx.fillStyle = cfg.channelColor;
-      ctx.fillText(fmtSub(metaTop), textX, topY + 18 * u);
+      drawFittedFill(ctx, dispTop, textX, topY + Math.max(13 * u, 18 * u - signedGapH * 0.15), fTop);
     }
 
     // Ultra-crisp Main Title
     const dispTitle = fmtTitle(titleText, false);
-    fitTextFont(ctx, dispTitle, 700, false, 44 * u * titleScale, 16 * u, fontStack, textMaxW);
-    ctx.lineJoin = "round";
-    ctx.shadowColor = "rgba(0,0,0,0.82)";
-    ctx.shadowBlur = 10 * u;
-    ctx.shadowOffsetY = 2.5 * u;
-    ctx.strokeStyle = cfg.titleStrokeColor;
-    const tY = topY + 57 * u;
-    strokeTitle(ctx, dispTitle, textX, tY, Math.max(0.8, 1.8 * u));
-    ctx.fillStyle = cfg.titleColor;
-    ctx.fillText(dispTitle, textX, tY);
+    const fTitle = fitTitleFont(ctx, dispTitle, 700, false, 44 * u, 16 * u, textMaxW);
+    const tY = topY + 55 * u + sizeExtraTitleH * 0.35;
+    drawTitleWithStroke(ctx, dispTitle, textX, tY, fTitle, Math.max(0.8, 1.8 * u), cfg.titleColor, {
+      shadowColor: "rgba(0,0,0,0.82)",
+      shadowBlur: 10 * u,
+      shadowOffsetY: 2.5 * u
+    });
 
     // Expanding horizontal hairline rule under title
     const ruleProg = isIn ? easeOutCubic(clamp((p1 - 0.12) / 0.88, 0, 1)) : isOut ? easeInOutQuad(p1) : 1;
     const ruleW = Math.min(textMaxW * 0.72, 420 * u) * ruleProg;
-    const ruleY = topY + 86 * u + (sizeExtraH * 0.5 + lineGap * 0.55);
+    const ruleY = Math.max(tY + 18 * u, topY + 84 * u + sizeExtraH * 0.48 + signedGapH * 0.55);
     if (ruleW > 4) {
       const rGrad = ctx.createLinearGradient(textX, ruleY, textX + ruleW, ruleY);
       rGrad.addColorStop(0, cfg.accentColor2);
@@ -2126,11 +2479,12 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
 
     // Refined Subtitle / Author below rule
     if (metaBot) {
-      fitTextFont(ctx, fmtSub(metaBot), 500, false, 19 * u * subScale, 10 * u, uiFontStack, textMaxW);
+      const dispBot = fmtSub(metaBot);
+      const fBot = fitSubFont(ctx, dispBot, 500, false, 19 * u, 10 * u, textMaxW);
       ctx.shadowColor = "rgba(0,0,0,0.85)";
       ctx.shadowBlur = 6 * u;
       ctx.fillStyle = cfg.subColor;
-      ctx.fillText(fmtSub(metaBot), textX, topY + 109 * u + sizeExtraH * 0.7 + lineGap);
+      drawFittedFill(ctx, dispBot, textX, Math.max(ruleY + 14 * u, topY + 107 * u + sizeExtraH * 0.68 + signedGapH * 0.85), fBot);
     }
     ctx.restore();
     ctx.restore();
@@ -2140,8 +2494,8 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
   // TEMPLATE 9: BOLERO-GOLD-SERIF ("Bolero Hoàng Gia" — Royal Velvet & 24K Gold Filigree)
   // =========================================================================
   else if (tplId === "bolero-gold-serif") {
-    const totalW = Math.min(width * 0.82, 920 * u);
-    const totalH = 160 * u + sizeExtraH + growH;
+    const totalW = Math.min(width * 0.94, 920 * u);
+    const totalH = Math.max(134 * u, 160 * u + sizeExtraH + signedGapH * 0.95);
     const baseX = (width - totalW) * 0.5;
     const topY = anchorY - totalH * 0.5;
     const cx = width * 0.5;
@@ -2151,6 +2505,11 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
 
     ctx.save();
     applyTierTransform(ctx, cx, anchorY, env1);
+    if (env1.clipPct < 0.999) {
+      ctx.beginPath();
+      ctx.rect(baseX - 18 * u, topY - 18 * u, (totalW + 36 * u) * env1.clipPct, totalH + 36 * u);
+      ctx.clip();
+    }
 
     // Rich royal maroon velvet card
     ctx.save();
@@ -2208,54 +2567,70 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
     drawSheenOverlay(ctx, baseX, topY, totalW, totalH, elapsed, cfg.sheenEnabled, 0);
     ctx.restore();
 
+    // Optional explicit circular gold-ringed logo on the left wing
+    let contentCx = cx;
+    let maxW = totalW - 88 * u;
+    if (hasExplicitLogo) {
+      const emSz = Math.min(totalH * 0.56, 76 * u);
+      drawLogoOrMonogram(ctx, baseX + 26 * u + emSz * 0.5, topY + totalH * 0.5, emSz, explicitIntroLogo, badgeTitle, cfg.accentColor, cfg.titleColor, uiFontStack);
+      contentCx = cx + emSz * 0.36;
+      maxW = totalW - emSz - 108 * u;
+    }
+
     // Typography inside the royal velvet card
-    const maxW = totalW - 88 * u;
     ctx.save();
     ctx.globalAlpha *= easeOutCubic(p2);
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
 
     // Top crest badge (e.g. ✦ KARAOKE BOLERO ✦)
-    const crestText = `✦  ${(badgeTitle || "BOLERO TRỮ TÌNH").toUpperCase()}  ✦`;
-    fitTextFont(ctx, fmtSub(crestText), 700, false, 14.5 * u * subScale, 9 * u, uiFontStack, maxW * 0.7);
+    const crestText = fmtSub(`✦  ${(badgeTitle || "BOLERO TRỮ TÌNH").toUpperCase()}  ✦`);
+    const fCrest = fitSubFont(ctx, crestText, 700, false, 14.5 * u, 9 * u, maxW * 0.75);
     ctx.fillStyle = cfg.accentColor;
     ctx.shadowColor = "rgba(0,0,0,0.8)";
     ctx.shadowBlur = 4 * u;
-    ctx.fillText(fmtSub(crestText), cx, topY + 25 * u);
+    drawFittedFill(ctx, crestText, contentCx, topY + 24 * u, fCrest);
 
     // 24K Gold Foil Serif Title
     const dispTitle = fmtTitle(titleText, false);
-    const fTitle = fitTextFont(ctx, dispTitle, 800, false, 44 * u * titleScale, 16 * u, fontStack, maxW);
-    const tY = topY + 66 * u;
-    ctx.lineJoin = "round";
-    ctx.shadowColor = "rgba(0,0,0,0.85)";
-    ctx.shadowBlur = 10 * u;
-    ctx.shadowOffsetY = 3 * u;
-    ctx.strokeStyle = cfg.titleStrokeColor;
-    strokeTitle(ctx, dispTitle, cx, tY, Math.max(2, 4.8 * u));
-    ctx.shadowColor = hexToRgba(cfg.accentColor, 0.48);
-    ctx.shadowBlur = 12 * u;
-    ctx.shadowOffsetY = 0;
-    const goldTitleGrad = ctx.createLinearGradient(cx, tY - fTitle.px * 0.55, cx, tY + fTitle.px * 0.55);
-    goldTitleGrad.addColorStop(0, shadeHex(cfg.titleColor, 40));
-    goldTitleGrad.addColorStop(0.48, cfg.titleColor);
-    goldTitleGrad.addColorStop(1, shadeHex(cfg.titleColor, -42));
-    ctx.fillStyle = goldTitleGrad;
-    ctx.fillText(dispTitle, cx, tY);
+    const fTitle = fitTitleFont(ctx, dispTitle, 800, false, 44 * u, 16 * u, maxW);
+    const tY = topY + 64 * u + sizeExtraTitleH * 0.32;
+    drawTitleWithStroke(
+      ctx,
+      dispTitle,
+      contentCx,
+      tY,
+      fTitle,
+      Math.max(2, 4.8 * u),
+      (dx, dy, px) => {
+        const goldTitleGrad = ctx.createLinearGradient(dx, dy - px * 0.55, dx, dy + px * 0.55);
+        goldTitleGrad.addColorStop(0, shadeHex(cfg.titleColor, 40));
+        goldTitleGrad.addColorStop(0.48, cfg.titleColor);
+        goldTitleGrad.addColorStop(1, shadeHex(cfg.titleColor, -42));
+        return goldTitleGrad;
+      },
+      {
+        shadowColor: "rgba(0,0,0,0.85)",
+        shadowBlur: 10 * u,
+        shadowOffsetY: 3 * u,
+        fillGlowColor: hexToRgba(cfg.accentColor, 0.48),
+        fillGlowBlur: 12 * u
+      }
+    );
 
     // Ornamental hairline + central gold diamond divider
-    const divY = topY + 99 * u + sizeExtraH * 0.5 + lineGap * 0.5;
+    const divY = Math.max(tY + 20 * u, topY + 97 * u + sizeExtraH * 0.48 + signedGapH * 0.45);
     const divHalf = Math.min(maxW * 0.42, 260 * u);
-    const dG = ctx.createLinearGradient(cx - divHalf, divY, cx + divHalf, divY);
+    const dG = ctx.createLinearGradient(contentCx - divHalf, divY, contentCx + divHalf, divY);
     dG.addColorStop(0, hexToRgba(cfg.accentColor, 0));
     dG.addColorStop(0.35, hexToRgba(cfg.accentColor, 0.85));
     dG.addColorStop(0.65, hexToRgba(cfg.accentColor, 0.85));
     dG.addColorStop(1, hexToRgba(cfg.accentColor, 0));
     ctx.shadowBlur = 0;
     ctx.fillStyle = dG;
-    ctx.fillRect(cx - divHalf, divY - 0.8 * u, divHalf * 2, 1.6 * u);
+    ctx.fillRect(contentCx - divHalf, divY - 0.8 * u, divHalf * 2, 1.6 * u);
     ctx.save();
-    ctx.translate(cx, divY);
+    ctx.translate(contentCx, divY);
     ctx.rotate(Math.PI / 4);
     ctx.fillStyle = cfg.accentColor;
     ctx.fillRect(-4 * u, -4 * u, 8 * u, 8 * u);
@@ -2263,20 +2638,24 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
 
     // Subtitle / Author + Channel line
     const infoLine = [subText, authorText].filter(Boolean).join("   ·   ");
-    const bShift = sizeExtraH * 0.72 + lineGap;
+    const infoY = Math.max(divY + 14 * u, divY + 19 * u + sizeExtraSubH * 0.25 + signedGapH * 0.2);
+    const chanStep = Math.max(16 * u, 21 * u + sizeExtraSubH * 0.45 + signedGapH * 0.25);
     if (infoLine) {
-      fitTextFont(ctx, fmtSub(infoLine), 600, true, 19 * u * subScale, 10 * u, uiFontStack, maxW);
+      const dispInfo = fmtSub(infoLine);
+      const fInfo = fitSubFont(ctx, dispInfo, 600, true, 19 * u, 10 * u, maxW);
       ctx.shadowColor = "rgba(0,0,0,0.85)";
       ctx.shadowBlur = 4 * u;
       ctx.fillStyle = cfg.subColor;
-      ctx.fillText(fmtSub(infoLine), cx, topY + (channelText ? 118 * u : 128 * u) + bShift);
+      drawFittedFill(ctx, dispInfo, contentCx, channelText ? infoY : Math.min(topY + totalH - 18 * u, infoY + 8 * u), fInfo);
     }
     if (channelText) {
-      fitTextFont(ctx, fmtSub(channelText), 600, false, 14 * u * subScale, 9 * u, uiFontStack, maxW);
+      const dispCh = fmtSub(channelText);
+      const fCh = fitSubFont(ctx, dispCh, 600, false, 14 * u, 9 * u, maxW);
       ctx.shadowColor = "rgba(0,0,0,0.85)";
       ctx.shadowBlur = 4 * u;
       ctx.fillStyle = cfg.channelColor;
-      ctx.fillText(fmtSub(channelText), cx, topY + (infoLine ? 140 * u : 128 * u) + bShift);
+      const chY = infoLine ? Math.min(topY + totalH - 14 * u, infoY + chanStep) : infoY + 6 * u;
+      drawFittedFill(ctx, dispCh, contentCx, chY, fCh);
     }
     ctx.restore();
     ctx.restore();
@@ -2286,11 +2665,11 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
   // TEMPLATE 10: LIVE-STAGE-LED ("Nhạc Sống Sân Khấu" — Chamfered Stage LED & Equalizer)
   // =========================================================================
   else if (tplId === "live-stage-led") {
-    const totalW = Math.min(width * 0.88, 1020 * u);
+    const totalW = Math.min(width * 0.95, 1020 * u);
     const baseX = (width - totalW) * 0.5;
-    const topH = 94 * u + sizeExtraH + growH;
-    const botH = 38 * u;
-    const gapY = 8 * u;
+    const topH = Math.max(74 * u, 94 * u + sizeExtraH + signedGapH * 0.65);
+    const botH = Math.max(32 * u, 38 * u + sizeExtraSubH * 0.35);
+    const gapY = Math.max(2 * u, 8 * u + signedGapH * 0.35);
     const topY = anchorY - (topH + gapY + botH) * 0.5;
     const botY = topY + topH + gapY;
     const cut = 18 * u;
@@ -2378,9 +2757,16 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
       ctx.shadowOffsetY = 0;
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
-      fitTextFont(ctx, (badgeTitle || "NHẠC SỐNG").toUpperCase(), 900, true, 21 * u, 11 * u, uiFontStack, leftW - 56 * u);
+      const dispBadge = fmtSub((badgeTitle || "NHẠC SỐNG").toUpperCase());
+      const fBg = fitSubFont(ctx, dispBadge, 900, true, 20 * u, 11 * u, leftW - 54 * u, false);
       ctx.fillStyle = cfg.accentColor;
-      ctx.fillText((badgeTitle || "NHẠC SỐNG").toUpperCase(), baseX + 43 * u, topY + 28 * u);
+      drawFittedFill(ctx, dispBadge, baseX + 43 * u, topY + (badgeSub ? 23 * u : 28 * u), fBg);
+      if (badgeSub) {
+        const dispBSub = fmtSub(badgeSub.toUpperCase());
+        const fBs = fitSubFont(ctx, dispBSub, 600, true, 9.5 * u, 7.5 * u, leftW - 54 * u, false);
+        ctx.fillStyle = hexToRgba(cfg.accentColor2, 0.92);
+        drawFittedFill(ctx, dispBSub, baseX + 43 * u, topY + 37 * u, fBs);
+      }
 
       // 7-bar animated LED stage spectrum equalizer underneath
       const eqCount = 7;
@@ -2388,8 +2774,8 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
       const eqGap = 5 * u;
       const eqTotalW = eqCount * eqBarW + (eqCount - 1) * eqGap;
       const eqStartX = badgeCx - eqTotalW * 0.5;
-      const eqBaseY = topY + topH - 15 * u;
-      const eqMaxH = 30 * u;
+      const eqBaseY = topY + topH - 13 * u;
+      const eqMaxH = Math.max(18 * u, topH - (badgeSub ? 56 * u : 48 * u));
       for (let i = 0; i < eqCount; i++) {
         const amp = 0.25 + 0.75 * Math.abs(Math.sin(elapsed * 6.8 + i * 0.95) * Math.cos(elapsed * 3.1 + i * 0.4));
         const bh = Math.max(5 * u, eqMaxH * amp);
@@ -2405,30 +2791,29 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
 
     // Right Stage Song Title + Sub/Author
     const rLeft = baseX + leftW + 18 * u;
-    const rMaxW = totalW - leftW - 44 * u;
+    const rMaxW = totalW - leftW - 40 * u;
     const secondLine = [subText, authorText].filter(Boolean).join("  ·  ");
     ctx.save();
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
     const dispTitle = fmtTitle(titleText, true);
-    fitTextFont(ctx, dispTitle, 900, false, 37 * u * titleScale, 15 * u, fontStack, rMaxW);
-    ctx.lineJoin = "round";
-    ctx.shadowColor = "rgba(0,0,0,0.88)";
-    ctx.shadowBlur = 7 * u;
-    ctx.shadowOffsetY = 2.5 * u;
-    ctx.strokeStyle = cfg.titleStrokeColor;
+    const fTitle = fitTitleFont(ctx, dispTitle, 900, false, 37 * u, 15 * u, rMaxW);
     const lsMidY = topY + topH * 0.52;
-    const lsHalfSep = (17 * u + sizeExtraH * 0.44) + lineGap * 0.5;
+    const lsHalfSep = Math.max(12 * u, (17 * u + sizeExtraH * 0.38) + signedGapH * 0.45);
     const tY = secondLine ? lsMidY - lsHalfSep : lsMidY;
-    strokeTitle(ctx, dispTitle, rLeft, tY, Math.max(1.8, 3.8 * u));
-    ctx.fillStyle = cfg.titleColor;
-    ctx.fillText(dispTitle, rLeft, tY);
+    drawTitleWithStroke(ctx, dispTitle, rLeft, tY, fTitle, Math.max(1.8, 3.8 * u), cfg.titleColor, {
+      shadowColor: "rgba(0,0,0,0.88)",
+      shadowBlur: 7 * u,
+      shadowOffsetY: 2.5 * u
+    });
 
     if (secondLine) {
-      fitTextFont(ctx, fmtSub(secondLine), 700, false, 18.5 * u * subScale, 10 * u, uiFontStack, rMaxW);
+      const dispSub = fmtSub(secondLine);
+      const fSub = fitSubFont(ctx, dispSub, 700, false, 18.5 * u, 10 * u, rMaxW);
+      ctx.shadowColor = "rgba(0,0,0,0.88)";
       ctx.shadowBlur = 4 * u;
       ctx.fillStyle = cfg.subColor;
-      ctx.fillText(fmtSub(secondLine), rLeft, lsMidY + lsHalfSep);
+      drawFittedFill(ctx, dispSub, rLeft, lsMidY + lsHalfSep, fSub);
     }
     ctx.restore();
     ctx.restore();
@@ -2442,6 +2827,11 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
       applyTierTransform(ctx, width * 0.5, botY + botH * 0.5, env2);
       const bW = totalW * 0.78;
       const bX = baseX + (totalW - bW) * 0.5;
+      if (env2.clipPct < 0.999) {
+        ctx.beginPath();
+        ctx.rect(bX - 10 * u, botY - 8 * u, (bW + 20 * u) * env2.clipPct, botH + 16 * u);
+        ctx.clip();
+      }
       const bCut = 12 * u;
       chamferRectPath(ctx, bX, botY, bW, botH, bCut, bCut, bCut, bCut);
       ctx.fillStyle = hexToRgba(cfg.secondaryColor, bgAlpha * 0.96);
@@ -2456,9 +2846,9 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       const chUpper = fmtSub(channelText.toUpperCase());
-      fitTextFont(ctx, chUpper, 800, false, 19.5 * u * subScale, 10 * u, uiFontStack, bW - 36 * u);
+      const fCh = fitSubFont(ctx, chUpper, 800, false, 19.5 * u, 10 * u, bW - 32 * u);
       ctx.fillStyle = cfg.channelColor;
-      ctx.fillText(chUpper, bX + bW * 0.5, botY + botH * 0.53);
+      drawFittedFill(ctx, chUpper, bX + bW * 0.5, botY + botH * 0.53, fCh);
       ctx.restore();
     }
   }
@@ -2467,8 +2857,8 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
   // TEMPLATE 11: REMIX-CYBER-NEON ("Remix Neon Bass" — Vinahouse / EDM Cyber HUD)
   // =========================================================================
   else if (tplId === "remix-cyber-neon") {
-    const totalW = Math.min(width * 0.86, 980 * u);
-    const totalH = 136 * u + sizeExtraH + growH;
+    const totalW = Math.min(width * 0.95, 980 * u);
+    const totalH = Math.max(114 * u, 136 * u + sizeExtraH + signedGapH * 0.85);
     const baseX = (width - totalW) * 0.5;
     const topY = anchorY - totalH * 0.5;
     const cut = 24 * u;
@@ -2572,10 +2962,16 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
       ctx.fill();
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      const rBadge = (badgeTitle || "REMIX").slice(0, 6).toUpperCase();
-      fitTextFont(ctx, rBadge, 900, true, 16 * u, 9 * u, uiFontStack, ringR * 1.2);
+      const rBadge = fmtSub((badgeTitle || "REMIX").slice(0, 8).toUpperCase());
+      const fRb = fitSubFont(ctx, rBadge, 900, true, 15 * u, 8.5 * u, ringR * 1.15, false);
       ctx.fillStyle = "#FFFFFF";
-      ctx.fillText(rBadge, ringCx, ringCy);
+      drawFittedFill(ctx, rBadge, ringCx, badgeSub ? ringCy - 5.5 * u : ringCy, fRb);
+      if (badgeSub) {
+        const rBSub = fmtSub(badgeSub.slice(0, 10).toUpperCase());
+        const fRbs = fitSubFont(ctx, rBSub, 700, false, 8 * u, 6.5 * u, ringR * 1.1, false);
+        ctx.fillStyle = cfg.accentColor2;
+        drawFittedFill(ctx, rBSub, ringCx, ringCy + 8.5 * u, fRbs);
+      }
       ctx.restore();
     }
 
@@ -2590,51 +2986,52 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
     ctx.textBaseline = "middle";
 
     const dispTitle = fmtTitle(titleText, true);
-    fitTextFont(ctx, dispTitle, 900, false, 44 * u * titleScale, 16 * u, fontStack, textMaxW);
-    const tY = subRow ? topY + 46 * u : topY + 58 * u;
+    const fTitle = fitTitleFont(ctx, dispTitle, 900, false, 44 * u, 16 * u, textMaxW);
+    const tY = subRow ? topY + 42 * u + sizeExtraTitleH * 0.32 : topY + totalH * 0.45;
     const glitchDx = ((isIn || isOut) ? (1 - (isIn ? pIn : pOut)) * 12 + 2.5 : 2.2 + bassPulse * 1.6) * u;
 
-    // Chromatic magenta + cyan echo layers
+    // Chromatic magenta + cyan echo layers (aligned 1:1 with condensed scaleX!)
     ctx.save();
     ctx.globalAlpha *= 0.68;
     ctx.fillStyle = cfg.accentColor;
-    ctx.fillText(dispTitle, textX - glitchDx, tY);
+    drawFittedFill(ctx, dispTitle, textX - glitchDx, tY, fTitle);
     ctx.fillStyle = cfg.accentColor2;
-    ctx.fillText(dispTitle, textX + glitchDx, tY);
+    drawFittedFill(ctx, dispTitle, textX + glitchDx, tY, fTitle);
     ctx.restore();
 
-    // Main razor-sharp title fill + stroke
-    ctx.lineJoin = "round";
-    ctx.shadowColor = hexToRgba(cfg.accentColor2, 0.55);
-    ctx.shadowBlur = 10 * u;
-    ctx.strokeStyle = cfg.titleStrokeColor;
-    strokeTitle(ctx, dispTitle, textX, tY, Math.max(1.5, 3.6 * u));
-    ctx.fillStyle = cfg.titleColor;
-    ctx.fillText(dispTitle, textX, tY);
+    // Main razor-sharp title fill + customizable stroke
+    drawTitleWithStroke(ctx, dispTitle, textX, tY, fTitle, Math.max(1.5, 3.6 * u), cfg.titleColor, {
+      shadowColor: hexToRgba(cfg.accentColor2, 0.55),
+      shadowBlur: 10 * u,
+      shadowOffsetY: 0
+    });
 
     // Neon subtitle pill
     if (subRow) {
-      const subY = topY + 90 * u + sizeExtraH * 0.65 + lineGap;
-      fitTextFont(ctx, fmtSub(subRow.toUpperCase()), 800, true, 17.5 * u * subScale, 10 * u, uiFontStack, textMaxW - 18 * u);
-      const pillW = Math.min(textMaxW, ctx.measureText(fmtSub(subRow.toUpperCase())).width + 24 * u);
-      const pillH = 26 * u;
+      const subY = Math.min(topY + totalH - (channelText ? 34 * u : 20 * u), Math.max(tY + 26 * u, topY + 88 * u + sizeExtraH * 0.58 + signedGapH * 0.72));
+      const dispSubRow = fmtSub(subRow.toUpperCase());
+      const fSub = fitSubFont(ctx, dispSubRow, 800, true, 17.5 * u, 10 * u, textMaxW - 18 * u);
+      const pillW = Math.min(textMaxW, fSub.tw * fSub.scaleX + 24 * u);
+      const pillH = Math.max(24 * u, 26 * u + sizeExtraSubH * 0.35);
       slantRectPath(ctx, textX, subY - pillH * 0.5, pillW, pillH, 8 * u);
       ctx.fillStyle = hexToRgba(cfg.accentColor, 0.25);
       ctx.fill();
       ctx.strokeStyle = hexToRgba(cfg.accentColor2, 0.72);
       ctx.lineWidth = Math.max(1, 1.3 * u);
       ctx.stroke();
+      ctx.shadowColor = "rgba(0,0,0,0.7)";
       ctx.shadowBlur = 4 * u;
       ctx.fillStyle = cfg.subColor;
-      ctx.fillText(fmtSub(subRow.toUpperCase()), textX + 14 * u, subY + 0.5 * u);
+      drawFittedFill(ctx, dispSubRow, textX + 14 * u, subY + 0.5 * u, fSub);
     }
 
     // Bottom cyber footer channel text
     if (channelText) {
-      fitTextFont(ctx, fmtSub(channelText.toUpperCase()), 700, false, 13.5 * u * subScale, 9 * u, uiFontStack, textMaxW);
+      const dispCh = fmtSub(channelText.toUpperCase());
+      const fCh = fitSubFont(ctx, dispCh, 700, false, 13.5 * u, 9 * u, textMaxW);
       ctx.shadowBlur = 0;
       ctx.fillStyle = cfg.channelColor;
-      ctx.fillText(fmtSub(channelText.toUpperCase()), textX + 4 * u, topY + totalH - 16 * u);
+      drawFittedFill(ctx, dispCh, textX + 4 * u, topY + totalH - 14 * u, fCh);
     }
     ctx.restore();
     ctx.restore();
@@ -2647,20 +3044,41 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
   else {
     const p1 = getTierProgress(phaseInfo, 0);
     const env1 = computeMotionEnvelope(activeAnim, p1, 0, width, height, isOut);
+    const cardW = Math.min(width * 0.92, 880 * u);
+    const cardH = Math.max(134 * u, 162 * u + sizeExtraH + signedGapH * 0.95);
     ctx.save();
     applyTierTransform(ctx, width * 0.5, anchorY, env1);
     const cx = width * 0.5;
-    const maxW = width * 0.86;
+    const maxW = Math.min(width * 0.9, cardW - 44 * u);
+    if (env1.clipPct < 0.999) {
+      ctx.beginPath();
+      ctx.rect(cx - cardW * 0.54, anchorY - cardH * 0.68, cardW * 1.08 * env1.clipPct, cardH * 1.36);
+      ctx.clip();
+    }
 
-    if (bgAlpha > 0.04) {
-      const cardW = Math.min(width * 0.78, 860 * u);
-      const cardH = 160 * u + sizeExtraH + growH;
+    if (bgAlpha > 0.02) {
+      const bgGrad = ctx.createLinearGradient(cx - cardW * 0.5, anchorY - cardH * 0.5, cx + cardW * 0.5, anchorY + cardH * 0.5);
+      bgGrad.addColorStop(0, hexToRgba(cfg.primaryColor, bgAlpha * 0.82));
+      bgGrad.addColorStop(0.55, hexToRgba(cfg.secondaryColor, bgAlpha * 0.78));
+      bgGrad.addColorStop(1, hexToRgba(cfg.primaryColor, bgAlpha * 0.82));
       roundedRectPath(ctx, cx - cardW * 0.5, anchorY - cardH * 0.5, cardW, cardH, 12 * u);
-      ctx.fillStyle = hexToRgba(cfg.primaryColor, bgAlpha * 0.78);
+      ctx.fillStyle = bgGrad;
       ctx.fill();
-      ctx.strokeStyle = hexToRgba(cfg.accentColor, 0.65);
+      const rimGrad = ctx.createLinearGradient(cx - cardW * 0.5, anchorY, cx + cardW * 0.5, anchorY);
+      rimGrad.addColorStop(0, hexToRgba(cfg.accentColor, 0.78));
+      rimGrad.addColorStop(1, hexToRgba(cfg.accentColor2, 0.78));
+      ctx.strokeStyle = rimGrad;
       ctx.lineWidth = Math.max(1.2, 2 * u);
       ctx.stroke();
+    }
+
+    // Glossy sheen sweep across classic banner
+    drawSheenOverlay(ctx, cx - cardW * 0.5, anchorY - cardH * 0.5, cardW, cardH, elapsed, cfg.sheenEnabled, 0);
+
+    // Optional explicit circular crest logo above kicker
+    if (hasExplicitLogo) {
+      const emSz = Math.min(54 * u, cardH * 0.38);
+      drawLogoOrMonogram(ctx, cx, anchorY - cardH * 0.5 - emSz * 0.15, emSz, explicitIntroLogo, badgeTitle, cfg.accentColor, cfg.titleColor, uiFontStack);
     }
 
     ctx.textAlign = "center";
@@ -2668,31 +3086,46 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
     ctx.lineJoin = "round";
 
     // Top badge kicker
-    const kicker = `✦  ${(badgeTitle || "KARAOKE STUDIO").toUpperCase()}  ✦`;
-    fitTextFont(ctx, fmtSub(kicker), 700, false, 20 * u * subScale, 10 * u, uiFontStack, maxW);
+    const kicker = fmtSub(`✦  ${(badgeTitle || "KARAOKE STUDIO").toUpperCase()}  ✦`);
+    const fKicker = fitSubFont(ctx, kicker, 700, false, 20 * u, 10 * u, maxW);
     ctx.shadowColor = "rgba(0,0,0,0.9)";
     ctx.shadowBlur = 8 * u;
     ctx.fillStyle = cfg.subColor;
-    ctx.fillText(fmtSub(kicker), cx, anchorY - 42 * u - lineGap * 0.35);
+    drawFittedFill(ctx, kicker, cx, anchorY - Math.max(28 * u, 42 * u + signedGapH * 0.38 + sizeExtraTitleH * 0.25), fKicker);
 
     // Main Title
     const dispTitle = fmtTitle(titleText, true);
-    fitTextFont(ctx, dispTitle, 900, false, 48 * u * titleScale, 16 * u, fontStack, maxW);
-    ctx.shadowColor = cfg.accentColor;
-    ctx.shadowBlur = 14 * u;
-    ctx.strokeStyle = cfg.titleStrokeColor;
-    strokeTitle(ctx, dispTitle, cx, anchorY + 6 * u, Math.max(2, 5 * u));
-    ctx.fillStyle = cfg.titleColor;
-    ctx.fillText(dispTitle, cx, anchorY + 6 * u);
+    const fTitle = fitTitleFont(ctx, dispTitle, 900, false, 48 * u, 16 * u, maxW);
+    const tY = anchorY + 2 * u;
+    drawTitleWithStroke(ctx, dispTitle, cx, tY, fTitle, Math.max(2, 5 * u), cfg.titleColor, {
+      shadowColor: cfg.accentColor,
+      shadowBlur: 14 * u,
+      shadowOffsetY: 0,
+      fillGlowColor: hexToRgba(cfg.accentColor, 0.45),
+      fillGlowBlur: 10 * u
+    });
+
+    // Dual-tone accent ornamental hairline under title (accentColor -> accentColor2)
+    const divY = anchorY + Math.max(24 * u, 32 * u + sizeExtraTitleH * 0.42 + signedGapH * 0.45);
+    const divW = Math.min(maxW * 0.55, 360 * u);
+    const dGrad = ctx.createLinearGradient(cx - divW * 0.5, divY, cx + divW * 0.5, divY);
+    dGrad.addColorStop(0, hexToRgba(cfg.accentColor, 0));
+    dGrad.addColorStop(0.28, hexToRgba(cfg.accentColor, 0.88));
+    dGrad.addColorStop(0.72, hexToRgba(cfg.accentColor2, 0.88));
+    dGrad.addColorStop(1, hexToRgba(cfg.accentColor2, 0));
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = dGrad;
+    ctx.fillRect(cx - divW * 0.5, divY - 1 * u, divW, Math.max(1.5, 2 * u));
 
     // Subtitle / Author / Channel below
     const metaLine = [subText, authorText, channelText].filter(Boolean).join("  ·  ");
     if (metaLine) {
-      fitTextFont(ctx, fmtSub(metaLine), 700, false, 20 * u * subScale, 10 * u, uiFontStack, maxW);
+      const dispMeta = fmtSub(metaLine);
+      const fMeta = fitSubFont(ctx, dispMeta, 700, false, 20 * u, 10 * u, maxW);
       ctx.shadowColor = "rgba(0,0,0,0.9)";
       ctx.shadowBlur = 6 * u;
       ctx.fillStyle = cfg.channelColor;
-      ctx.fillText(fmtSub(metaLine), cx, anchorY + 52 * u + sizeExtraH * 0.5 + lineGap);
+      drawFittedFill(ctx, dispMeta, cx, Math.max(divY + 15 * u, anchorY + 52 * u + sizeExtraH * 0.5 + signedGapH * 0.9), fMeta);
     }
     ctx.restore();
   }
