@@ -8242,17 +8242,36 @@ function createAccountRouter(ctx) {
     });
     return res.status(201).json(synced);
   });
-  router.post("/api/account/refresh", async (_req, res) => {
+  router.post("/api/account/refresh", async (req, res) => {
     const token = accountStore.getAccessToken();
     if (!token) {
       return res.status(401).json({ ok: false, code: "NOT_AUTHENTICATED", message: "Bạn chưa đăng nhập tài khoản Karamax." });
     }
+    const silent = Boolean(req.body?.silent);
     const baseUrl = accountStore.getCloudApiUrl();
-    await syncCloudMeta(true);
+    if (!silent) {
+      await syncCloudMeta(true);
+    } else if (!cachedMeta) {
+      await syncCloudMeta(false);
+    }
     const meRes = await fetchCloudJson(baseUrl, "/v1/auth/me", { token, timeoutMs: 8e3 });
     if (!meRes.ok) {
       if (meRes.status === 401) accountStore.clearSession();
       return res.status(meRes.status).json(meRes.data);
+    }
+    if (silent && meRes.data?.user) {
+      const prevUser = accountStore.getUser() || {};
+      const nextUser = meRes.data.user;
+      const currentLic = licenseGuard.verifyLocalLicense();
+      const prevPlan = String(prevUser.plan || "free").toLowerCase();
+      const nextPlan = String(nextUser.plan || "free").toLowerCase();
+      const prevExp = String(prevUser.plan_expires_at || "");
+      const nextExp = String(nextUser.plan_expires_at || "");
+      const remoteIsPro = nextPlan === "pro" || nextPlan === "studio";
+      const planChanged = prevPlan !== nextPlan || prevExp !== nextExp || remoteIsPro && !currentLic.isPro;
+      if (!planChanged) {
+        return res.json(buildStatusResponse({ cloudReachable: true, meta: cachedMeta }));
+      }
     }
     const refRes = await fetchCloudJson(baseUrl, "/v1/license/refresh", {
       method: "POST",

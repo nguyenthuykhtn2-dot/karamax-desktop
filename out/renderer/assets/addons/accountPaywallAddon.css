@@ -627,6 +627,45 @@ html:fullscreen #kmx-account-bar-host {
   padding-top: 2px;
 }
 
+@keyframes kmxQrLivePulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+.kmx-qr-live-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 3px;
+  border: 1px solid rgba(75, 156, 245, 0.35);
+  background: rgba(38, 128, 235, 0.11);
+  color: #B8DAFF;
+  font-size: 11px;
+  line-height: 1.38;
+}
+
+.kmx-qr-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: #4B9CF5;
+  flex-shrink: 0;
+  animation: kmxQrLivePulse 1.4s ease-in-out infinite;
+}
+
+.kmx-qr-live-bar.is-success {
+  border-color: rgba(45, 157, 120, 0.55);
+  background: rgba(45, 157, 120, 0.18);
+  color: #8DE0C3;
+  font-weight: 600;
+}
+
+.kmx-qr-live-bar.is-success .kmx-qr-live-dot {
+  background: #34D399;
+  animation: none;
+}
+
 .kmx-ap-price {
   font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
   font-variant-numeric: tabular-nums;

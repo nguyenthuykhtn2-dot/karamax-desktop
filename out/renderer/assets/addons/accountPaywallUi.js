@@ -448,9 +448,10 @@ export function renderAccountModal({ status, onClose, actions }) {
 
   const offlineCell = el("div", "kmx-acc-metric");
   if (isPro) {
-    offlineCell.appendChild(el("span", "kmx-acc-metric-k", "Chế độ Offline"));
+    offlineCell.title = "Khi máy tính mất mạng Internet, bạn vẫn dùng đầy đủ Karamax Pro liên tục tối đa 7 ngày. Mở app khi có mạng sẽ tự gia hạn lại về 7 ngày.";
+    offlineCell.appendChild(el("span", "kmx-acc-metric-k", "Dùng ngoại tuyến"));
     const daysLeft = Number(status?.license?.offlineDaysLeft);
-    const offlineVal = Number.isFinite(daysLeft) && daysLeft > 0 ? `Còn ${daysLeft} ngày` : "Cần đồng bộ";
+    const offlineVal = Number.isFinite(daysLeft) && daysLeft > 0 ? `Tối đa ${daysLeft} ngày` : "Cần đồng bộ";
     offlineCell.appendChild(el("span", "kmx-acc-metric-v kmx-ap-mono", offlineVal));
   } else {
     offlineCell.appendChild(el("span", "kmx-acc-metric-k", "Dùng thử Free"));

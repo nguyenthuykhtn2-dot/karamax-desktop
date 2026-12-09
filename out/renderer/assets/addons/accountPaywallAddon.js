@@ -107,12 +107,70 @@ async function syncAccountStatus(probe = true) {
 }
 
 // ---------------------------------------------------------------------------
+// Post-QR Background Upgrade Watcher (auto-activates Pro even if modal closed)
+// ---------------------------------------------------------------------------
+let postQrTimer = null;
+let postQrInFlight = false;
+let postQrFocusHandler = null;
+
+function stopPostQrUpgradeWatcher() {
+  if (postQrTimer) {
+    clearInterval(postQrTimer);
+    postQrTimer = null;
+  }
+  if (postQrFocusHandler) {
+    window.removeEventListener("focus", postQrFocusHandler);
+    postQrFocusHandler = null;
+  }
+  postQrInFlight = false;
+}
+
+function startPostQrUpgradeWatcher() {
+  stopPostQrUpgradeWatcher();
+  if (!accountStatus?.authenticated || accountStatus?.isPro) return;
+  const startedAt = Date.now();
+  const MAX_WATCH_MS = 3 * 60 * 1000;
+
+  const tick = async () => {
+    if (postQrInFlight) return;
+    if (!accountStatus?.authenticated || accountStatus?.isPro || Date.now() - startedAt > MAX_WATCH_MS) {
+      stopPostQrUpgradeWatcher();
+      return;
+    }
+    postQrInFlight = true;
+    try {
+      const r = await accountActions.refreshAccount({ silent: true });
+      if (r?.isPro) {
+        stopPostQrUpgradeWatcher();
+      }
+    } catch {
+      // ignore transient network glitches
+    } finally {
+      postQrInFlight = false;
+    }
+  };
+
+  postQrFocusHandler = () => {
+    void tick();
+  };
+  window.addEventListener("focus", postQrFocusHandler);
+  postQrTimer = window.setInterval(() => {
+    void tick();
+  }, 4500);
+}
+
+// ---------------------------------------------------------------------------
 // Modal Lifecycle (strictly detached when closed so Space & shortcuts work)
 // ---------------------------------------------------------------------------
 function closeActiveModal() {
   if (!activeModalHandle) return;
   const h = activeModalHandle;
   activeModalHandle = null;
+  try {
+    if (typeof h.onCleanup === "function") h.onCleanup();
+  } catch {
+    // ignore
+  }
   try {
     if (h.backdrop) {
       h.backdrop.removeAttribute("aria-modal");
@@ -122,6 +180,9 @@ function closeActiveModal() {
     }
   } catch {
     // ignore
+  }
+  if (h.watchPostQrOnClose && accountStatus?.authenticated && !accountStatus?.isPro) {
+    startPostQrUpgradeWatcher();
   }
 }
 
@@ -205,15 +266,29 @@ const accountActions = {
     return accountStatus;
   },
 
-  async refreshAccount() {
-    const res = await apiJson("/api/account/refresh", { method: "POST", body: {} });
+  async refreshAccount({ silent = false } = {}) {
+    const wasPro = Boolean(accountStatus?.isPro);
+    const prevExpiresAt = String(accountStatus?.user?.plan_expires_at || "");
+    const res = await apiJson("/api/account/refresh", { method: "POST", body: { silent: Boolean(silent) } });
     if (res.ok && res.data) {
       accountStatus = res.data;
       titlebarWidget?.update(accountStatus);
-      setBanner(accountStatus.isPro ? "Đã kích hoạt gói Karamax Pro!" : "Đã cập nhật trạng thái tài khoản.");
+      const nowPro = Boolean(accountStatus.isPro);
+      const nextExpiresAt = String(accountStatus?.user?.plan_expires_at || "");
+      const justUpgraded = !wasPro && nowPro;
+      const justRenewed = wasPro && nowPro && nextExpiresAt && prevExpiresAt && nextExpiresAt !== prevExpiresAt;
+      if (justUpgraded) {
+        stopPostQrUpgradeWatcher();
+        setBanner("🎉 Đã nhận chuyển khoản VietQR — Tự động nâng cấp Karamax Pro thành công!");
+      } else if (justRenewed) {
+        stopPostQrUpgradeWatcher();
+        setBanner("🎉 Đã nhận chuyển khoản VietQR — Gia hạn Karamax Pro thành công!");
+      } else if (!silent) {
+        setBanner(nowPro ? "Đã kích hoạt gói Karamax Pro!" : "Đã cập nhật trạng thái tài khoản.");
+      }
       return accountStatus;
     }
-    return { ok: false, isPro: false, message: res.data?.message || "Không thể làm mới gói." };
+    return { ok: false, isPro: Boolean(accountStatus?.isPro), message: res.data?.message || "Không thể làm mới gói." };
   },
 
   async resetDevice(deviceHash) {
@@ -226,6 +301,7 @@ const accountActions = {
   },
 
   async logout() {
+    stopPostQrUpgradeWatcher();
     const res = await apiJson("/api/account/logout", { method: "POST", body: {} });
     if (res.ok && res.data) {
       accountStatus = res.data;
@@ -258,6 +334,7 @@ const accountActions = {
   },
 
   openUpgradeModal() {
+    stopPostQrUpgradeWatcher();
     const handle = renderPaywallModal({
       status: accountStatus,
       gateInfo: {
@@ -271,11 +348,13 @@ const accountActions = {
       onStripFreeExport: null,
       actions: accountActions
     });
+    handle.watchPostQrOnClose = true;
     mountModal(handle);
   }
 };
 
 function openPaywallForGate(gateInfo) {
+  stopPostQrUpgradeWatcher();
   const canStrip = Boolean(gateInfo?.canStripToFreeExport && gateInfo?.action === "export_video");
   const handle = renderPaywallModal({
     status: accountStatus,
@@ -289,6 +368,7 @@ function openPaywallForGate(gateInfo) {
       : null,
     actions: accountActions
   });
+  handle.watchPostQrOnClose = true;
   mountModal(handle);
 }
 

@@ -4,6 +4,14 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.5.27] - 2026-12-09 (Tự Động Kích Hoạt Pro Tức Thì Khi Chuyển Khoản VietQR & Làm Rõ Nhãn Dùng Ngoại Tuyến)
+
+### Trải nghiệm người dùng & Thanh toán
+- **Tự động nâng cấp & gia hạn Karamax Pro ngay sau khi chuyển khoản VietQR (`accountPaywallModal.js`, `accountPaywallAddon.js`, `accountRoutes.mjs`)**: bỏ hẳn nút bấm xác nhận thủ công *"Tôi đã nâng cấp"*; khi mở mã VietQR, phần mềm tự động lắng nghe trạng thái thanh toán nhẹ mỗi 3 giây (kèm kiểm tra tức thì khi quay lại cửa sổ Karamax) và duy trì bộ theo dõi nền 3 phút ngay cả khi người dùng đóng hộp thoại sớm — tự động bật biểu tượng **PRO** và mở khóa toàn bộ tính năng ngay khi tiền vào ngân hàng.
+- **Làm rõ nhãn "Dùng ngoại tuyến — Tối đa 7 ngày" (`accountPaywallUi.js`)**: đổi nhãn *"Chế độ Offline: Còn 7 ngày"* thành *"Dùng ngoại tuyến: Tối đa 7 ngày"* kèm chú thích giải thích khi di chuột, tránh hiểu nhầm với hạn sử dụng gói Pro.
+
+---
+
 ## [1.5.26] - 2026-12-09 (Chuyển Tên Miền Chính Thức `api.karamax.vn` Sau Cloudflare & Thanh Toán VietQR TPBank)
 
 ### Hạ tầng & Kết nối Cloud

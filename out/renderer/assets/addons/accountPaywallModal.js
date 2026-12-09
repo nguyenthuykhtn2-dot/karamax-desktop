@@ -248,8 +248,8 @@ export function renderPaywallModal({ status, gateInfo, onClose, onStripFreeExpor
         "div",
         "kmx-qr-note",
         hasVietQr
-          ? "Mở app Ngân hàng bất kỳ để quét mã. Hệ thống tự kích hoạt Pro sau 5–15 giây."
-          : "Ghi đúng mã nội dung chuyển khoản trên để hệ thống tự kích hoạt Karamax Pro sau 5–15 giây."
+          ? "Mở app Ngân hàng bất kỳ để quét mã. Sau khi chuyển khoản, phần mềm tự động kích hoạt Pro ngay — không cần bấm xác nhận."
+          : "Ghi đúng mã nội dung chuyển khoản trên — phần mềm sẽ tự động nâng cấp Karamax Pro ngay khi nhận tiền."
       )
     );
 
@@ -269,28 +269,98 @@ export function renderPaywallModal({ status, gateInfo, onClose, onStripFreeExpor
     updatePaymentView();
   } else if (!authed) {
     planSec.appendChild(
-      el("div", "kmx-qr-guest-note", "Đăng nhập tài khoản Karamax để nhận mã VietQR & mã kích hoạt tự động cho gói bạn chọn.")
+      el("div", "kmx-qr-guest-note", "Đăng nhập tài khoản Karamax để nhận mã VietQR & tự động mở khóa Pro ngay sau khi chuyển khoản.")
     );
   }
   body.appendChild(planSec);
   body.appendChild(feedbackEl);
 
   const foot = el("div", "kmx-ap-foot");
+  let stopAutoPoll = () => {};
+  let backBtn = null;
+
   if (authed) {
-    const refreshBtn = el("button", "kmx-ap-btn kmx-ap-btn-primary kmx-ap-btn-lg", "Tôi đã nâng cấp — Kiểm tra & Mở khóa Pro");
-    refreshBtn.type = "button";
-    refreshBtn.addEventListener("click", async () => {
-      refreshBtn.disabled = true;
-      showMsg("Đang đồng bộ trạng thái gói Pro từ máy chủ...", "info");
-      const r = await actions.refreshAccount();
-      refreshBtn.disabled = false;
-      if (r?.isPro) {
-        onClose();
-      } else {
-        showMsg("Tài khoản hiện vẫn ở gói Miễn phí. Nếu bạn vừa chuyển khoản VietQR, vui lòng chờ vài giây rồi bấm lại.", "err");
+    const initialIsPro = Boolean(status?.isPro);
+    const initialExpiresAt = String(status?.user?.plan_expires_at || "");
+
+    const liveBar = el("div", "kmx-qr-live-bar");
+    const liveDot = el("span", "kmx-qr-live-dot");
+    const liveText = el(
+      "span",
+      "kmx-qr-live-text",
+      initialIsPro
+        ? "Đang lắng nghe giao dịch VietQR — tự động gia hạn ngay khi nhận chuyển khoản..."
+        : "Đang chờ thanh toán VietQR — tự động nâng cấp Karamax Pro ngay khi chuyển khoản thành công..."
+    );
+    liveBar.appendChild(liveDot);
+    liveBar.appendChild(liveText);
+    foot.appendChild(liveBar);
+
+    let stopped = false;
+    let inFlight = false;
+    let pollTimer = null;
+    let autoCloseTimer = null;
+
+    const handleUpgraded = (nextStatus) => {
+      stopAutoPoll();
+      liveBar.classList.add("is-success");
+      const expStr = nextStatus?.user?.plan_expires_at
+        ? new Date(nextStatus.user.plan_expires_at).toLocaleDateString("vi-VN")
+        : "";
+      liveText.textContent = initialIsPro
+        ? `✓ Đã nhận thanh toán VietQR — Gia hạn Karamax Pro thành công${expStr ? ` (đến ${expStr})` : ""}!`
+        : `✓ Đã nhận thanh toán VietQR — Kích hoạt Karamax Pro thành công${expStr ? ` (đến ${expStr})` : ""}!`;
+      if (backBtn) {
+        backBtn.textContent = "Bắt đầu dùng Karamax Pro";
+        backBtn.classList.add("kmx-ap-btn-primary");
       }
-    });
-    foot.appendChild(refreshBtn);
+      autoCloseTimer = window.setTimeout(() => {
+        if (backdrop.isConnected) onClose();
+      }, 1800);
+    };
+
+    const runSilentCheck = async () => {
+      if (stopped || inFlight || !backdrop.isConnected) return;
+      inFlight = true;
+      try {
+        const r = await actions.refreshAccount({ silent: true });
+        if (stopped || !backdrop.isConnected) return;
+        const upgradedFromFree = !initialIsPro && Boolean(r?.isPro);
+        const renewedExpiry =
+          initialIsPro &&
+          Boolean(r?.isPro) &&
+          String(r?.user?.plan_expires_at || "") !== "" &&
+          String(r?.user?.plan_expires_at || "") !== initialExpiresAt;
+        if (upgradedFromFree || renewedExpiry) {
+          handleUpgraded(r);
+        }
+      } catch {
+        // transient network error; next interval retries automatically
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const onWindowFocus = () => {
+      void runSilentCheck();
+    };
+    window.addEventListener("focus", onWindowFocus);
+    pollTimer = window.setInterval(() => {
+      void runSilentCheck();
+    }, 3000);
+
+    stopAutoPoll = () => {
+      stopped = true;
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      if (autoCloseTimer) {
+        clearTimeout(autoCloseTimer);
+        autoCloseTimer = null;
+      }
+      window.removeEventListener("focus", onWindowFocus);
+    };
   } else {
     const loginBtn = el("button", "kmx-ap-btn kmx-ap-btn-primary kmx-ap-btn-lg", "Đăng nhập tài khoản để nâng cấp Karamax Pro");
     loginBtn.type = "button";
@@ -316,14 +386,19 @@ export function renderPaywallModal({ status, gateInfo, onClose, onStripFreeExpor
   }
 
   const footRow = el("div", "kmx-ap-foot-row");
-  const backBtn = el("button", "kmx-ap-btn", "Quay lại chỉnh sửa");
+  backBtn = el("button", "kmx-ap-btn", "Quay lại chỉnh sửa");
   backBtn.type = "button";
   backBtn.addEventListener("click", onClose);
   footRow.appendChild(backBtn);
   foot.appendChild(footRow);
   modal.appendChild(foot);
 
-  return { backdrop, cleanup: onClose };
+  const safeClose = () => {
+    stopAutoPoll();
+    onClose();
+  };
+
+  return { backdrop, cleanup: safeClose, onCleanup: stopAutoPoll };
 }
 
 export async function runStrippedFreeVideoExport({ useStudioStore, apiJson, setBanner, openPaywallForGate }) {
