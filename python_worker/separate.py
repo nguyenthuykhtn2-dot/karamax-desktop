@@ -1062,7 +1062,20 @@ def main() -> int:
         emit_result(True, data=data)
         return 0
     except Exception as exc:
-        emit_result(False, error=str(exc))
+        import traceback
+
+        tb_str = ""
+        try:
+            frames = traceback.extract_tb(exc.__traceback__)
+            if frames:
+                last_f = frames[-1]
+                tb_str = f" ({Path(last_f.filename).name}:{last_f.lineno})"
+            if isinstance(exc, SyntaxError) and getattr(exc, "filename", None):
+                tb_str = f" ({exc.filename}:{exc.lineno or 0})"
+            traceback.print_exc(file=sys.stderr)
+        except Exception:
+            pass
+        emit_result(False, error=f"{exc}{tb_str}")
         return 1
 
 

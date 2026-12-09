@@ -93,10 +93,12 @@ def bootstrap_runtime_paths() -> Path:
     ordered = sorted(merged, key=_site_package_priority)
 
     managed_norms = {os.path.normcase(os.path.abspath(p)) for p in ordered}
+    roaming_py = os.path.normcase(os.path.abspath(os.path.join(os.environ.get("APPDATA") or "", "Python"))) if os.environ.get("APPDATA") else ""
     sys.path[:] = [
         entry
         for entry in sys.path
         if os.path.normcase(os.path.abspath(entry or ".")) not in managed_norms
+        and not (roaming_py and os.path.normcase(os.path.abspath(entry or ".")).startswith(roaming_py))
     ]
     for sp in reversed(ordered):
         sys.path.insert(0, sp)

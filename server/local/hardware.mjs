@@ -72,11 +72,16 @@ function buildPythonWorkerEnv(projectRoot) {
       return false;
     }
   });
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.PYTHONPATH;
+  delete cleanEnv.PYTHONHOME;
+  delete cleanEnv.PYTHONSTARTUP;
   return {
-    ...process.env,
+    ...cleanEnv,
     KARASTUDIO_MODELS_DIR: sharedRoot,
     KARASTUDIO_PROJECT_ROOT: projectRoot,
     KARASTUDIO_EXTRA_SITE_PACKAGES: extraSitePackages.join(path2.delimiter),
+    PYTHONNOUSERSITE: "1",
     PYTHONIOENCODING: "utf-8",
     PYTHONUTF8: "1"
   };

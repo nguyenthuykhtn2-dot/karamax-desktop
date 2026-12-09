@@ -51,7 +51,7 @@ export function createRuntimeRouter(ctx) {
   router.post("/api/runtime/download", async (req, res) => {
     try {
       const packId = String(req.body?.packId || "default_cpu").trim();
-      if (!["default_cpu", "rtx_roformer"].includes(packId)) {
+      if (!["default_cpu", "rtx_roformer", "multilingual_turbo"].includes(packId)) {
         return res.status(400).json({ ok: false, error: `Gói runtime không hợp lệ: ${packId}` });
       }
       const result = await manager.startPackDownload(packId);

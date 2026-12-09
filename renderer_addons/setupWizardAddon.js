@@ -1,16 +1,32 @@
-// Karamax Phase 6 First-Run Setup Wizard & Resumable Runtime Manager Addon
+// Karamax Phase 6 Setup Wizard & Compact Local Runtime Manager Addon
 // - Pure DOM outside #root; completely detached when closed so Space playback always works.
 // - Auto-opens ONLY on clean machines where /api/runtime/status returns needsFirstRunSetup === true.
-// - Can be opened manually anytime via window.__karamaxSetupWizard.open() or Account modal.
+// - Supports all 3 packs: default_cpu, rtx_roformer, and multilingual_turbo.
 
 const API_BASE = "http://127.0.0.1:3008";
 const DISMISS_SESSION_KEY = "kmx_setup_wizard_dismissed_v1";
+
+const COMPACT_PACK_COPY = {
+  default_cpu: {
+    title: "Gói Mặc định (CPU / DirectML)",
+    subtitle: "FFmpeg, Python 3.11, DirectML (Intel/AMD) & 3 model UVR-MDX"
+  },
+  rtx_roformer: {
+    title: "Gói Nâng cao GPU NVIDIA",
+    subtitle: "PyTorch + ONNX CUDA & Mel-Band RoFormer 11.43 dB (GPU ≥ 6 GB)"
+  },
+  multilingual_turbo: {
+    title: "Gói AI Đa Ngữ Offline",
+    subtitle: "Faster-Whisper Large-v3-Turbo nhận diện 99 ngôn ngữ nhạc ngoại"
+  }
+};
 
 let activeBackdrop = null;
 let pollTimer = null;
 let selectedPackId = "default_cpu";
 let lastPayload = null;
 let uiRefs = null;
+let inlineErrorMsg = "";
 
 function el(tag, className = "", text = "") {
   const node = document.createElement(tag);
@@ -36,6 +52,32 @@ function fmtEta(sec) {
     return `còn ~${m}p ${rem}s`;
   }
   return `còn ~${s}s`;
+}
+
+function compactCpuName(raw) {
+  return String(raw || "PC")
+    .replace(/^\d+th\s+Gen\s+/i, "")
+    .replace(/\bIntel\(R\)\s+Core\(TM\)\s+/i, "Intel ")
+    .replace(/\bAMD\s+Ryzen\s+/i, "Ryzen ")
+    .replace(/\s+\d+-Core\s+Processor$/i, "")
+    .replace(/\s+CPU\s+@.*$/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function compactGpuName(raw) {
+  return String(raw || "")
+    .replace(/^NVIDIA\s+GeForce\s+/i, "NVIDIA ")
+    .replace(/^AMD\s+Radeon\(TM\)\s+/i, "AMD ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function isPackInstalled(packId, st) {
+  if (packId === "default_cpu") return Boolean(st.defaultCpuReady);
+  if (packId === "rtx_roformer") return Boolean(st.rtxRoformerReady);
+  if (packId === "multilingual_turbo") return Boolean(st.multilingualTurboReady);
+  return false;
 }
 
 async function apiJson(endpoint, opts = {}) {
@@ -64,6 +106,7 @@ function startPolling() {
 
 function closeWizard({ markDismissed = false } = {}) {
   stopPolling();
+  inlineErrorMsg = "";
   if (markDismissed) {
     try {
       window.sessionStorage.setItem(DISMISS_SESSION_KEY, "1");
@@ -99,34 +142,36 @@ function renderStatusIntoModal(payload) {
 
   // Header badge
   if (st.coreReady) {
-    uiRefs.badge.textContent = st.rtxRoformerReady ? "RTX STUDIO SẴN SÀNG" : "SẴN SÀNG";
+    uiRefs.badge.textContent = st.rtxRoformerReady ? "RTX SẴN SÀNG" : "SẴN SÀNG";
     uiRefs.badge.className = "kmx-sw-badge is-ok";
   } else {
-    uiRefs.badge.textContent = "CHƯA CÀI RUNTIME";
+    uiRefs.badge.textContent = "CHƯA CÀI";
     uiRefs.badge.className = "kmx-sw-badge is-accent";
   }
 
-  // Hardware strip
-  const gpuTxt = hw.hasNvidiaGpu ? `${hw.gpuName} (${hw.vramGb} GB VRAM)` : "CPU / GPU tích hợp";
-  uiRefs.hwSummary.textContent = `${hw.cpuModel || "PC"} · ${hw.ramGb || 0} GB RAM · ${gpuTxt}`;
-  uiRefs.hwPath.textContent = `Thư mục lưu model: ${st.modelsRoot || "%LOCALAPPDATA%\\KaraStudioAI\\models"}`;
+  // Single-line compact hardware strip (raw model path moved to tooltip)
+  const gpuTxt = hw.hasNvidiaGpu ? `${compactGpuName(hw.gpuName)} (${hw.vramGb} GB)` : "CPU / GPU tích hợp";
+  const ramTxt = hw.ramGb ? `${Math.round(hw.ramGb)} GB RAM` : "";
+  uiRefs.hwSummary.textContent = [gpuTxt, ramTxt, compactCpuName(hw.cpuModel)].filter(Boolean).join(" · ");
+  uiRefs.hwSummary.title = st.modelsRoot ? `Thư mục lưu runtime: ${st.modelsRoot}` : "";
 
   // VC++ Redist alert
   if (st.vcRedist && !st.vcRedist.installed) {
     uiRefs.vcAlert.style.display = "flex";
-    uiRefs.vcText.textContent = `Thiếu Microsoft Visual C++ 2015-2022 (${(st.vcRedist.missingDlls || []).join(", ")}). Cần cài trước khi tách nhạc AI.`;
+    uiRefs.vcText.textContent = `Thiếu Microsoft Visual C++ 2015–2022 (${(st.vcRedist.missingDlls || []).join(", ")}).`;
     uiRefs.vcBtn.onclick = () => openExternalUrl(st.vcRedist.downloadUrl);
   } else {
     uiRefs.vcAlert.style.display = "none";
   }
 
-  // Component readiness pills
+  // Compact single-row readiness pills (includes Multilingual!)
   uiRefs.pills.innerHTML = "";
   const pillItems = [
     { label: "FFmpeg", ready: Boolean(comps.ffmpeg?.ready) },
-    { label: "Python 3.11", ready: Boolean(comps.python?.ready) },
-    { label: "UVR-MDX (3 models)", ready: Boolean(comps.uvrInstHq3?.ready && comps.uvrVocFt?.ready && comps.uvrReverbHq?.ready) },
-    { label: "RTX RoFormer GPU", ready: Boolean(comps.pytorchCuda?.ready && comps.roformerCkpt?.ready) }
+    { label: "Python", ready: Boolean(comps.python?.ready) },
+    { label: "UVR-MDX", ready: Boolean(comps.uvrInstHq3?.ready && comps.uvrVocFt?.ready && comps.uvrReverbHq?.ready) },
+    { label: "GPU RTX", ready: Boolean(comps.pytorchCuda?.ready && comps.roformerCkpt?.ready) },
+    { label: "Đa ngữ", ready: Boolean(comps.multilingualTurbo?.ready || st.multilingualTurboReady) }
   ];
   for (const item of pillItems) {
     const p = el("span", `kmx-sw-pill ${item.ready ? "is-ready" : ""}`);
@@ -138,62 +183,54 @@ function renderStatusIntoModal(payload) {
   // Pack selection cards
   uiRefs.packsWrap.innerHTML = "";
   const fallbackPacks = packs.length > 0 ? packs : [
-    {
-      id: "default_cpu",
-      title: "Gói Mặc định (CPU / DirectML — Mọi máy tính)",
-      subtitle: "Gồm FFmpeg, Python 3.11 ONNX Runtime và 3 model tách nhạc UVR-MDX-NET",
-      totalSizeMb: 480,
-      requiresNvidia: false
-    },
-    {
-      id: "rtx_roformer",
-      title: "Gói Nâng cao GPU NVIDIA RTX (Studio SOTA)",
-      subtitle: "Bổ sung PyTorch CUDA + Mel-Band RoFormer 11.43 dB (tách vocal siêu sạch cho RTX >= 6GB)",
-      totalSizeMb: 3500,
-      requiresNvidia: true,
-      minVramGb: 6
-    }
+    { id: "default_cpu", totalSizeMb: 461, requiresNvidia: false },
+    { id: "rtx_roformer", totalSizeMb: 4039, requiresNvidia: true, minVramGb: 6 },
+    { id: "multilingual_turbo", totalSizeMb: 1573, requiresNvidia: false }
   ];
 
   for (const pack of fallbackPacks) {
+    const copy = COMPACT_PACK_COPY[pack.id] || { title: pack.title || pack.id, subtitle: pack.subtitle || "" };
+    const installed = isPackInstalled(pack.id, st);
     const card = el("button", `kmx-sw-pack ${selectedPackId === pack.id ? "is-selected" : ""}`);
     card.type = "button";
     card.disabled = isBusy;
     card.addEventListener("click", () => {
       if (isBusy) return;
       selectedPackId = pack.id;
+      inlineErrorMsg = "";
       renderStatusIntoModal(lastPayload);
     });
 
     const top = el("div", "kmx-sw-pack-top");
-    const nameWrap = el("span", "kmx-sw-pack-name", pack.title);
-    if (st.recommendedPackId === pack.id) {
+    const nameWrap = el("span", "kmx-sw-pack-name", copy.title);
+    if (st.recommendedPackId === pack.id && !installed) {
       nameWrap.appendChild(el("span", "kmx-sw-badge is-accent", "KHUYÊN DÙNG"));
     }
-    if ((pack.id === "default_cpu" && st.defaultCpuReady) || (pack.id === "rtx_roformer" && st.rtxRoformerReady)) {
+    if (installed) {
       nameWrap.appendChild(el("span", "kmx-sw-badge is-ok", "ĐÃ CÀI"));
     }
     const sizeLabel = pack.totalSizeMb >= 1000
       ? `~${(pack.totalSizeMb / 1000).toFixed(1)} GB`
       : `~${pack.totalSizeMb} MB`;
     top.appendChild(nameWrap);
-    top.appendChild(el("span", "kmx-sw-mono", sizeLabel));
+    top.appendChild(el("span", "kmx-sw-mono kmx-sw-size", sizeLabel));
     card.appendChild(top);
-    card.appendChild(el("div", "kmx-sw-pack-sub", pack.subtitle || ""));
+    card.appendChild(el("div", "kmx-sw-pack-sub", copy.subtitle));
 
     if (pack.requiresNvidia && !hw.hasNvidiaGpu) {
-      card.appendChild(el("div", "kmx-sw-muted", "Lưu ý: Máy hiện không phát hiện card NVIDIA RTX — nên chọn Gói Mặc định CPU."));
+      card.appendChild(el("div", "kmx-sw-muted", "Máy không có GPU NVIDIA — nên chọn Gói Mặc định."));
     }
     uiRefs.packsWrap.appendChild(card);
   }
 
-  // Progress / feedback box
-  const showProgress = isBusy || isPaused || dl.state === "completed" || dl.state === "error";
+  // Progress bar: show ONLY while actively downloading/paused, or for error on the active pack
+  const samePackDl = !dl.packId || dl.packId === selectedPackId;
+  const showProgress = isBusy || isPaused || (dl.state === "error" && samePackDl && Number(dl.totalBytes) > 0);
   uiRefs.progressBox.style.display = showProgress ? "flex" : "none";
   if (showProgress) {
     const pct = Math.max(0, Math.min(100, Number(dl.percent) || 0));
     uiRefs.barFill.style.width = `${pct}%`;
-    uiRefs.barFill.className = `kmx-sw-bar-fill ${dl.state === "completed" ? "is-ok" : isPaused ? "is-warn" : ""}`;
+    uiRefs.barFill.className = `kmx-sw-bar-fill ${isPaused ? "is-warn" : ""}`;
 
     const stepStr = dl.totalFiles > 0 ? `[${dl.fileIndex}/${dl.totalFiles}] ` : "";
     uiRefs.progressTitle.textContent = `${stepStr}${dl.message || dl.currentFileLabel || "Đang xử lý..."}`;
@@ -203,21 +240,28 @@ function renderStatusIntoModal(payload) {
     uiRefs.progressMeta.textContent = [bytesTxt, `${pct}%`, speedTxt, etaTxt].filter(Boolean).join(" · ");
   }
 
-  if (dl.state === "error" && dl.error) {
+  // Single unified feedback banner (never duplicates the progress box on completion)
+  const errToShow = inlineErrorMsg || (dl.state === "error" && samePackDl ? dl.error : "");
+  if (errToShow) {
     uiRefs.feedback.style.display = "flex";
     uiRefs.feedback.className = "kmx-sw-alert is-err";
-    uiRefs.feedback.textContent = dl.error;
-  } else if (dl.state === "completed") {
+    uiRefs.feedback.textContent = errToShow;
+  } else if (dl.state === "completed" && samePackDl && !isBusy) {
     uiRefs.feedback.style.display = "flex";
     uiRefs.feedback.className = "kmx-sw-alert is-ok";
-    uiRefs.feedback.textContent = "Đã cài đặt & kiểm tra toàn vẹn SHA-256 thành công. Bạn có thể tách nhạc ngay bây giờ!";
+    uiRefs.feedback.textContent = "Đã cài đặt & xác thực SHA-256 hoàn tất. Karamax đã sẵn sàng sử dụng!";
   } else {
     uiRefs.feedback.style.display = "none";
   }
 
   // Footer action buttons
+  const selectedInstalled = isPackInstalled(selectedPackId, st);
   uiRefs.primaryBtn.style.display = isBusy ? "none" : "inline-flex";
-  uiRefs.primaryBtn.textContent = isPaused ? "Tiếp tục tải" : (st.coreReady ? "Tải / Bổ sung gói đã chọn" : "Tải & Cài đặt ngay");
+  uiRefs.primaryBtn.textContent = isPaused
+    ? "Tiếp tục tải"
+    : selectedInstalled
+      ? "Kiểm tra / Tải bổ sung"
+      : "Tải & Cài gói đã chọn";
   uiRefs.pauseBtn.style.display = isBusy && dl.state === "downloading" ? "inline-flex" : "none";
   uiRefs.cancelBtn.style.display = isBusy || isPaused ? "inline-flex" : "none";
   uiRefs.verifyBtn.disabled = isBusy;
@@ -244,6 +288,7 @@ async function openWizard() {
     return;
   }
 
+  inlineErrorMsg = "";
   const backdrop = el("div", "kmx-sw-backdrop");
   backdrop.setAttribute("role", "dialog");
   backdrop.setAttribute("aria-modal", "true");
@@ -253,7 +298,7 @@ async function openWizard() {
 
   const modal = el("div", "kmx-sw-modal");
   const head = el("div", "kmx-sw-head");
-  const titleWrap = el("div", "kmx-sw-title", "Cài đặt Gói Tách Nhạc Local (First-Run)");
+  const titleWrap = el("div", "kmx-sw-title", "Gói Tách Nhạc & AI Local");
   const badge = el("span", "kmx-sw-badge", "ĐANG KIỂM TRA...");
   titleWrap.appendChild(badge);
   const closeBtn = el("button", "kmx-sw-close", "×");
@@ -265,23 +310,13 @@ async function openWizard() {
   modal.appendChild(head);
 
   const body = el("div", "kmx-sw-body");
-  body.appendChild(
-    el(
-      "p",
-      "kmx-sw-intro",
-      "Karamax tách nhạc nền ngay trên máy tính của bạn (miễn phí, không giới hạn). Tải gói runtime 1 lần duy nhất — hỗ trợ tạm dừng / tiếp tục và kiểm tra mã SHA-256 tự động."
-    )
-  );
 
   const hwBox = el("div", "kmx-sw-hw");
-  const hwSummary = el("div", "kmx-sw-mono", "Đang quét cấu hình phần cứng...");
-  const hwPath = el("div", "kmx-sw-muted", "");
+  const hwSummary = el("div", "kmx-sw-mono kmx-sw-hw-line", "Đang quét phần cứng...");
   hwBox.appendChild(hwSummary);
-  hwBox.appendChild(hwPath);
-  body.appendChild(hwBox);
-
   const pills = el("div", "kmx-sw-pills");
-  body.appendChild(pills);
+  hwBox.appendChild(pills);
+  body.appendChild(hwBox);
 
   const vcAlert = el("div", "kmx-sw-alert is-warn");
   vcAlert.style.display = "none";
@@ -297,7 +332,7 @@ async function openWizard() {
 
   const progressBox = el("div", "kmx-sw-progress-box");
   progressBox.style.display = "none";
-  const progressTitle = el("div", "", "");
+  const progressTitle = el("div", "kmx-sw-prog-title", "");
   const barTrack = el("div", "kmx-sw-bar-track");
   const barFill = el("div", "kmx-sw-bar-fill");
   barTrack.appendChild(barFill);
@@ -317,13 +352,14 @@ async function openWizard() {
   verifyBtn.type = "button";
   verifyBtn.addEventListener("click", async () => {
     verifyBtn.disabled = true;
+    inlineErrorMsg = "";
     await apiJson("/api/runtime/verify", { method: "POST" });
     await refreshAndPaint(true);
     verifyBtn.disabled = false;
   });
 
   const actions = el("div", "kmx-sw-actions");
-  const laterBtn = el("button", "kmx-sw-btn", "Để sau");
+  const laterBtn = el("button", "kmx-sw-btn", "Đóng");
   laterBtn.type = "button";
   laterBtn.addEventListener("click", () => closeWizard({ markDismissed: true }));
 
@@ -343,10 +379,11 @@ async function openWizard() {
     await refreshAndPaint(false);
   });
 
-  const primaryBtn = el("button", "kmx-sw-btn kmx-sw-btn-primary", "Tải & Cài đặt ngay");
+  const primaryBtn = el("button", "kmx-sw-btn kmx-sw-btn-primary", "Tải & Cài gói đã chọn");
   primaryBtn.type = "button";
   primaryBtn.addEventListener("click", async () => {
     primaryBtn.disabled = true;
+    inlineErrorMsg = "";
     const res = await apiJson("/api/runtime/download", {
       method: "POST",
       body: { packId: selectedPackId || "default_cpu" }
@@ -356,9 +393,8 @@ async function openWizard() {
       startPolling();
       await refreshAndPaint(false);
     } else {
-      feedback.style.display = "flex";
-      feedback.className = "kmx-sw-alert is-err";
-      feedback.textContent = res.data?.error || "Không thể bắt đầu tải gói runtime.";
+      inlineErrorMsg = res.data?.error || "Không thể bắt đầu tải gói runtime.";
+      renderStatusIntoModal(lastPayload);
     }
   });
 
@@ -376,7 +412,6 @@ async function openWizard() {
   uiRefs = {
     badge,
     hwSummary,
-    hwPath,
     pills,
     vcAlert,
     vcText,
