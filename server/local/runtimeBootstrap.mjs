@@ -277,14 +277,32 @@ export function createRuntimeBootstrapManager(ctx) {
             message: `Đang tải (${idx + 1}/${pendingFiles.length}): ${file.label}`
           });
 
-          const partPath = await downloadSingleFileResumable({
-            file,
-            downloadsDir,
-            baseDoneBytes: completedBytes,
-            totalPackBytes,
-            signal: activeController.signal
-          });
-          await installVerifiedFile(modelsRoot, file, partPath);
+          let shaRetries = 0;
+          while (true) {
+            const partPath = await downloadSingleFileResumable({
+              file,
+              downloadsDir,
+              baseDoneBytes: completedBytes,
+              totalPackBytes,
+              signal: activeController.signal
+            });
+            try {
+              await installVerifiedFile(modelsRoot, file, partPath);
+              break;
+            } catch (verErr) {
+              if (verErr?.code === "SHA256_MISMATCH" && shaRetries < 1 && !stopIntent) {
+                shaRetries++;
+                patchState({
+                  state: "downloading",
+                  speedBytesPerSec: 0,
+                  etaSec: null,
+                  message: `Tệp ${file.label} bị lỗi đường truyền — đang tự tải lại sạch từ đầu...`
+                });
+                continue;
+              }
+              throw verErr;
+            }
+          }
           completedBytes += Number(file.sizeBytes) || 0;
         }
 

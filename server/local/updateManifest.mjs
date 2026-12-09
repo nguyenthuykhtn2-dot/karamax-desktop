@@ -219,12 +219,21 @@ export async function downloadResumableToPart({
         throw httpErr;
       }
 
-      const isPartial = status === 206 && existingBytes > 0;
+      const crHeader = String(res.headers["content-range"] || "");
+      const crMatch = crHeader.match(/^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i);
+      const crStart = crMatch ? Number(crMatch[1]) : -1;
+      const crTotal = crMatch && crMatch[3] !== "*" ? Number(crMatch[3]) : 0;
+      const isPartial = status === 206 && existingBytes > 0 && (crStart === existingBytes || !crMatch);
+      if (status === 206 && existingBytes > 0 && crMatch && crStart !== existingBytes) {
+        // Server returned a mismatched Range start offset — discard stale .part and restart cleanly from 0
+        res.resume();
+        try { fs.unlinkSync(partPath); } catch {}
+        continue;
+      }
       const startOffset = isPartial ? existingBytes : 0;
       const contentLen = Number(res.headers["content-length"] || "0") || 0;
-      const cr = String(res.headers["content-range"] || "").match(/\/(\d+)$/);
-      const totalBytes = cr
-        ? Number(cr[1])
+      const totalBytes = crTotal > 0
+        ? crTotal
         : contentLen > 0
           ? startOffset + contentLen
           : knownTotalBytes;
@@ -262,20 +271,36 @@ export async function downloadResumableToPart({
           signal?.removeEventListener?.("abort", onAbort);
         };
 
+        const closeOutThen = (cb) => {
+          if (out.closed || out.destroyed) return cb();
+          let doneClose = false;
+          const finish = () => {
+            if (doneClose) return;
+            doneClose = true;
+            cb();
+          };
+          out.once("close", finish);
+          try {
+            out.end();
+          } catch {
+            finish();
+          }
+        };
+
         const finishErr = (err) => {
           if (settled) return;
           settled = true;
           cleanup();
           try { res.destroy(); } catch {}
           try { req.destroy(); } catch {}
-          out.end(() => reject(err));
+          closeOutThen(() => reject(err));
         };
 
         const finishOk = () => {
           if (settled) return;
           settled = true;
           cleanup();
-          out.end((endErr) => (endErr ? reject(endErr) : resolve()));
+          closeOutThen(() => resolve());
         };
 
         const onAbort = () => finishErr(createAbortError());
@@ -298,6 +323,7 @@ export async function downloadResumableToPart({
         });
 
         res.on("data", (chunk) => {
+          if (settled) return;
           armStallWatchdog();
           written += chunk.length;
           if (!out.write(chunk)) {
