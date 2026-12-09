@@ -72,7 +72,7 @@ export function createAutoUpdater(ctx) {
     if (!baseUrl) return "";
 
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 3500);
+    const timer = setTimeout(() => ctrl.abort(), 8000);
     try {
       const res = await fetch(`${baseUrl.replace(/\/+$/, "")}/v1/meta`, {
         headers: { Accept: "application/json" },
@@ -112,7 +112,7 @@ export function createAutoUpdater(ctx) {
 
     const trustedPubKey = await resolveTrustedPublicKey(baseUrl, opts.publicKeyOverride || "");
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), Number(opts.timeoutMs) || 5000);
+    const timer = setTimeout(() => ctrl.abort(), Number(opts.timeoutMs) || 10000);
     try {
       const res = await fetch(manifestUrl, {
         headers: { Accept: "application/json", "X-Karamax-Version": currentVersion },
@@ -264,9 +264,18 @@ export function createAutoUpdater(ctx) {
           url: inst.url,
           partPath,
           fallbackSize: inst.sizeBytes,
-          userAgent: `KaramaxDesktop/${ctx.appVersion || "1.4.0"}`,
+          label: fileName,
+          userAgent: `KaramaxDesktop/${ctx.appVersion || "1.5.0"}`,
           signal: activeController.signal,
-          onProgress: (p) => patchDownload({ ...p, message: `Đang tải ${fileName}...` })
+          onProgress: (p) => patchDownload({ ...p, message: `Đang tải ${fileName}...` }),
+          onRetry: (info) => {
+            const savedMb = (info.downloadedBytes / 1048576).toFixed(1);
+            patchDownload({
+              speedBytesPerSec: 0,
+              etaSec: null,
+              message: `Mạng chập chờn — tự động nối tiếp ${fileName} từ ${savedMb} MB (IPv4, lần ${info.attempt})...`
+            });
+          }
         });
 
         patchDownload({

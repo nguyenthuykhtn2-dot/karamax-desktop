@@ -1,7 +1,7 @@
 {
   "name": "karamax",
   "productName": "Karamax",
-  "version": "1.5.30",
+  "version": "1.5.31",
   "description": "Karamax — AI Karaoke Video Workstation & Batch Auto-Pilot",
   "main": "./out/main/index.js",
   "author": "Karamax",

@@ -619,6 +619,7 @@ def build_dry_vocal_stem(
     allow_download: bool = True,
     vocal_engine: str = "auto",
     stage1_is_roformer: bool = False,
+    stage1_device: str = "",
     roformer_cache: Optional[Dict[str, Any]] = None,
     mdx_cache: Optional[Dict[str, Any]] = None,
     roformer_max_cache: int = 2,
@@ -638,6 +639,16 @@ def build_dry_vocal_stem(
     pre_dereverb_vocals = stage1_vocals
     use_roformer = _should_use_roformer(vocal_engine)
     used_neural_dereverb = False
+    # Fast-CPU optimization: when Stage 1 ran on pure CPU (no CUDA/DirectML GPU), running two more
+    # full ONNX passes (Voc_FT + Reverb_HQ) triples separation time (3-5 min on long remixes).
+    # Reuse Stage-1 vocals + fast Mid-Side Spectral De-Reverb DSP (0.4s) for ~3x faster CPU stems.
+    cpu_fast_stage2 = (
+        (stage1_device == "cpu")
+        and (not use_roformer)
+        and (os.environ.get("KARAMAX_CPU_FULL_STAGE2", "0").strip().lower() not in ("1", "true", "yes"))
+    )
+    if cpu_fast_stage2:
+        tags.append("cpu_fast_stage2")
 
     if use_roformer:
         try:
@@ -674,7 +685,7 @@ def build_dry_vocal_stem(
             emit_progress(pct_start + 1, f"RoFormer Vocal fallback -> UVR-MDX ({rf_err})")
 
     # Fallback / MDX Step 2A: Direct Lead Vocal Extraction (Voc_FT) when RoFormer vocal didn't run
-    if not used_neural_dereverb and source_mix is not None and not stage1_is_roformer and not any("roformer_voc" in t for t in tags):
+    if not cpu_fast_stage2 and not used_neural_dereverb and source_mix is not None and not stage1_is_roformer and not any("roformer_voc" in t for t in tags):
         voc_ft_path = resolve_uvr_model_path(
             project_root, "voc_ft", allow_download=allow_download, progress_pct=pct_start
         )
@@ -697,7 +708,7 @@ def build_dry_vocal_stem(
                 tags.append("voc_stage1_fallback")
 
     # Fallback / MDX Step 2B: Neural De-Reverb (Reverb_HQ_By_FoxJoy)
-    if not used_neural_dereverb:
+    if not cpu_fast_stage2 and not used_neural_dereverb:
         reverb_pct_start = pct_start + (pct_end - pct_start) // 2 if source_mix is not None else pct_start
         reverb_path = resolve_uvr_model_path(
             project_root, "reverb_hq", allow_download=allow_download, progress_pct=reverb_pct_start
@@ -768,6 +779,7 @@ def separate_with_onnx_mdx(
     stage1_end = 58 if (enable_dry_vocal and dry_vocal_path is not None) else 92
     use_roformer = _should_use_roformer(vocal_engine)
     stage1_is_roformer = False
+    stage1_device = ""
     engine_tag = ""
     vocals: Optional[np.ndarray] = None
     instrumental: Optional[np.ndarray] = None
@@ -800,6 +812,7 @@ def separate_with_onnx_mdx(
                 )
                 instrumental = np.clip(mix - vocals, -1.0, 1.0).astype(np.float32)
                 stage1_is_roformer = True
+                stage1_device = dev
                 engine_tag = f"mel_band_roformer_viperx_1143_{dev}"
         except Exception as rf_err:
             emit_progress(16, f"RoFormer Vocal fallback -> UVR-MDX-NET ({rf_err})")
@@ -820,6 +833,7 @@ def separate_with_onnx_mdx(
             session_cache=mdx_cache,
         )
         vocals = np.clip(mix - instrumental, -1.0, 1.0).astype(np.float32)
+        stage1_device = device_tag
         engine_tag = f"uvr_mdx_net_inst_hq_3_{device_tag}"
 
     dry_engine_tag: Optional[str] = None
@@ -834,6 +848,7 @@ def separate_with_onnx_mdx(
             allow_download=True,
             vocal_engine=vocal_engine,
             stage1_is_roformer=stage1_is_roformer,
+            stage1_device=stage1_device,
             roformer_cache=roformer_cache,
             mdx_cache=mdx_cache,
             roformer_max_cache=roformer_max_cache,

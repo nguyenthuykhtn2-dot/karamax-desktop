@@ -20,6 +20,7 @@ import {
   probeInstalledRuntime,
   safeResolveUnder
 } from "./runtimeProbe.mjs";
+import { downloadResumableToPart } from "./updateManifest.mjs";
 
 export { checkVcRuntimeInstalled, computeFileSha256, getFallbackRuntimeManifest, probeInstalledRuntime } from "./runtimeProbe.mjs";
 
@@ -64,7 +65,7 @@ export function createRuntimeBootstrapManager(ctx) {
     const baseUrl = ctx.accountStore?.getCloudApiUrl?.() || "";
     if (baseUrl) {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3500);
+      const timer = setTimeout(() => controller.abort(), 8000);
       try {
         const res = await fetch(`${baseUrl.replace(/\/+$/, "")}/v1/runtime/manifest`, {
           headers: { Accept: "application/json" },
@@ -123,99 +124,48 @@ export function createRuntimeBootstrapManager(ctx) {
     const partPath = path.join(downloadsDir, `${file.id}.part`);
     fs.mkdirSync(downloadsDir, { recursive: true });
 
-    let existingBytes = 0;
-    if (fs.existsSync(partPath)) {
-      try {
-        existingBytes = fs.statSync(partPath).size;
-      } catch {
-        existingBytes = 0;
+    const result = await downloadResumableToPart({
+      url: file.url,
+      partPath,
+      fallbackSize: Number(file.sizeBytes) || 0,
+      label: file.label,
+      userAgent: `KaramaxDesktop/${ctx.appVersion || "1.5"}`,
+      signal,
+      onProgress: (p) => {
+        const fileTotal = p.totalBytes || Number(file.sizeBytes) || 0;
+        const effectivePackTotal = Math.max(totalPackBytes, baseDoneBytes + fileTotal);
+        const totalDone = baseDoneBytes + p.downloadedBytes;
+        const remaining = Math.max(0, effectivePackTotal - totalDone);
+        const pct = effectivePackTotal > 0 ? Math.min(99, Math.round((totalDone / effectivePackTotal) * 100)) : p.percent;
+        patchState({
+          downloadedBytes: totalDone,
+          totalBytes: effectivePackTotal,
+          currentFileDownloaded: p.downloadedBytes,
+          currentFileTotal: fileTotal,
+          percent: pct,
+          speedBytesPerSec: p.speedBytesPerSec,
+          etaSec: p.speedBytesPerSec > 1024 ? Math.ceil(remaining / p.speedBytesPerSec) : null,
+          message: `Đang tải ${file.label}...`
+        });
+      },
+      onRetry: (info) => {
+        const savedMb = (info.downloadedBytes / 1048576).toFixed(1);
+        patchState({
+          speedBytesPerSec: 0,
+          etaSec: null,
+          message: `Kết nối mạng chập chờn — tự động nối tiếp ${file.label} từ ${savedMb} MB (IPv4, lần ${info.attempt})...`
+        });
       }
-    }
+    });
 
-    const headers = { "User-Agent": "KaramaxDesktop/1.3" };
-    if (existingBytes > 0) headers.Range = `bytes=${existingBytes}-`;
-
-    const res = await fetch(file.url, { headers, signal, redirect: "follow" });
-    if (res.status === 416 && existingBytes > 0) return partPath;
-    if (!res.ok && res.status !== 206) {
-      throw new Error(`HTTP ${res.status} khi tải ${file.label}`);
-    }
-
-    const isPartial = res.status === 206 && existingBytes > 0;
-    const startOffset = isPartial ? existingBytes : 0;
-    const contentLen = Number(res.headers.get("content-length") || "0") || 0;
-    const contentRange = String(res.headers.get("content-range") || "");
-    const rangeMatch = contentRange.match(/\/(\d+)$/);
-    const fileTotal = rangeMatch
-      ? Number(rangeMatch[1])
-      : contentLen > 0
-        ? startOffset + contentLen
-        : Number(file.sizeBytes) || 0;
-
+    const fileTotal = result.totalBytes || Number(file.sizeBytes) || result.bytes;
     const effectivePackTotal = Math.max(totalPackBytes, baseDoneBytes + fileTotal);
-    const outStream = fs.createWriteStream(partPath, { flags: isPartial ? "a" : "w" });
-
-    let written = startOffset;
-    let speedAnchorTime = Date.now();
-    let speedAnchorBytes = written;
-    let smoothedSpeed = 0;
-
-    const reader = res.body?.getReader?.();
-    if (!reader) {
-      outStream.close();
-      throw new Error(`Response body stream unavailable for ${file.label}`);
-    }
-
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        const buf = Buffer.from(value);
-        if (!outStream.write(buf)) {
-          await new Promise((resolve) => outStream.once("drain", resolve));
-        }
-        written += buf.length;
-        const now = Date.now();
-        const dt = (now - speedAnchorTime) / 1000;
-        if (dt >= 0.2) {
-          const instSpeed = (written - speedAnchorBytes) / dt;
-          smoothedSpeed = smoothedSpeed > 0 ? smoothedSpeed * 0.65 + instSpeed * 0.35 : instSpeed;
-          speedAnchorTime = now;
-          speedAnchorBytes = written;
-          const totalDone = baseDoneBytes + written;
-          const remaining = Math.max(0, effectivePackTotal - totalDone);
-          const pct = effectivePackTotal > 0 ? Math.min(99, Math.round((totalDone / effectivePackTotal) * 100)) : 0;
-          patchState({
-            downloadedBytes: totalDone,
-            totalBytes: effectivePackTotal,
-            currentFileDownloaded: written,
-            currentFileTotal: fileTotal,
-            percent: pct,
-            speedBytesPerSec: Math.round(smoothedSpeed),
-            etaSec: smoothedSpeed > 1024 ? Math.ceil(remaining / smoothedSpeed) : null,
-            message: `Đang tải ${file.label}...`
-          });
-        }
-      }
-      await new Promise((resolve, reject) => {
-        outStream.end((err) => (err ? reject(err) : resolve()));
-      });
-    } catch (err) {
-      try {
-        await reader.cancel();
-      } catch {
-        // ignore
-      }
-      await new Promise((resolve) => outStream.end(() => resolve()));
-      throw err;
-    }
-
-    const finalDone = baseDoneBytes + written;
+    const finalDone = baseDoneBytes + result.bytes;
     patchState({
       downloadedBytes: finalDone,
       totalBytes: effectivePackTotal,
-      currentFileDownloaded: written,
-      currentFileTotal: fileTotal || written,
+      currentFileDownloaded: result.bytes,
+      currentFileTotal: fileTotal,
       percent: effectivePackTotal > 0 ? Math.min(99, Math.round((finalDone / effectivePackTotal) * 100)) : 99
     });
     return partPath;
@@ -268,7 +218,7 @@ export function createRuntimeBootstrapManager(ctx) {
     const modelsRoot = modelsRootOverride ? path.resolve(modelsRootOverride) : getSharedModelsRoot();
     fs.mkdirSync(modelsRoot, { recursive: true });
     const downloadsDir = path.join(modelsRoot, "_downloads");
-    const manifest = await fetchManifest({ manifestOverride });
+    const manifest = await fetchManifest({ force: !manifestOverride, manifestOverride });
     const { files } = resolvePackFiles(manifest, packId);
 
     const pendingFiles = files.filter((f) => !isFileAlreadyInstalled(modelsRoot, f));
