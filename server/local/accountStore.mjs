@@ -127,15 +127,27 @@ export function createAccountStore({ dataRoot, loadConfig }) {
   loadFromDisk();
 
   const isLoopbackUrl = (u) => /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(String(u || "").trim());
+  const isLegacySslipUrl = (u) => /^https?:\/\/161-248-146-167\.sslip\.io(?:\/|$)/i.test(String(u || "").trim());
 
   function getCloudApiUrl() {
     if (IS_COMMERCIAL_STORE) {
-      if (state.cloudApiUrl && !isLoopbackUrl(state.cloudApiUrl) && isAllowedCommercialApiUrl(state.cloudApiUrl)) {
+      const preferOfficialDomain = !isLegacySslipUrl(DEFAULT_COMMERCIAL_CLOUD_URL);
+      if (
+        state.cloudApiUrl &&
+        !isLoopbackUrl(state.cloudApiUrl) &&
+        !(preferOfficialDomain && isLegacySslipUrl(state.cloudApiUrl)) &&
+        isAllowedCommercialApiUrl(state.cloudApiUrl)
+      ) {
         return state.cloudApiUrl.replace(/\/+$/, "");
       }
       const cfg = typeof loadConfig === "function" ? loadConfig() : {};
       const cfgUrl = String(cfg?.cloudApiUrl || "").trim();
-      if (cfgUrl && !isLoopbackUrl(cfgUrl) && isAllowedCommercialApiUrl(cfgUrl)) {
+      if (
+        cfgUrl &&
+        !isLoopbackUrl(cfgUrl) &&
+        !(preferOfficialDomain && isLegacySslipUrl(cfgUrl)) &&
+        isAllowedCommercialApiUrl(cfgUrl)
+      ) {
         return cfgUrl.replace(/\/+$/, "");
       }
       return DEFAULT_COMMERCIAL_CLOUD_URL.replace(/\/+$/, "");

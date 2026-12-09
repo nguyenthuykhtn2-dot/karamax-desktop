@@ -125,7 +125,7 @@ async function run() {
   const pkg = JSON.parse(fs.readFileSync(path.join(APP_ROOT, "package.json"), "utf8"));
   const version = readArg("--version=", pkg.version || "1.4.0");
   const minClientVersion = readArg("--min-version=", process.env.MIN_CLIENT_VERSION || "1.0.1");
-  const cdnBase = readArg("--cdn-base=", process.env.RELEASE_CDN_BASE_URL || "https://cdn.karamax.vn/releases").replace(/\/+$/, "");
+  const cdnBase = readArg("--cdn-base=", process.env.RELEASE_CDN_BASE_URL || "https://api.karamax.vn/releases").replace(/\/+$/, "");
   const stagingDir = path.resolve(readArg("--staging=", DEFAULT_STAGING));
   const outDir = path.resolve(readArg("--out-dir=", DEFAULT_OUT_DIR));
   const skipBuild = hasFlag("--skip-build");
@@ -139,7 +139,7 @@ async function run() {
       try {
         cloudUrlArg = new URL(cdnBase).origin;
       } catch {
-        cloudUrlArg = "https://161-248-146-167.sslip.io";
+        cloudUrlArg = "https://api.karamax.vn";
       }
     }
     runNodeScript("build-server.mjs", ["--target=dev"]);

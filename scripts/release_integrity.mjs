@@ -56,7 +56,8 @@ export function resolveCommercialSigningMaterial({ args = [], defaultCloudEnvPat
   }
   const publicKeyPem = crypto.createPublicKey(privObj).export({ type: "spki", format: "pem" }).toString("utf8").trim();
 
-  const PRODUCTION_FALLBACK_URL = "https://161-248-146-167.sslip.io";
+  const PRODUCTION_FALLBACK_URL = "https://api.karamax.vn";
+  const LEGACY_VPS_URL = "https://161-248-146-167.sslip.io";
   const isLoopbackUrl = (u) => /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(String(u || "").trim());
 
   const envPubUrlRaw = readEnvVarFromFile(defaultCloudEnvPath, "PUBLIC_BASE_URL");
@@ -64,7 +65,7 @@ export function resolveCommercialSigningMaterial({ args = [], defaultCloudEnvPat
   const explicitUrl = urlArg ? urlArg.slice("--cloud-url=".length).trim() : (process.env.KARAMAX_DEFAULT_API_URL || "").trim();
   const defaultApiUrl = (explicitUrl || safeEnvPubUrl || PRODUCTION_FALLBACK_URL).trim().replace(/\/+$/, "");
 
-  const origins = new Set(["https://api.karamax.vn", PRODUCTION_FALLBACK_URL]);
+  const origins = new Set([PRODUCTION_FALLBACK_URL, LEGACY_VPS_URL]);
   try {
     const parsedOrigin = new URL(defaultApiUrl).origin.toLowerCase();
     if (!isLoopbackUrl(parsedOrigin)) {

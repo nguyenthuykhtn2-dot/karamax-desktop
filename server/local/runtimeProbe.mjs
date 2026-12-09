@@ -13,7 +13,7 @@ import {
 } from "./hardware.mjs";
 
 const VC_REDIST_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe";
-const DEFAULT_CDN_BASE = "https://161-248-146-167.sslip.io/releases/runtime/v1";
+const DEFAULT_CDN_BASE = "https://api.karamax.vn/releases/runtime/v1";
 
 export function getFallbackRuntimeManifest() {
   return {
