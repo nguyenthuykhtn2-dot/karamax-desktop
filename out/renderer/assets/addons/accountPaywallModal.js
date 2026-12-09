@@ -14,6 +14,30 @@ function formatVnd(n) {
   return `${(Number(n) || 0).toLocaleString("vi-VN")} đ`;
 }
 
+function buildVietQrUrl(payment, { amount, orderCode }) {
+  const bankCode = String(payment?.bankCode || "").trim();
+  const bankAccount = String(payment?.bankAccount || "").trim();
+  if (!bankCode || !bankAccount) return "";
+  const tpl = String(payment?.qrTemplate || "compact2").trim() || "compact2";
+  const qs = new URLSearchParams();
+  if (Number(amount) > 0) qs.set("amount", String(Math.round(Number(amount))));
+  if (orderCode) qs.set("addInfo", String(orderCode));
+  if (payment?.accountName) qs.set("accountName", String(payment.accountName).trim());
+  return `https://img.vietqr.io/image/${encodeURIComponent(bankCode)}-${encodeURIComponent(bankAccount)}-${encodeURIComponent(tpl)}.png?${qs.toString()}`;
+}
+
+function makeCopyBtn(textToCopy, label = "Sao chép") {
+  const btn = el("button", "kmx-ap-btn kmx-ap-btn-sm", label);
+  btn.type = "button";
+  btn.addEventListener("click", () => {
+    const val = typeof textToCopy === "function" ? textToCopy() : textToCopy;
+    navigator.clipboard?.writeText(String(val || "")).catch(() => {});
+    btn.textContent = "Đã chép";
+    setTimeout(() => { btn.textContent = label; }, 1400);
+  });
+  return btn;
+}
+
 export function makeModalBackdrop(titleText, badgeText, onClose, wide = false) {
   const backdrop = el("div", "kmx-ap-backdrop");
   backdrop.setAttribute("role", "dialog");
@@ -100,36 +124,153 @@ export function renderPaywallModal({ status, gateInfo, onClose, onStripFreeExpor
   }
 
   const planSec = el("div", "kmx-ap-section");
-  planSec.appendChild(el("div", "kmx-ap-section-title", "Gói Karamax Pro — Không giới hạn số bài (Offline 7 ngày)"));
-  const grid = el("div", "kmx-ap-plans");
-  const mCard = el("div", "kmx-ap-plan-card");
-  mCard.appendChild(el("span", "kmx-ap-label", "Karamax Pro Tháng"));
-  mCard.appendChild(el("span", "kmx-ap-price", `${formatVnd(proPlan.priceMonthVnd || 99000)} / tháng`));
-  mCard.appendChild(el("span", "kmx-ap-sub", `Không giới hạn số bài · 3 tháng: ${formatVnd(proPlan.priceQuarterVnd || 249000)}`));
-  const yCard = el("div", "kmx-ap-plan-card is-highlight");
-  yCard.appendChild(el("span", "kmx-ap-label", "Karamax Pro Năm (Chỉ ~66k/tháng)"));
-  yCard.appendChild(el("span", "kmx-ap-price", `${formatVnd(proPlan.priceYearVnd || 790000)} / năm`));
-  yCard.appendChild(el("span", "kmx-ap-sub", "Xuất 4K 60fps sạch · Ưu tiên VIP · Canh nhịp CTC ±20ms"));
-  grid.appendChild(mCard);
-  grid.appendChild(yCard);
-  planSec.appendChild(grid);
+  planSec.appendChild(el("div", "kmx-ap-section-title", "Chọn gói Karamax Pro — Không giới hạn số bài (Offline 7 ngày)"));
 
-  if (authed && status.user?.shortOrderCode) {
-    const codeRow = el("div", "kmx-ap-row");
-    codeRow.appendChild(el("span", "kmx-ap-sub", "Nội dung chuyển khoản VietQR tự động:"));
-    const codeRight = el("div", "kmx-ap-row");
-    const codeTag = el("span", "kmx-acc-plan is-pro", status.user.shortOrderCode);
-    const copyBtn = el("button", "kmx-ap-btn kmx-ap-btn-sm", "Sao chép");
-    copyBtn.type = "button";
-    copyBtn.addEventListener("click", () => {
-      navigator.clipboard?.writeText(status.user.shortOrderCode).catch(() => {});
-      copyBtn.textContent = "Đã chép";
-      setTimeout(() => { copyBtn.textContent = "Sao chép"; }, 1400);
+  const planOptions = [
+    {
+      id: "month",
+      title: "1 Tháng",
+      price: Number(proPlan.priceMonthVnd) || 99000,
+      sub: "99k / tháng",
+      badge: ""
+    },
+    {
+      id: "quarter",
+      title: "3 Tháng",
+      price: Number(proPlan.priceQuarterVnd) || 249000,
+      sub: "~83k / tháng",
+      badge: "-16%"
+    },
+    {
+      id: "year",
+      title: "1 Năm",
+      price: Number(proPlan.priceYearVnd) || 790000,
+      sub: "~66k / tháng",
+      badge: "PHỔ BIẾN"
+    }
+  ];
+  let selectedPlan = planOptions[2];
+
+  const grid = el("div", "kmx-ap-plans is-three");
+  const cardNodes = new Map();
+  let updatePaymentView = () => {};
+
+  for (const opt of planOptions) {
+    const card = el("button", `kmx-ap-plan-card${opt.id === selectedPlan.id ? " is-selected" : ""}`);
+    card.type = "button";
+    card.dataset.planId = opt.id;
+    const topRow = el("div", "kmx-ap-plan-top");
+    topRow.appendChild(el("span", "kmx-ap-label", opt.title));
+    if (opt.badge) {
+      topRow.appendChild(el("span", `kmx-ap-plan-badge${opt.id === "year" ? " is-hot" : ""}`, opt.badge));
+    }
+    card.appendChild(topRow);
+    card.appendChild(el("span", "kmx-ap-price", formatVnd(opt.price)));
+    card.appendChild(el("span", "kmx-ap-plan-sub", opt.sub));
+    card.addEventListener("click", () => {
+      selectedPlan = opt;
+      for (const [id, node] of cardNodes.entries()) {
+        node.classList.toggle("is-selected", id === opt.id);
+      }
+      updatePaymentView();
     });
-    codeRight.appendChild(codeTag);
-    codeRight.appendChild(copyBtn);
-    codeRow.appendChild(codeRight);
-    planSec.appendChild(codeRow);
+    cardNodes.set(opt.id, card);
+    grid.appendChild(card);
+  }
+  planSec.appendChild(grid);
+  planSec.appendChild(
+    el("div", "kmx-ap-plan-perks", "Bao gồm: Xuất 4K 60fps sạch không hình mờ · Không giới hạn bài AI · Ưu tiên VIP · Lưu .ksproj & xuất CapCut/NLE")
+  );
+
+  const payment = status?.payment || {};
+  const orderCode = String(status?.user?.shortOrderCode || "").trim();
+  const hasVietQr = Boolean(payment.vietqrEnabled && payment.bankCode && payment.bankAccount);
+
+  if (authed && orderCode) {
+    const qrPanel = el("div", hasVietQr ? "kmx-qr-panel" : "kmx-qr-panel is-no-img");
+    let qrImg = null;
+    let qrStateEl = null;
+
+    if (hasVietQr) {
+      const qrBox = el("div", "kmx-qr-box");
+      qrImg = document.createElement("img");
+      qrImg.className = "kmx-qr-img";
+      qrImg.alt = "Mã VietQR nâng cấp Karamax Pro";
+      qrImg.decoding = "async";
+      qrStateEl = el("div", "kmx-qr-state", "Đang tạo mã VietQR...");
+      qrImg.addEventListener("load", () => {
+        qrStateEl.style.display = "none";
+        qrImg.style.opacity = "1";
+      });
+      qrImg.addEventListener("error", () => {
+        qrStateEl.textContent = "Không tải được ảnh QR. Vui lòng chuyển khoản theo thông tin bên cạnh.";
+        qrStateEl.style.display = "flex";
+        qrImg.style.opacity = "0";
+      });
+      qrBox.appendChild(qrImg);
+      qrBox.appendChild(qrStateEl);
+      qrPanel.appendChild(qrBox);
+    }
+
+    const infoCol = el("div", "kmx-qr-info");
+    infoCol.appendChild(
+      el("div", "kmx-qr-title", hasVietQr ? "Quét mã VietQR — Kích hoạt Pro tự động" : "Chuyển khoản nâng cấp Karamax Pro tự động")
+    );
+
+    const makeKv = (k, vNode) => {
+      const row = el("div", "kmx-qr-kv");
+      row.appendChild(el("span", "kmx-qr-k", k));
+      row.appendChild(vNode);
+      return row;
+    };
+
+    if (hasVietQr) {
+      infoCol.appendChild(makeKv("Ngân hàng", el("span", "kmx-qr-v", String(payment.bankCode).toUpperCase())));
+      const accWrap = el("div", "kmx-qr-val-row");
+      accWrap.appendChild(el("span", "kmx-qr-v kmx-ap-mono", payment.bankAccount));
+      accWrap.appendChild(makeCopyBtn(payment.bankAccount, "Chép"));
+      infoCol.appendChild(makeKv("Số tài khoản", accWrap));
+      if (payment.accountName) {
+        infoCol.appendChild(makeKv("Chủ tài khoản", el("span", "kmx-qr-v", payment.accountName)));
+      }
+    }
+
+    const amountVal = el("span", "kmx-qr-v kmx-qr-amount kmx-ap-mono", "");
+    infoCol.appendChild(makeKv("Số tiền", amountVal));
+
+    const codeWrap = el("div", "kmx-qr-val-row");
+    codeWrap.appendChild(el("span", "kmx-acc-plan is-pro", orderCode));
+    codeWrap.appendChild(makeCopyBtn(orderCode, "Sao chép"));
+    infoCol.appendChild(makeKv("Nội dung CK", codeWrap));
+
+    infoCol.appendChild(
+      el(
+        "div",
+        "kmx-qr-note",
+        hasVietQr
+          ? "Mở app Ngân hàng bất kỳ để quét mã. Hệ thống tự kích hoạt Pro sau 5–15 giây."
+          : "Ghi đúng mã nội dung chuyển khoản trên để hệ thống tự kích hoạt Karamax Pro sau 5–15 giây."
+      )
+    );
+
+    qrPanel.appendChild(infoCol);
+    planSec.appendChild(qrPanel);
+
+    updatePaymentView = () => {
+      amountVal.textContent = `${formatVnd(selectedPlan.price)} (${selectedPlan.title})`;
+      if (qrImg && qrStateEl) {
+        const qrUrl = buildVietQrUrl(payment, { amount: selectedPlan.price, orderCode });
+        qrStateEl.textContent = "Đang tạo mã VietQR...";
+        qrStateEl.style.display = "flex";
+        qrImg.style.opacity = "0";
+        qrImg.src = qrUrl;
+      }
+    };
+    updatePaymentView();
+  } else if (!authed) {
+    planSec.appendChild(
+      el("div", "kmx-qr-guest-note", "Đăng nhập tài khoản Karamax để nhận mã VietQR & mã kích hoạt tự động cho gói bạn chọn.")
+    );
   }
   body.appendChild(planSec);
   body.appendChild(feedbackEl);

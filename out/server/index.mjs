@@ -7996,37 +7996,54 @@ function createSystemRouter(ctx) {
 
 // server/local/routes/accountRoutes.mjs
 import { Router } from "express";
-async function fetchCloudJson(baseUrl, endpoint, { method = "GET", token = "", body = null, timeoutMs = 15e3, appVersion = "" } = {}) {
+var RETRIABLE_GET_STATUSES = /* @__PURE__ */ new Set([408, 502, 503, 504, 520, 522, 524]);
+async function fetchCloudJson(baseUrl, endpoint, { method = "GET", token = "", body = null, timeoutMs = 15e3, appVersion = "", maxRetries = 1 } = {}) {
   const url = `${String(baseUrl || "").replace(/\/+$/, "")}${endpoint}`;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const headers = { Accept: "application/json" };
-    if (token) headers.Authorization = `Bearer ${token}`;
-    if (appVersion) headers["X-Karamax-Version"] = appVersion;
-    const init = { method, headers, signal: controller.signal };
-    if (body !== null && method !== "GET" && method !== "HEAD") {
-      headers["Content-Type"] = "application/json";
-      init.body = JSON.stringify(body);
-    }
-    const res = await fetch(url, init);
-    const data = await res.json().catch(() => ({ ok: false, message: `HTTP ${res.status}` }));
-    return { status: res.status, ok: res.ok, data };
-  } catch (err) {
-    const isAbort = err?.name === "AbortError";
-    return {
-      status: 503,
-      ok: false,
-      networkError: true,
-      data: {
-        ok: false,
-        code: isAbort ? "CLOUD_TIMEOUT" : "CLOUD_UNREACHABLE",
-        message: isAbort ? "Kết nối máy chủ Karamax quá thời gian chờ." : `Không kết nối được máy chủ Karamax (${baseUrl}).`
+  const isSafeGet = String(method || "GET").toUpperCase() === "GET";
+  const attempts = isSafeGet ? Math.max(1, maxRetries + 1) : 1;
+  let lastResult = null;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const headers = { Accept: "application/json" };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      if (appVersion) headers["X-Karamax-Version"] = appVersion;
+      const init = { method, headers, signal: controller.signal };
+      if (body !== null && method !== "GET" && method !== "HEAD") {
+        headers["Content-Type"] = "application/json";
+        init.body = JSON.stringify(body);
       }
-    };
-  } finally {
-    clearTimeout(timer);
+      const res = await fetch(url, init);
+      const data = await res.json().catch(() => ({ ok: false, message: `HTTP ${res.status}` }));
+      lastResult = { status: res.status, ok: res.ok, data };
+      if (isSafeGet && RETRIABLE_GET_STATUSES.has(res.status) && attempt < attempts - 1) {
+        await new Promise((r) => setTimeout(r, 450 * Math.pow(2, attempt) + Math.floor(Math.random() * 200)));
+        continue;
+      }
+      return lastResult;
+    } catch (err) {
+      const isAbort = err?.name === "AbortError";
+      lastResult = {
+        status: 503,
+        ok: false,
+        networkError: true,
+        data: {
+          ok: false,
+          code: isAbort ? "CLOUD_TIMEOUT" : "CLOUD_UNREACHABLE",
+          message: isAbort ? "Kết nối máy chủ Karamax quá thời gian chờ." : `Không kết nối được máy chủ Karamax (${baseUrl}).`
+        }
+      };
+      if (isSafeGet && attempt < attempts - 1) {
+        await new Promise((r) => setTimeout(r, 450 * Math.pow(2, attempt) + Math.floor(Math.random() * 200)));
+        continue;
+      }
+      return lastResult;
+    } finally {
+      clearTimeout(timer);
+    }
   }
+  return lastResult;
 }
 function createAccountRouter(ctx) {
   const router = Router();
@@ -8116,6 +8133,13 @@ function createAccountRouter(ctx) {
       plan: license.isPro ? license.plan : "free",
       lastSyncAt: accountStore.getLastSyncAt(),
       authProviders: meta?.authProviders || { email: true, google: false },
+      payment: meta?.payment || {
+        vietqrEnabled: false,
+        bankCode: "",
+        bankAccount: "",
+        accountName: "",
+        qrTemplate: "compact2"
+      },
       plans: Array.isArray(meta?.plans) ? meta.plans : [
         { id: "free", name: "Miễn phí", maxDevices: 1, freeTrialDays: 3, freeAiDailyLimit: 5, priceMonthVnd: 0 },
         { id: "pro", name: "Karamax Pro", maxDevices: 1, unlimitedSongs: true, priceMonthVnd: 99e3, priceQuarterVnd: 249e3, priceYearVnd: 79e4 }
@@ -8342,11 +8366,11 @@ import fs7 from "fs";
 import path8 from "path";
 import { spawn as spawn4, spawnSync as spawnSync2 } from "child_process";
 var VC_REDIST_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe";
-var DEFAULT_CDN_BASE = "https://cdn.karamax.vn/runtime/v1";
+var DEFAULT_CDN_BASE = "https://161-248-146-167.sslip.io/releases/runtime/v1";
 function getFallbackRuntimeManifest() {
   return {
     schemaVersion: 1,
-    manifestVersion: "1.3.0-r1",
+    manifestVersion: "1.5.21-r1",
     source: "fallback",
     vcRedistUrl: VC_REDIST_URL,
     packs: {
@@ -8355,19 +8379,19 @@ function getFallbackRuntimeManifest() {
         title: "Gói Mặc định (CPU / DirectML — Mọi máy tính)",
         subtitle: "Gồm FFmpeg, Python 3.11 ONNX Runtime và 3 model tách nhạc UVR-MDX-NET",
         recommendedFor: "all",
-        totalSizeMb: 480,
+        totalSizeMb: 440,
         requiresNvidia: false,
         files: [
           {
             id: "ffmpeg_win64",
-            label: "FFmpeg 7.x Static (Win64)",
+            label: "FFmpeg Static (Win64)",
             kind: "zip",
             targetSubdir: "ffmpeg-btb",
             checkRelPath: "ffmpeg-btb/bin/ffmpeg.exe",
             url: `${DEFAULT_CDN_BASE}/ffmpeg-btb-win64.zip`,
-            sizeBytes: 146800640,
+            sizeBytes: 172892234,
             minBytes: 1e7,
-            sha256: null
+            sha256: "99ec2c9312205e113046284e64ce2c5b89b8fbfec5f0f77d298c7dfd60acda45"
           },
           {
             id: "python_runtime_cpu",
@@ -8376,9 +8400,9 @@ function getFallbackRuntimeManifest() {
             targetSubdir: "python_runtime",
             checkRelPath: "python_runtime/python.exe",
             url: `${DEFAULT_CDN_BASE}/python-runtime-cpu-win64.zip`,
-            sizeBytes: 178257920,
+            sizeBytes: 85400033,
             minBytes: 2e7,
-            sha256: null
+            sha256: "a2a60faf03923b9404193a5a3c689eb5c7b7b558097dd646574a994c8e96da7e"
           },
           {
             id: "uvr_inst_hq_3",
@@ -14520,7 +14544,7 @@ function buildAudioStatKey(audioPath) {
     return String(audioPath || "");
   }
 }
-async function compressAudioToMp3Base64(audioPath, tempDir, {
+async function compressAudioToBuffer(audioPath, tempDir, {
   startTime = null,
   endTime = null,
   padLeadSec = 0.5,
@@ -14553,7 +14577,7 @@ async function compressAudioToMp3Base64(audioPath, tempDir, {
     );
     if (flacBuf.length > 0 && flacBuf.length <= flacMaxBytes) {
       return {
-        audioBase64: flacBuf.toString("base64"),
+        audioBuffer: flacBuf,
         audioFileName: "vocals.flac",
         sizeBytes: flacBuf.length,
         clipOffsetSec
@@ -14575,7 +14599,7 @@ async function compressAudioToMp3Base64(audioPath, tempDir, {
     const cap = hasWindow ? 600 * 1024 : MAX_LOSSLESS_FULL_FLAC_BYTES;
     if (buf.length <= cap) {
       return {
-        audioBase64: buf.toString("base64"),
+        audioBuffer: buf,
         audioFileName: "vocals.mp3",
         sizeBytes: buf.length,
         clipOffsetSec
@@ -14586,10 +14610,19 @@ async function compressAudioToMp3Base64(audioPath, tempDir, {
     throw new Error(`Tệp vocal nén (${((lastBuf?.length || 0) / 1048576).toFixed(1)} MB) vượt quá giới hạn 11 MB.`);
   }
   return {
-    audioBase64: lastBuf.toString("base64"),
+    audioBuffer: lastBuf,
     audioFileName: "vocals.mp3",
     sizeBytes: lastBuf.length,
     clipOffsetSec
+  };
+}
+async function compressAudioToMp3Base64(audioPath, tempDir, opts = {}) {
+  const res = await compressAudioToBuffer(audioPath, tempDir, opts);
+  return {
+    audioBase64: res.audioBuffer.toString("base64"),
+    audioFileName: res.audioFileName,
+    sizeBytes: res.sizeBytes,
+    clipOffsetSec: res.clipOffsetSec
   };
 }
 function startSmoothProgressTicker(ctx, jobId, {
@@ -14648,80 +14681,218 @@ function startSmoothProgressTicker(ctx, jobId, {
     }
   };
 }
-async function callCloudJson(ctx, endpoint, payload, { timeoutMs = 42e4 } = {}) {
+var RETRIABLE_HTTP_STATUSES = /* @__PURE__ */ new Set([408, 502, 503, 504, 520, 522, 524]);
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
+}
+function resolveCloudContext(ctx) {
   const accountStore = ctx?.accountStore;
   const baseUrl = accountStore ? accountStore.getCloudApiUrl() : String(process.env.KARASTUDIO_CLOUD_API_URL || ctx?.loadConfig?.()?.cloudApiUrl || "").trim().replace(/\/+$/, "");
   const accessToken = accountStore ? accountStore.getAccessToken() : "";
   const deviceHash = accountStore?.getDeviceHash?.() || "";
   if (!baseUrl) {
     return {
-      ok: false,
-      status: 503,
-      data: {
+      errorResult: {
         ok: false,
-        success: false,
-        code: "CLOUD_ALIGN_NOT_CONFIGURED",
-        error: "Chưa cấu hình địa chỉ máy chủ Karamax Cloud.",
-        message: "Chưa cấu hình địa chỉ máy chủ Karamax Cloud."
+        status: 503,
+        data: {
+          ok: false,
+          success: false,
+          code: "CLOUD_ALIGN_NOT_CONFIGURED",
+          error: "Chưa cấu hình địa chỉ máy chủ Karamax Cloud.",
+          message: "Chưa cấu hình địa chỉ máy chủ Karamax Cloud."
+        }
       }
     };
   }
   if (!accessToken) {
     return {
-      ok: false,
-      status: 401,
-      data: {
+      errorResult: {
         ok: false,
-        success: false,
-        code: "CLOUD_AUTH_REQUIRED",
-        error: "Vui lòng đăng nhập tài khoản Karamax (Miễn phí hoặc Pro) để sử dụng AI Đồng bộ.",
-        message: "Vui lòng đăng nhập tài khoản Karamax (Miễn phí hoặc Pro) để sử dụng AI Đồng bộ."
+        status: 401,
+        data: {
+          ok: false,
+          success: false,
+          code: "CLOUD_AUTH_REQUIRED",
+          error: "Vui lòng đăng nhập tài khoản Karamax (Miễn phí hoặc Pro) để sử dụng AI Đồng bộ.",
+          message: "Vui lòng đăng nhập tài khoản Karamax (Miễn phí hoặc Pro) để sử dụng AI Đồng bộ."
+        }
       }
     };
   }
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(`${baseUrl}${endpoint}`, {
+  return { baseUrl, accessToken, deviceHash };
+}
+async function fetchCloudWithRetry(url, buildInit, {
+  timeoutMs = 3e4,
+  maxRetries = 2,
+  baseDelayMs = 700,
+  retryable = false,
+  baseUrlForError = ""
+} = {}) {
+  const attempts = retryable ? Math.max(1, maxRetries + 1) : 1;
+  let lastResult = null;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const init = typeof buildInit === "function" ? buildInit(controller.signal) : { ...buildInit, signal: controller.signal };
+      const res = await fetch(url, init);
+      const data = await res.json().catch(() => ({ ok: false, message: `Cloud HTTP ${res.status}` }));
+      if (!res.ok) {
+        const code = res.status === 401 ? "CLOUD_AUTH_REQUIRED" : data?.code || `CLOUD_HTTP_${res.status}`;
+        const msg = data?.message || data?.error || `Máy chủ Karamax trả lỗi HTTP ${res.status}`;
+        lastResult = {
+          ok: false,
+          status: res.status,
+          data: { ...data, ok: false, success: false, code, error: msg, message: msg }
+        };
+        if (retryable && RETRIABLE_HTTP_STATUSES.has(res.status) && attempt < attempts - 1) {
+          const jitter = Math.floor(Math.random() * 280);
+          await sleepMs(baseDelayMs * Math.pow(2, attempt) + jitter);
+          continue;
+        }
+        return lastResult;
+      }
+      return { ok: true, status: res.status, data };
+    } catch (err) {
+      const isAbort = err?.name === "AbortError";
+      const msg = isAbort ? "Quá thời gian chờ xử lý AI trên máy chủ Karamax." : `Không kết nối được máy chủ Karamax Cloud (${baseUrlForError || url}): ${err?.message || err}`;
+      lastResult = {
+        ok: false,
+        status: 503,
+        networkError: true,
+        data: {
+          ok: false,
+          success: false,
+          code: isAbort ? "CLOUD_TIMEOUT" : "CLOUD_UNREACHABLE",
+          error: msg,
+          message: msg
+        }
+      };
+      if (retryable && attempt < attempts - 1) {
+        const jitter = Math.floor(Math.random() * 280);
+        await sleepMs(baseDelayMs * Math.pow(2, attempt) + jitter);
+        continue;
+      }
+      return lastResult;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return lastResult;
+}
+async function callCloudJson(ctx, endpoint, payload, { timeoutMs = 42e4, idempotencyKey = "", maxRetries = 2 } = {}) {
+  const resolved = resolveCloudContext(ctx);
+  if (resolved.errorResult) return resolved.errorResult;
+  const { baseUrl, accessToken, deviceHash } = resolved;
+  const cleanIdem = String(idempotencyKey || "").trim();
+  const headers = {
+    "Content-Type": "application/json",
+    Accept: "application/json",
+    Authorization: `Bearer ${accessToken}`,
+    "X-Karamax-Version": ctx?.appVersion || "1.5.21",
+    ...deviceHash ? { "X-Karamax-Device": deviceHash } : {},
+    ...cleanIdem ? { "Idempotency-Key": cleanIdem } : {}
+  };
+  const bodyStr = JSON.stringify(payload);
+  return fetchCloudWithRetry(
+    `${baseUrl}${endpoint}`,
+    (signal) => ({ method: "POST", headers, body: bodyStr, signal }),
+    { timeoutMs, maxRetries, retryable: Boolean(cleanIdem), baseUrlForError: baseUrl }
+  );
+}
+async function submitAlignAsyncMultipart(ctx, {
+  audioBuffer,
+  audioFileName = "vocals.flac",
+  customLyricsText = "",
+  options = {},
+  idempotencyKey = "",
+  onProgress = null,
+  submitTimeoutMs = 45e3,
+  pollTimeoutMs = 15e3,
+  maxWaitMs = 42e4
+} = {}) {
+  const resolved = resolveCloudContext(ctx);
+  if (resolved.errorResult) return resolved.errorResult;
+  const { baseUrl, accessToken, deviceHash } = resolved;
+  const cleanIdem = String(idempotencyKey || `kmx_${Date.now()}_${crypto6.randomBytes(6).toString("hex")}`).trim();
+  const mime = String(audioFileName || "").toLowerCase().endsWith(".flac") ? "audio/flac" : "audio/mpeg";
+  const optsJson = JSON.stringify(options || {});
+  const buildMultipartInit = (signal) => {
+    const form = new FormData();
+    form.append("async", "1");
+    form.append("customLyricsText", String(customLyricsText || ""));
+    form.append("options", optsJson);
+    form.append("audio", new Blob([audioBuffer], { type: mime }), audioFileName || "vocals.flac");
+    return {
       method: "POST",
       headers: {
-        "Content-Type": "application/json",
         Accept: "application/json",
         Authorization: `Bearer ${accessToken}`,
-        "X-Karamax-Version": ctx?.appVersion || "1.5.0",
+        "Idempotency-Key": cleanIdem,
+        "X-Karamax-Version": ctx?.appVersion || "1.5.21",
         ...deviceHash ? { "X-Karamax-Device": deviceHash } : {}
       },
-      body: JSON.stringify(payload),
-      signal: controller.signal
-    });
-    const data = await res.json().catch(() => ({ ok: false, message: `Cloud HTTP ${res.status}` }));
-    if (!res.ok) {
-      const code = res.status === 401 ? "CLOUD_AUTH_REQUIRED" : data?.code || `CLOUD_HTTP_${res.status}`;
-      const msg = data?.message || data?.error || `Máy chủ Karamax trả lỗi HTTP ${res.status}`;
+      body: form,
+      signal
+    };
+  };
+  const submitRes = await fetchCloudWithRetry(
+    `${baseUrl}/v1/align/submit?async=1`,
+    buildMultipartInit,
+    { timeoutMs: submitTimeoutMs, maxRetries: 2, baseDelayMs: 800, retryable: true, baseUrlForError: baseUrl }
+  );
+  if (!submitRes.ok) return submitRes;
+  const submitData = submitRes.data || {};
+  if (submitRes.status !== 202 || submitData.status === "done" || Array.isArray(submitData.lyricsLines)) {
+    return submitRes;
+  }
+  const jobId = String(submitData.jobId || "").trim();
+  if (!jobId) return submitRes;
+  const pollPath = String(submitData.pollUrl || `/v1/align/jobs/${encodeURIComponent(jobId)}`);
+  const pollIntervalMs = Math.max(800, Math.min(3e3, Number(submitData.pollIntervalMs) || 1200));
+  const deadline = Date.now() + Math.max(3e4, maxWaitMs);
+  const pollHeaders = {
+    Accept: "application/json",
+    Authorization: `Bearer ${accessToken}`,
+    "X-Karamax-Version": ctx?.appVersion || "1.5.21",
+    ...deviceHash ? { "X-Karamax-Device": deviceHash } : {}
+  };
+  while (Date.now() < deadline) {
+    await sleepMs(pollIntervalMs);
+    const pollRes = await fetchCloudWithRetry(
+      `${baseUrl}${pollPath}`,
+      (signal) => ({ method: "GET", headers: pollHeaders, signal }),
+      { timeoutMs: pollTimeoutMs, maxRetries: 2, baseDelayMs: 600, retryable: true, baseUrlForError: baseUrl }
+    );
+    if (!pollRes.ok) return pollRes;
+    const d = pollRes.data || {};
+    if (d.status === "done" || Array.isArray(d.lyricsLines)) {
+      return { ok: true, status: 200, data: d };
+    }
+    if (d.status === "error") {
+      const msg = d.message || d.error || "Lỗi xử lý AI trên máy chủ Karamax.";
       return {
         ok: false,
-        status: res.status,
-        data: { ...data, ok: false, success: false, code, error: msg, message: msg }
+        status: 502,
+        data: { ...d, ok: false, success: false, error: msg, message: msg }
       };
     }
-    return { ok: true, status: res.status, data };
-  } catch (err) {
-    const isAbort = err?.name === "AbortError";
-    const msg = isAbort ? "Quá thời gian chờ xử lý AI trên máy chủ Karamax." : `Không kết nối được máy chủ Karamax Cloud (${baseUrl}): ${err?.message || err}`;
-    return {
-      ok: false,
-      status: 503,
-      data: {
-        ok: false,
-        success: false,
-        code: isAbort ? "CLOUD_TIMEOUT" : "CLOUD_UNREACHABLE",
-        error: msg,
-        message: msg
-      }
-    };
-  } finally {
-    clearTimeout(timer);
+    if (typeof onProgress === "function") {
+      onProgress(Number(d.progress) || 0, String(d.stage || ""));
+    }
   }
+  return {
+    ok: false,
+    status: 504,
+    data: {
+      ok: false,
+      success: false,
+      code: "CLOUD_POLL_TIMEOUT",
+      error: "Quá thời gian chờ kết quả xử lý AI từ máy chủ Karamax.",
+      message: "Quá thời gian chờ kết quả xử lý AI từ máy chủ Karamax."
+    }
+  };
 }
 
 // server/local/localMultilingualRunner.mjs
@@ -15097,7 +15268,7 @@ function createCloudAlignRouter(ctx) {
         intervalMs: 450,
         resolveMessage: () => "Đang nén vocal chuẩn 16kHz Lossless gửi Karamax Cloud..."
       });
-      const compressed = await compressAudioToMp3Base64(targetAudio, ctx.tempDir, {
+      const compressed = await compressAudioToBuffer(targetAudio, ctx.tempDir, {
         registerProcess: ctx.registerSubprocess,
         jobId
       });
@@ -15113,17 +15284,19 @@ function createCloudAlignRouter(ctx) {
         tauSec: estTauSec,
         intervalMs: 650,
         resolveMessage: (pct) => {
-          if (pct < 40) return `Đang gửi âm thanh vocal lên Karamax Cloud (${kbLabel} KB)...`;
+          if (pct < 40) return `Đang tải âm thanh vocal nhị phân lên Karamax Cloud (${kbLabel} KB)...`;
           if (pct < 60) return "AI Karamax đang nhận diện giọng hát & lời bài hát...";
           if (pct < 80) return "AI Karamax đang căn khớp từng âm tiết theo nhịp hát...";
           if (pct < 92) return "Đang tinh chỉnh mốc thời gian & kiểm tra câu hát...";
           return "Đang hoàn tất đồng bộ phụ đề từ Karamax Cloud...";
         }
       });
-      const cloudRes = await callCloudJson(ctx, "/v1/align/submit", {
-        audioBase64: compressed.audioBase64,
+      const idempotencyKey = `kmx_${cacheKey.slice(0, 24)}_${jobId || Date.now()}`;
+      const cloudRes = await submitAlignAsyncMultipart(ctx, {
+        audioBuffer: compressed.audioBuffer,
         audioFileName: compressed.audioFileName,
         customLyricsText,
+        idempotencyKey,
         options: {
           songTitle: songHint,
           videoTitle: body.videoTitle || songHint,

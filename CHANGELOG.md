@@ -4,6 +4,15 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.5.21] - 2026-12-09 (Gói Tách Nhạc Local Chuẩn Clean-PC, Cloud AI Multipart Async + Retry Backoff & VietQR Nâng Cấp Pro)
+
+### Cải tiến thương mại & Hạ tầng
+- **Gói Tách Nhạc Local sạch cho máy trắng (`pack_runtime_zips.mjs`, `runtimeProbe.mjs`)**: đóng gói trọn bộ `ffmpeg-btb-win64.zip` (164.9 MB) & `python-runtime-cpu-win64.zip` (81.4 MB, thuần CPU ONNX Runtime 1.30 + NumPy + SciPy + SoundFile, loại bỏ hoàn toàn rác CUDA), kiểm chứng tách nhạc UVR-MDX thực tế trên môi trường cô lập và cập nhật mã SHA-256 + liên kết HTTPS hỗ trợ HTTP 206 Range.
+- **Nâng cấp kết nối Cloud AI `/v1/align/submit` sang `multipart/form-data` nhị phân + `jobId` bất đồng bộ + Retry Exponential Backoff (`cloudTransport.mjs`, `cloudAlignClient.mjs`, `accountRoutes.mjs`)**: bỏ hoàn toàn +33% dung lượng Base64, tách nộp yêu cầu (`202 Accepted` kèm `Idempotency-Key`) và theo dõi tiến trình (`GET /v1/align/jobs/:jobId`) miễn nhiễm lỗi timeout 100 giây khi chạy sau Cloudflare / tên miền `api.karamax.vn`, tự động thử lại có giãn cách khi mạng Wi-Fi chập chờn.
+- **Bổ sung bộ chọn 3 gói & mã VietQR trực tiếp trong hộp thoại Nâng cấp Karamax Pro (`accountPaywallModal.js`, `accountPaywallAddon.css`)**: hỗ trợ chọn nhanh gói 1 Tháng (99k) · 3 Tháng (249k) · 1 Năm (790k), tự động sinh ảnh mã VietQR theo đúng số tiền và mã đơn hàng `KMX...` để quét thanh toán & mở khóa Pro tự động.
+
+---
+
 ## [1.5.20] - 2026-12-09 (Biểu Tượng Logo Karamax Cho Tệp Dự Án & Tệp Xuất, Sửa Thứ Tự Hộp Thoại & Căn Giữa Nút)
 
 ### Cải tiến & Sửa lỗi

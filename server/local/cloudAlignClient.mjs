@@ -10,9 +10,11 @@ import { runByokRegionWithSelfVerify, verifyAndRescueFullSongByok } from "./byok
 import {
   buildAudioStatKey,
   callCloudJson,
+  compressAudioToBuffer,
   compressAudioToMp3Base64,
   createSessionLruCache,
-  startSmoothProgressTicker
+  startSmoothProgressTicker,
+  submitAlignAsyncMultipart
 } from "./cloudTransport.mjs";
 import { alignVocalsWithGeminiAudio, resolveActiveGeminiModel } from "./geminiAudioAligner.mjs";
 import { isForeignMultilingualRequest, isLocalMultilingualPackInstalled, runLocalMultilingualScript } from "./localMultilingualRunner.mjs";
@@ -250,7 +252,7 @@ export function createCloudAlignRouter(ctx) {
         return res.json(outPayload);
       }
 
-      // Branch B: Standard Karamax Cloud AI Sync (Smooth Stage-Aware Progress Ticker)
+      // Branch B: Standard Karamax Cloud AI Sync (Binary Multipart + Async Job Polling + Retry Backoff)
       activeTicker = startSmoothProgressTicker(ctx, jobId, {
         startPct: 12,
         softCapPct: 24,
@@ -259,7 +261,7 @@ export function createCloudAlignRouter(ctx) {
         intervalMs: 450,
         resolveMessage: () => "Đang nén vocal chuẩn 16kHz Lossless gửi Karamax Cloud..."
       });
-      const compressed = await compressAudioToMp3Base64(targetAudio, ctx.tempDir, {
+      const compressed = await compressAudioToBuffer(targetAudio, ctx.tempDir, {
         registerProcess: ctx.registerSubprocess,
         jobId
       });
@@ -276,7 +278,7 @@ export function createCloudAlignRouter(ctx) {
         tauSec: estTauSec,
         intervalMs: 650,
         resolveMessage: (pct) => {
-          if (pct < 40) return `Đang gửi âm thanh vocal lên Karamax Cloud (${kbLabel} KB)...`;
+          if (pct < 40) return `Đang tải âm thanh vocal nhị phân lên Karamax Cloud (${kbLabel} KB)...`;
           if (pct < 60) return "AI Karamax đang nhận diện giọng hát & lời bài hát...";
           if (pct < 80) return "AI Karamax đang căn khớp từng âm tiết theo nhịp hát...";
           if (pct < 92) return "Đang tinh chỉnh mốc thời gian & kiểm tra câu hát...";
@@ -284,10 +286,12 @@ export function createCloudAlignRouter(ctx) {
         }
       });
 
-      const cloudRes = await callCloudJson(ctx, "/v1/align/submit", {
-        audioBase64: compressed.audioBase64,
+      const idempotencyKey = `kmx_${cacheKey.slice(0, 24)}_${jobId || Date.now()}`;
+      const cloudRes = await submitAlignAsyncMultipart(ctx, {
+        audioBuffer: compressed.audioBuffer,
         audioFileName: compressed.audioFileName,
         customLyricsText,
+        idempotencyKey,
         options: {
           songTitle: songHint,
           videoTitle: body.videoTitle || songHint,

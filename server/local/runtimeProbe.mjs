@@ -13,12 +13,12 @@ import {
 } from "./hardware.mjs";
 
 const VC_REDIST_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe";
-const DEFAULT_CDN_BASE = "https://cdn.karamax.vn/runtime/v1";
+const DEFAULT_CDN_BASE = "https://161-248-146-167.sslip.io/releases/runtime/v1";
 
 export function getFallbackRuntimeManifest() {
   return {
     schemaVersion: 1,
-    manifestVersion: "1.3.0-r1",
+    manifestVersion: "1.5.21-r1",
     source: "fallback",
     vcRedistUrl: VC_REDIST_URL,
     packs: {
@@ -27,19 +27,19 @@ export function getFallbackRuntimeManifest() {
         title: "Gói Mặc định (CPU / DirectML — Mọi máy tính)",
         subtitle: "Gồm FFmpeg, Python 3.11 ONNX Runtime và 3 model tách nhạc UVR-MDX-NET",
         recommendedFor: "all",
-        totalSizeMb: 480,
+        totalSizeMb: 440,
         requiresNvidia: false,
         files: [
           {
             id: "ffmpeg_win64",
-            label: "FFmpeg 7.x Static (Win64)",
+            label: "FFmpeg Static (Win64)",
             kind: "zip",
             targetSubdir: "ffmpeg-btb",
             checkRelPath: "ffmpeg-btb/bin/ffmpeg.exe",
             url: `${DEFAULT_CDN_BASE}/ffmpeg-btb-win64.zip`,
-            sizeBytes: 146800640,
+            sizeBytes: 172892234,
             minBytes: 10000000,
-            sha256: null
+            sha256: "99ec2c9312205e113046284e64ce2c5b89b8fbfec5f0f77d298c7dfd60acda45"
           },
           {
             id: "python_runtime_cpu",
@@ -48,9 +48,9 @@ export function getFallbackRuntimeManifest() {
             targetSubdir: "python_runtime",
             checkRelPath: "python_runtime/python.exe",
             url: `${DEFAULT_CDN_BASE}/python-runtime-cpu-win64.zip`,
-            sizeBytes: 178257920,
+            sizeBytes: 85400033,
             minBytes: 20000000,
-            sha256: null
+            sha256: "a2a60faf03923b9404193a5a3c689eb5c7b7b558097dd646574a994c8e96da7e"
           },
           {
             id: "uvr_inst_hq_3",

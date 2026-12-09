@@ -4,39 +4,57 @@
 
 import { Router } from "express";
 
-async function fetchCloudJson(baseUrl, endpoint, { method = "GET", token = "", body = null, timeoutMs = 15000, appVersion = "" } = {}) {
+const RETRIABLE_GET_STATUSES = new Set([408, 502, 503, 504, 520, 522, 524]);
+
+async function fetchCloudJson(baseUrl, endpoint, { method = "GET", token = "", body = null, timeoutMs = 15000, appVersion = "", maxRetries = 1 } = {}) {
   const url = `${String(baseUrl || "").replace(/\/+$/, "")}${endpoint}`;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const headers = { Accept: "application/json" };
-    if (token) headers.Authorization = `Bearer ${token}`;
-    if (appVersion) headers["X-Karamax-Version"] = appVersion;
-    const init = { method, headers, signal: controller.signal };
-    if (body !== null && method !== "GET" && method !== "HEAD") {
-      headers["Content-Type"] = "application/json";
-      init.body = JSON.stringify(body);
-    }
-    const res = await fetch(url, init);
-    const data = await res.json().catch(() => ({ ok: false, message: `HTTP ${res.status}` }));
-    return { status: res.status, ok: res.ok, data };
-  } catch (err) {
-    const isAbort = err?.name === "AbortError";
-    return {
-      status: 503,
-      ok: false,
-      networkError: true,
-      data: {
-        ok: false,
-        code: isAbort ? "CLOUD_TIMEOUT" : "CLOUD_UNREACHABLE",
-        message: isAbort
-          ? "Kết nối máy chủ Karamax quá thời gian chờ."
-          : `Không kết nối được máy chủ Karamax (${baseUrl}).`
+  const isSafeGet = String(method || "GET").toUpperCase() === "GET";
+  const attempts = isSafeGet ? Math.max(1, maxRetries + 1) : 1;
+  let lastResult = null;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const headers = { Accept: "application/json" };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      if (appVersion) headers["X-Karamax-Version"] = appVersion;
+      const init = { method, headers, signal: controller.signal };
+      if (body !== null && method !== "GET" && method !== "HEAD") {
+        headers["Content-Type"] = "application/json";
+        init.body = JSON.stringify(body);
       }
-    };
-  } finally {
-    clearTimeout(timer);
+      const res = await fetch(url, init);
+      const data = await res.json().catch(() => ({ ok: false, message: `HTTP ${res.status}` }));
+      lastResult = { status: res.status, ok: res.ok, data };
+      if (isSafeGet && RETRIABLE_GET_STATUSES.has(res.status) && attempt < attempts - 1) {
+        await new Promise((r) => setTimeout(r, 450 * Math.pow(2, attempt) + Math.floor(Math.random() * 200)));
+        continue;
+      }
+      return lastResult;
+    } catch (err) {
+      const isAbort = err?.name === "AbortError";
+      lastResult = {
+        status: 503,
+        ok: false,
+        networkError: true,
+        data: {
+          ok: false,
+          code: isAbort ? "CLOUD_TIMEOUT" : "CLOUD_UNREACHABLE",
+          message: isAbort
+            ? "Kết nối máy chủ Karamax quá thời gian chờ."
+            : `Không kết nối được máy chủ Karamax (${baseUrl}).`
+        }
+      };
+      if (isSafeGet && attempt < attempts - 1) {
+        await new Promise((r) => setTimeout(r, 450 * Math.pow(2, attempt) + Math.floor(Math.random() * 200)));
+        continue;
+      }
+      return lastResult;
+    } finally {
+      clearTimeout(timer);
+    }
   }
+  return lastResult;
 }
 
 export function createAccountRouter(ctx) {
@@ -138,6 +156,13 @@ export function createAccountRouter(ctx) {
       plan: license.isPro ? license.plan : "free",
       lastSyncAt: accountStore.getLastSyncAt(),
       authProviders: meta?.authProviders || { email: true, google: false },
+      payment: meta?.payment || {
+        vietqrEnabled: false,
+        bankCode: "",
+        bankAccount: "",
+        accountName: "",
+        qrTemplate: "compact2"
+      },
       plans: Array.isArray(meta?.plans) ? meta.plans : [
         { id: "free", name: "Miễn phí", maxDevices: 1, freeTrialDays: 3, freeAiDailyLimit: 5, priceMonthVnd: 0 },
         { id: "pro", name: "Karamax Pro", maxDevices: 1, unlimitedSongs: true, priceMonthVnd: 99000, priceQuarterVnd: 249000, priceYearVnd: 790000 }
