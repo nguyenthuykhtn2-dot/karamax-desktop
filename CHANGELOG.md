@@ -4,6 +4,16 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.5.25] - 2026-12-09 (Tối Ưu Mượt Mà Toàn Diện: Kéo Số Thuộc Tính, Kéo/Zoom Video 120fps, Hiệu Ứng Chạy Nhạc & Bộ Quét DOM)
+
+### Tối ưu hiệu năng
+- **Kéo số trực tiếp (`.ks-scrubber-val`) siêu mượt (`smoothColorPicker.js`, `studioControlsAddon.js`)**: áp dụng cơ chế gom luồng cập nhật store thích ứng theo ngân sách khung hình cho toàn bộ ô kéo thông số (Cỡ chữ, Độ dày viền, Bóng đổ, Khoảng cách, Tọa độ, Bù nhịp...), hiển thị con số tức thì 0ms tại chỗ và chốt giá trị cuối chính xác tuyệt đối ngay khi thả chuột (giảm ~96% số lần render React & tuần tự hóa toàn bộ lời bài hát khi đang kéo).
+- **Kéo vị trí & Thu phóng Video 120fps không giựt (`videoTransformAddon.js`)**: áp dụng trực tiếp CSS `translate3d` / `scale` lên phần tử video, thanh trượt và nhãn tọa độ trong suốt quá trình kéo chuột trên khung xem trước, kéo số X/Y hoặc kéo thanh Zoom % — chỉ ghi vào React store đúng 1 lần duy nhất khi thả chuột, xóa sổ hoàn toàn khựng khung hình.
+- **Triệt tiêu quét thừa khi phát nhạc (`effectsBlendFixAddon.js`)**: bỏ qua hoàn toàn các nhịp `currentTime` 12.5Hz khi không có hiệu ứng hòa trộn / chuyển cảnh / tách viền đang bật, và chỉ kích hoạt vòng lặp xử lý đúng khi có hiệu ứng cần dựng hoặc dọn dẹp trạng thái cũ.
+- **Làm mượt kéo thời gian Intro & khóa chặt các `MutationObserver` toàn tài liệu (`introCardProAddon.js`, `fileMenuAddon.js`, `topMenusAddon.js`, `exportModeDropdownAddon.js`, `studioControlsAddon.js`, `templateBrowserAddon.js`, `projectTabsDropdownAddon.js`)**: gom tần số cập nhật khi kéo thời gian Intro (60ms + chốt ngay khi nhả chuột) và chặn kích hoạt thừa trên 7 bộ theo dõi DOM khi không có phần tử mới thực sự xuất hiện.
+
+---
+
 ## [1.5.24] - 2026-12-09 (Tối Ưu Mượt Mà Bộ Chọn Màu & Giảm Tải DOM Observer)
 
 ### Tối ưu hiệu năng

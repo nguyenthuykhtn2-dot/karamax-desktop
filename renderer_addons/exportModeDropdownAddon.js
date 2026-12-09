@@ -312,10 +312,12 @@ function initExportModeDropdown() {
     }
   });
 
-  const observer = new MutationObserver(() => {
+  const observer = new MutationObserver((muts) => {
     if (lastContainer && !lastContainer.isConnected) {
       lastContainer = null;
     }
+    if (!muts.some((m) => m.addedNodes && m.addedNodes.length > 0)) return;
+    if (lastContainer && lastContainer.isConnected) return;
     scheduleSync();
   });
 

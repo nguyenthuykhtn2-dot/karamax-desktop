@@ -151,6 +151,172 @@ export function createSmoothColorPickerController() {
 
 export const smoothColorPicker = createSmoothColorPickerController();
 
+// ---------------------------------------------------------------------------
+// Smooth Numeric Scrubber (.ks-scrubber-val) Adaptive Store Coalescing
+// Prevents 125-1000Hz mousemove dragging on Font Size / Stroke Width / Shadow /
+// Position X-Y scrubbers from triggering hundreds of synchronous 6-panel React
+// commits & JSON.stringify(lyricsLines) autosave signatures per second.
+// ---------------------------------------------------------------------------
+export function installSmoothScrubberThrottle(useStudioStore) {
+  if (!useStudioStore || typeof useStudioStore.getState !== "function") return null;
+  const st0 = useStudioStore.getState();
+  if (!st0 || st0.setKaramaxProperty?.__kmxSmoothScrubWrapped) return null;
+
+  const MIN_SCRUB_MS = 45;
+  const MAX_SCRUB_MS = 140;
+
+  let isScrubbing = false;
+  let activeScrubEl = null;
+  let scrubDecimals = 0;
+
+  let pendingKaramax = null; // { actor, dotPath, value }
+  let pendingStylePatch = null; // { ... }
+  let scrubTimer = null;
+  let scrubRaf = 0;
+  let lastCommitEnd = 0;
+  let adaptiveMs = MIN_SCRUB_MS;
+
+  const origSetKaramax = typeof st0.setKaramaxProperty === "function" ? st0.setKaramaxProperty : null;
+  const origUpdateStyle = typeof st0.updateSubtitleStyle === "function" ? st0.updateSubtitleStyle : null;
+
+  function clearScrubSchedule() {
+    if (scrubTimer !== null) {
+      clearTimeout(scrubTimer);
+      scrubTimer = null;
+    }
+    if (scrubRaf) {
+      cancelAnimationFrame(scrubRaf);
+      scrubRaf = 0;
+    }
+  }
+
+  function flushPending() {
+    clearScrubSchedule();
+    const kJob = pendingKaramax;
+    const sJob = pendingStylePatch;
+    pendingKaramax = null;
+    pendingStylePatch = null;
+    if (!kJob && !sJob) return false;
+
+    const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
+    try {
+      if (kJob && origSetKaramax) {
+        origSetKaramax(kJob.actor, kJob.dotPath, kJob.value);
+      }
+      if (sJob && origUpdateStyle) {
+        origUpdateStyle(sJob);
+      }
+    } finally {
+      const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+      const dt = Math.max(1, now - t0);
+      adaptiveMs = Math.max(MIN_SCRUB_MS, Math.min(MAX_SCRUB_MS, Math.round(dt * 2.2)));
+      lastCommitEnd = now;
+    }
+    return true;
+  }
+
+  function scheduleScrubFlush() {
+    if (scrubTimer !== null || scrubRaf) return;
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    const elapsed = now - lastCommitEnd;
+    if (elapsed >= adaptiveMs) {
+      scrubRaf = requestAnimationFrame(() => {
+        scrubRaf = 0;
+        flushPending();
+      });
+    } else {
+      const waitMs = Math.max(16, Math.round(adaptiveMs - elapsed));
+      scrubTimer = setTimeout(() => {
+        scrubTimer = null;
+        scrubRaf = requestAnimationFrame(() => {
+          scrubRaf = 0;
+          flushPending();
+        });
+      }, waitMs);
+    }
+  }
+
+  function updateInstantScrubText(val) {
+    if (!activeScrubEl || !activeScrubEl.isConnected || !Number.isFinite(val)) return;
+    const txt = val.toFixed(scrubDecimals);
+    if (activeScrubEl.textContent !== txt) {
+      activeScrubEl.textContent = txt;
+    }
+  }
+
+  function onMouseDown(ev) {
+    if (!ev || ev.button !== 0) return;
+    const el = ev.target?.closest?.(".ks-scrubber-val");
+    if (!el) return;
+    isScrubbing = true;
+    activeScrubEl = el;
+    const rawTxt = String(el.textContent || "").trim();
+    const dot = rawTxt.indexOf(".");
+    scrubDecimals = dot >= 0 ? Math.min(3, rawTxt.length - dot - 1) : 0;
+  }
+
+  function onMouseUpOrBlur() {
+    if (!isScrubbing) return;
+    flushPending();
+    isScrubbing = false;
+    activeScrubEl = null;
+  }
+
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("mousedown", onMouseDown, true);
+    window.addEventListener("mouseup", onMouseUpOrBlur, true);
+    window.addEventListener("blur", onMouseUpOrBlur);
+  }
+
+  const patchActions = {};
+  if (origSetKaramax) {
+    const wrappedSetKaramax = (actor, dotPath, value) => {
+      if (!isScrubbing || typeof value !== "number") {
+        if (pendingKaramax || pendingStylePatch) flushPending();
+        return origSetKaramax(actor, dotPath, value);
+      }
+      if (pendingKaramax && (pendingKaramax.actor !== actor || pendingKaramax.dotPath !== dotPath)) {
+        flushPending();
+      }
+      updateInstantScrubText(value);
+      pendingKaramax = { actor, dotPath, value };
+      scheduleScrubFlush();
+    };
+    wrappedSetKaramax.__kmxSmoothScrubWrapped = true;
+    patchActions.setKaramaxProperty = wrappedSetKaramax;
+  }
+
+  if (origUpdateStyle) {
+    const wrappedUpdateStyle = (patch) => {
+      const vals = patch && typeof patch === "object" ? Object.values(patch) : [];
+      const allNumeric = vals.length > 0 && vals.every((v) => typeof v === "number");
+      if (!isScrubbing || !allNumeric) {
+        if (pendingKaramax || pendingStylePatch) flushPending();
+        return origUpdateStyle(patch);
+      }
+      if (vals.length === 1) updateInstantScrubText(vals[0]);
+      pendingStylePatch = { ...(pendingStylePatch || {}), ...patch };
+      scheduleScrubFlush();
+    };
+    wrappedUpdateStyle.__kmxSmoothScrubWrapped = true;
+    patchActions.updateSubtitleStyle = wrappedUpdateStyle;
+  }
+
+  if (Object.keys(patchActions).length > 0) {
+    useStudioStore.setState(patchActions);
+  }
+
+  return {
+    beginScrub: (el = null, decimals = 0) => {
+      isScrubbing = true;
+      activeScrubEl = el;
+      scrubDecimals = decimals;
+    },
+    endScrub: onMouseUpOrBlur,
+    flushPending
+  };
+}
+
 if (typeof window !== "undefined") {
   window.__kmxHandleColorInput = (ev) => smoothColorPicker.handleCaptureInput(ev);
   window.__kmxHandleColorFinal = (ev) => smoothColorPicker.handleCaptureFinal(ev);

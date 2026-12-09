@@ -8,7 +8,7 @@
 //     over the readout while preserving drag-scrubbing and mouse-wheel nudging.
 
 import { u as useStudioStore } from "../index-BMfrwukX.js";
-import "./smoothColorPicker.js";
+import { installSmoothScrubberThrottle } from "./smoothColorPicker.js";
 
 const BG_STORAGE_KEY = "karamax_preview_bg_by_project_v1";
 const TONE_MIN = -12;
@@ -426,14 +426,14 @@ function initToneDirectEditor() {
   const root = document.getElementById("root") || document.body;
   enhanceVisibleControls();
   if (root) {
-    let rafPending = false;
-    const observer = new MutationObserver(() => {
-      if (rafPending) return;
-      rafPending = true;
-      window.requestAnimationFrame(() => {
-        rafPending = false;
-        enhanceVisibleControls();
-      });
+    let timer = null;
+    const observer = new MutationObserver((muts) => {
+      if (timer !== null) return;
+      if (!muts.some((m) => m.addedNodes && m.addedNodes.length > 0)) return;
+      timer = setTimeout(() => {
+        timer = null;
+        window.requestAnimationFrame(enhanceVisibleControls);
+      }, 100);
     });
     observer.observe(root, { subtree: true, childList: true });
   }
@@ -463,20 +463,21 @@ function initGlobalSyncSelectMirror() {
   });
   const root = document.getElementById("root") || document.body;
   if (root) {
-    let pending = false;
-    const obs = new MutationObserver(() => {
-      if (pending) return;
-      pending = true;
-      window.requestAnimationFrame(() => {
-        pending = false;
-        syncCtcGlobalOptionInDom();
-      });
+    let timer = null;
+    const obs = new MutationObserver((muts) => {
+      if (timer !== null) return;
+      if (!muts.some((m) => m.addedNodes && m.addedNodes.length > 0)) return;
+      timer = setTimeout(() => {
+        timer = null;
+        window.requestAnimationFrame(syncCtcGlobalOptionInDom);
+      }, 120);
     });
     obs.observe(root, { subtree: true, childList: true });
   }
 }
 
 function bootstrap() {
+  installSmoothScrubberThrottle(useStudioStore);
   initPerProjectBackgroundMode();
   initToneDirectEditor();
   initGlobalSyncSelectMirror();

@@ -150,14 +150,27 @@ function createScrubSecondField(getVal, onCommit) {
     moved = false;
     startX = ev.clientX;
     startVal = Number(getVal()) || 0;
+    let lastVal = startVal;
+    let commitTimer = null;
+    const flushVal = () => {
+      if (commitTimer !== null) {
+        clearTimeout(commitTimer);
+        commitTimer = null;
+      }
+      onCommit(lastVal);
+    };
     const onMove = (mEv) => {
       if (!dragging) return;
       const dx = mEv.clientX - startX;
       if (!moved && Math.abs(dx) >= 3) moved = true;
       if (moved) {
         const nextVal = round1(clamp(startVal + dx * 0.1, 0, MAX_CUSTOM_SEC));
+        if (nextVal === lastVal) return;
+        lastVal = nextVal;
         input.value = nextVal.toFixed(1);
-        onCommit(nextVal);
+        if (commitTimer === null) {
+          commitTimer = setTimeout(flushVal, 60);
+        }
       }
     };
     const onUp = () => {
@@ -166,7 +179,8 @@ function createScrubSecondField(getVal, onCommit) {
       const wasMoved = moved;
       dragging = false;
       moved = false;
-      if (!wasMoved) enterEdit();
+      if (wasMoved) flushVal();
+      else enterEdit();
     };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
@@ -422,7 +436,10 @@ function initIntroCardProAddon() {
     });
   };
 
-  new MutationObserver(scheduleSync).observe(document.body, { childList: true, subtree: true });
+  new MutationObserver((muts) => {
+    if (!muts.some((m) => m.addedNodes && m.addedNodes.length > 0)) return;
+    scheduleSync();
+  }).observe(document.body, { childList: true, subtree: true });
   useStudioStore.subscribe((st, prev) => {
     if (st && prev && st.subtitleStyle !== prev.subtitleStyle) scheduleSync();
   });

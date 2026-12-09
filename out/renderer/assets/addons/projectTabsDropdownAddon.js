@@ -383,10 +383,17 @@ function initProjectTabsDropdownAddon() {
   if (window.__kmxProjectTabsDropdownInit) return;
   window.__kmxProjectTabsDropdownInit = true;
 
-  const rootObs = new MutationObserver(() => {
-    if (!activeBarEl || !document.contains(activeBarEl) || !triggerBtnEl || !activeBarEl.contains(triggerBtnEl)) {
-      attachToTabBar();
-    }
+  let rootRaf = 0;
+  const rootObs = new MutationObserver((muts) => {
+    if (activeBarEl && document.contains(activeBarEl) && triggerBtnEl && activeBarEl.contains(triggerBtnEl)) return;
+    if (!muts.some((m) => m.addedNodes && m.addedNodes.length > 0)) return;
+    if (rootRaf) return;
+    rootRaf = requestAnimationFrame(() => {
+      rootRaf = 0;
+      if (!activeBarEl || !document.contains(activeBarEl) || !triggerBtnEl || !activeBarEl.contains(triggerBtnEl)) {
+        attachToTabBar();
+      }
+    });
   });
   rootObs.observe(document.body, { childList: true, subtree: true });
 

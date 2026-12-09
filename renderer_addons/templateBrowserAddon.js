@@ -411,7 +411,10 @@ function initTemplateBrowserAddon() {
     });
   };
 
-  const mo = new MutationObserver(scheduleScan);
+  const mo = new MutationObserver((muts) => {
+    if (!muts.some((m) => m.addedNodes && m.addedNodes.length > 0)) return;
+    scheduleScan();
+  });
   mo.observe(document.body, { childList: true, subtree: true });
   scanTemplateBrowserModal();
 }

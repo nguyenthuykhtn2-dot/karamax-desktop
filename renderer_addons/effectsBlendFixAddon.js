@@ -391,11 +391,26 @@ function initEffectsBlendFixAddon() {
     }
   };
 
+  let hadActiveEffects = false;
+
+  const hasAnyActiveEffect = (info) =>
+    Boolean(
+      info.eff.transitionEnabled ||
+        info.eff.overlayScope === "stroke-only" ||
+        info.eff.showingScope !== "all-rows" ||
+        info.effBlend !== "normal" ||
+        info.subBlend !== "normal" ||
+        (info.eff.gradientOverlayEnabled && Number(info.eff.gradientOverlayLightenPct) > 0)
+    );
+
   const syncOnce = () => {
     const st = useStudioStore.getState();
+    const info = resolvePreviewStyleInfo(st?.subtitleStyle);
+    const activeNow = hasAnyActiveEffect(info) || Boolean(demoAnim);
+    if (!activeNow && !hadActiveEffects) return;
     const nodes = findStageNodes();
     if (!nodes) return;
-    const info = resolvePreviewStyleInfo(st?.subtitleStyle);
+    hadActiveEffects = activeNow;
     applyBlendModes(nodes, info);
     applyStrokeOnlyAndLighten(nodes.lyricsContainer, info.eff);
     applyShowingScope(nodes.lyricsContainer, st, info.eff);
@@ -407,14 +422,7 @@ function initEffectsBlendFixAddon() {
     const info = resolvePreviewStyleInfo(st?.subtitleStyle);
     if (demoAnim) return true;
     if (!st?.isPlaying) return false;
-    return (
-      info.eff.transitionEnabled ||
-      info.eff.overlayScope === "stroke-only" ||
-      info.eff.showingScope !== "all-rows" ||
-      info.effBlend !== "normal" ||
-      info.subBlend !== "normal" ||
-      (info.eff.gradientOverlayEnabled && Number(info.eff.gradientOverlayLightenPct) > 0)
-    );
+    return hasAnyActiveEffect(info);
   };
 
   const ensureLoop = () => {
@@ -432,8 +440,13 @@ function initEffectsBlendFixAddon() {
 
   useStudioStore.subscribe((st, prev) => {
     if (!st || !prev) return;
-    if (st.subtitleStyle !== prev.subtitleStyle) {
-      const info = resolvePreviewStyleInfo(st.subtitleStyle);
+    const styleChanged = st.subtitleStyle !== prev.subtitleStyle;
+    const playChanged = st.isPlaying !== prev.isPlaying;
+    const projChanged = st.activeProjectId !== prev.activeProjectId || st.selectedLineIndex !== prev.selectedLineIndex;
+    if (!styleChanged && !playChanged && !projChanged) return;
+
+    const info = resolvePreviewStyleInfo(st.subtitleStyle);
+    if (styleChanged) {
       const prevInfo = resolvePreviewStyleInfo(prev.subtitleStyle);
       const nextKey = buildTransitionKey(info.eff);
       if (lastTransKey && nextKey !== lastTransKey && info.eff.transitionEnabled && !st.isPlaying) {
@@ -466,10 +479,18 @@ function initEffectsBlendFixAddon() {
       }
       lastTransKey = nextKey;
     }
-    ensureLoop();
+    if (hasAnyActiveEffect(info) || hadActiveEffects || demoAnim) {
+      ensureLoop();
+    }
   });
 
-  new MutationObserver(() => ensureLoop()).observe(document.body, { childList: true, subtree: true });
+  new MutationObserver((muts) => {
+    if (!muts.some((m) => m.addedNodes && m.addedNodes.length > 0)) return;
+    const info = resolvePreviewStyleInfo(useStudioStore.getState()?.subtitleStyle);
+    if (hasAnyActiveEffect(info) || hadActiveEffects || demoAnim) {
+      ensureLoop();
+    }
+  }).observe(document.body, { childList: true, subtree: true });
   lastTransKey = buildTransitionKey(resolvePreviewStyleInfo(useStudioStore.getState()?.subtitleStyle).eff);
   ensureLoop();
 }

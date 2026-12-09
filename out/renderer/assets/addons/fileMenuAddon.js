@@ -643,8 +643,15 @@ function initProFileMenu() {
 
   const root = document.getElementById("root") || document.body;
   if (!root) return;
-  const observer = new MutationObserver(() => {
-    mountIfFileMenuOpen();
+  let pending = false;
+  const observer = new MutationObserver((muts) => {
+    if (pending) return;
+    if (!muts.some((m) => m.addedNodes && m.addedNodes.length > 0)) return;
+    pending = true;
+    requestAnimationFrame(() => {
+      pending = false;
+      mountIfFileMenuOpen();
+    });
   });
   observer.observe(root, { subtree: true, childList: true });
 }

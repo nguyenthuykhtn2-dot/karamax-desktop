@@ -230,9 +230,9 @@ function initVideoTransformAddon() {
   let editingField = null; // null | "scale" | "x" | "y"
   let suppressClickUntil = 0;
 
-  function syncUiFromStore() {
+  function syncUiFromStore(overrideTf = null) {
     const st = useStudioStore.getState();
-    const tf = readVideoTransform(st);
+    const tf = overrideTf || readVideoTransform(st);
     const dims = getEffectiveCanvasDims(st);
     applyPreviewVideoTransform(tf);
     if (!mountedRoot || !mountedRoot.isConnected) return;
@@ -295,17 +295,29 @@ function initVideoTransformAddon() {
       const tf0 = readVideoTransform(st0);
       const startPx = pctToPx(isX ? tf0.offsetXPct : tf0.offsetYPct, refDim);
 
+      let livePct = isX ? tf0.offsetXPct : tf0.offsetYPct;
+      let dirty = false;
       const onMove = (mv) => {
         const mult = mv.shiftKey ? 5 : 1;
         const deltaPx = Math.round((mv.clientX - startX) * mult);
         const nextPct = pxToPct(startPx + deltaPx, refDim);
-        writeVideoTransformPatch(isX ? { offsetXPct: nextPct } : { offsetYPct: nextPct });
-        syncUiFromStore();
+        if (nextPct === livePct) return;
+        livePct = nextPct;
+        dirty = true;
+        // 120fps direct-DOM preview transform (0 React commits during drag)
+        syncUiFromStore({
+          ...tf0,
+          ...(isX ? { offsetXPct: livePct } : { offsetYPct: livePct })
+        });
       };
       const onUp = () => {
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
         window.removeEventListener("pointercancel", onUp);
+        if (dirty) {
+          writeVideoTransformPatch(isX ? { offsetXPct: livePct } : { offsetYPct: livePct });
+          syncUiFromStore();
+        }
       };
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
@@ -492,12 +504,27 @@ function initVideoTransformAddon() {
     slider.max = String(MAX_SLIDER_PCT);
     slider.step = "1";
     slider.setAttribute("aria-label", "Tỷ lệ biến đổi video (%)");
+    let liveSliderScale = null;
+    const commitSliderScale = () => {
+      if (liveSliderScale === null) return;
+      const toCommit = liveSliderScale;
+      liveSliderScale = null;
+      writeVideoTransformPatch({ scalePct: toCommit });
+      syncUiFromStore();
+    };
     slider.addEventListener("input", () => {
       const v = clampScalePct(slider.value, MAX_SLIDER_PCT);
-      writeVideoTransformPatch({ scalePct: v });
-      syncUiFromStore();
+      liveSliderScale = v;
+      const curTf = readVideoTransform(useStudioStore.getState());
+      // 120fps direct-DOM video scale preview; commits cleanly to store on release
+      syncUiFromStore({ ...curTf, scalePct: v });
     });
+    slider.addEventListener("change", commitSliderScale);
+    slider.addEventListener("pointerup", commitSliderScale);
+    slider.addEventListener("keyup", commitSliderScale);
+    slider.addEventListener("blur", commitSliderScale);
     slider.addEventListener("dblclick", () => {
+      liveSliderScale = null;
       writeVideoTransformPatch({ scalePct: DEFAULT_SCALE_PCT });
       syncUiFromStore();
     });
@@ -715,6 +742,9 @@ function initVideoTransformAddon() {
         let moved = false;
         let guides = null;
 
+        let lastDragX = tf0.offsetXPct;
+        let lastDragY = tf0.offsetYPct;
+
         const onMove = (mv) => {
           const dxPxScreen = mv.clientX - startClientX;
           const dyPxScreen = mv.clientY - startClientY;
@@ -749,8 +779,10 @@ function initVideoTransformAddon() {
             }
           }
 
-          writeVideoTransformPatch({ offsetXPct: nextX, offsetYPct: nextY });
-          syncUiFromStore();
+          lastDragX = nextX;
+          lastDragY = nextY;
+          // 120fps direct-DOM video reposition (zero React store writes mid-drag)
+          syncUiFromStore({ ...tf0, offsetXPct: nextX, offsetYPct: nextY });
 
           if (guides) {
             guides.guideY.classList.toggle("is-visible", snapX);
@@ -775,6 +807,8 @@ function initVideoTransformAddon() {
               guides.guideY.classList.remove("is-visible");
               guides.hud.classList.remove("is-visible");
             }
+            writeVideoTransformPatch({ offsetXPct: lastDragX, offsetYPct: lastDragY });
+            syncUiFromStore();
             suppressClickUntil = performance.now() + 260;
           }
         };
@@ -844,7 +878,23 @@ function initVideoTransformAddon() {
     }
   });
 
-  const observer = new MutationObserver(() => {
+  const observer = new MutationObserver((muts) => {
+    let addedVideoOrFrame = false;
+    let hasAddedEl = false;
+    for (const m of muts) {
+      if (!m.addedNodes || m.addedNodes.length === 0) continue;
+      for (const n of m.addedNodes) {
+        if (n.nodeType !== 1) continue;
+        hasAddedEl = true;
+        if (n.tagName === "VIDEO" || n.getAttribute?.("data-preview-canvas-frame") === "true" || n.querySelector?.("video")) {
+          addedVideoOrFrame = true;
+          break;
+        }
+      }
+      if (addedVideoOrFrame) break;
+    }
+    if (!hasAddedEl) return;
+    if (mountedRoot && mountedRoot.isConnected && !addedVideoOrFrame) return;
     scheduleEnsure();
   });
   if (document.body) {
