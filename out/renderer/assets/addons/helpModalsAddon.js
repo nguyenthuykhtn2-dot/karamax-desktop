@@ -5,7 +5,7 @@
 import { buildShortcutsShell } from "./shortcutsModalUi.js";
 
 const API_BASE = "http://127.0.0.1:3008";
-const FALLBACK_VERSION = "1.5.23";
+const FALLBACK_VERSION = "1.5.24";
 
 let cachedAppVersion = null;
 
@@ -146,8 +146,15 @@ function initHelpModalsAddon() {
   upgradeHelpModals();
   const root = document.getElementById("root") || document.body;
   if (!root) return;
-  const observer = new MutationObserver(() => {
-    upgradeHelpModals();
+  let pending = false;
+  const observer = new MutationObserver((muts) => {
+    if (pending) return;
+    if (!muts.some((m) => m.addedNodes && m.addedNodes.length > 0)) return;
+    pending = true;
+    requestAnimationFrame(() => {
+      pending = false;
+      upgradeHelpModals();
+    });
   });
   observer.observe(root, { subtree: true, childList: true });
 }

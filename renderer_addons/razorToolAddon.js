@@ -462,8 +462,15 @@ function initRazorTool() {
   const root = document.getElementById("root") || document.body;
   appendRazorToHelpModal();
   if (root) {
-    const observer = new MutationObserver(() => {
-      appendRazorToHelpModal();
+    let pending = false;
+    const observer = new MutationObserver((muts) => {
+      if (pending) return;
+      if (!muts.some((m) => m.addedNodes && m.addedNodes.length > 0)) return;
+      pending = true;
+      requestAnimationFrame(() => {
+        pending = false;
+        appendRazorToHelpModal();
+      });
     });
     observer.observe(root, { subtree: true, childList: true });
   }

@@ -464,7 +464,16 @@ function initRegionRealignAddon() {
     // ignore
   }
 
-  const mo = new MutationObserver(() => scanForRegionModal());
+  let pendingScan = false;
+  const mo = new MutationObserver((muts) => {
+    if (pendingScan) return;
+    if (!muts.some((m) => m.addedNodes && m.addedNodes.length > 0)) return;
+    pendingScan = true;
+    requestAnimationFrame(() => {
+      pendingScan = false;
+      scanForRegionModal();
+    });
+  });
   mo.observe(document.body, { childList: true, subtree: true });
   scanForRegionModal();
 }

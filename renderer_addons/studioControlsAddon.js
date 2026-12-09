@@ -8,6 +8,7 @@
 //     over the readout while preserving drag-scrubbing and mouse-wheel nudging.
 
 import { u as useStudioStore } from "../index-BMfrwukX.js";
+import "./smoothColorPicker.js";
 
 const BG_STORAGE_KEY = "karamax_preview_bg_by_project_v1";
 const TONE_MIN = -12;

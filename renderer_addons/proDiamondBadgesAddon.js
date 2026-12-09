@@ -137,14 +137,14 @@ function runProBadgeScan() {
 }
 
 function initProDiamondBadgesAddon() {
-  let scheduled = false;
-  const scheduleScan = () => {
-    if (scheduled) return;
-    scheduled = true;
-    requestAnimationFrame(() => {
-      scheduled = false;
-      runProBadgeScan();
-    });
+  let timer = null;
+  const scheduleScan = (muts) => {
+    if (Array.isArray(muts) && !muts.some((m) => m.addedNodes && m.addedNodes.length > 0)) return;
+    if (timer !== null) return;
+    timer = setTimeout(() => {
+      timer = null;
+      requestAnimationFrame(runProBadgeScan);
+    }, 120);
   };
 
   const mo = new MutationObserver(scheduleScan);

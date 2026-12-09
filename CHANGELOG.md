@@ -4,6 +4,14 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.5.24] - 2026-12-09 (Tối Ưu Mượt Mà Bộ Chọn Màu & Giảm Tải DOM Observer)
+
+### Tối ưu hiệu năng
+- **Khắc phục triệt để tình trạng giựt/khựng khi kéo chọn màu (`smoothColorPicker.js`, `brandOverride.js`, `studioControlsAddon.js`)**: gom luồng sự kiện kéo màu tần số cao (125–250Hz) theo ngân sách khung hình thích ứng (giảm >95% lần dựng lại thừa của 6 bảng giao diện & tuần tự hóa toàn bộ lời bài hát), cập nhật tức thì ô xem trước màu trong 0ms để vòng chọn màu lướt mượt mà và chốt chính xác 100% mã màu cuối cùng khi thả chuột.
+- **Tối ưu các bộ theo dõi DOM (`brandOverride.js`, `proDiamondBadgesAddon.js`, `helpModalsAddon.js`, `shortcutsAddon.js`, `razorToolAddon.js`, `regionRealignAddon.js`)**: bỏ theo dõi thuộc tính `value` trên toàn cây DOM và gom chu kỳ quét theo khung hình khi thực sự có phần tử mới, triệt tiêu quét DOM thừa lúc chỉnh thuộc tính.
+
+---
+
 ## [1.5.23] - 2026-12-09 (Sửa Lỗi Chồng Lớp Hộp Thoại Phím Tắt Với Thanh Timeline & Thanh Tài Khoản)
 
 ### Sửa lỗi

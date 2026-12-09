@@ -299,18 +299,45 @@
       childList: true,
       characterData: true,
       attributes: true,
-      attributeFilter: ["title", "aria-label", "placeholder", "value"]
+      attributeFilter: ["title", "aria-label", "placeholder"]
     });
   }
 
   injectCommercialFilterCss();
-  // Early capture-phase hook registered BEFORE index-BMfrwukX.js & all addons
-  // so user-customized shortcuts in keymapEngine.js always intercept first.
+  // Early capture-phase hooks registered BEFORE index-BMfrwukX.js & all addons
+  // so custom shortcuts (keymapEngine.js) and smooth color picker throttling always intercept first.
   window.addEventListener(
     "keydown",
     function kmxKeymapEarlyGate(ev) {
       if (typeof window.__kmxHandleKeymapEvent === "function") {
         window.__kmxHandleKeymapEvent(ev);
+      }
+    },
+    true
+  );
+  window.addEventListener(
+    "input",
+    function kmxColorInputEarlyGate(ev) {
+      if (typeof window.__kmxHandleColorInput === "function") {
+        window.__kmxHandleColorInput(ev);
+      }
+    },
+    true
+  );
+  window.addEventListener(
+    "change",
+    function kmxColorChangeEarlyGate(ev) {
+      if (typeof window.__kmxHandleColorFinal === "function") {
+        window.__kmxHandleColorFinal(ev);
+      }
+    },
+    true
+  );
+  window.addEventListener(
+    "blur",
+    function kmxColorBlurEarlyGate(ev) {
+      if (typeof window.__kmxHandleColorFinal === "function") {
+        window.__kmxHandleColorFinal(ev);
       }
     },
     true
