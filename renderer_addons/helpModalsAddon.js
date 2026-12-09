@@ -5,7 +5,7 @@
 import { buildShortcutsShell } from "./shortcutsModalUi.js";
 
 const API_BASE = "http://127.0.0.1:3008";
-const FALLBACK_VERSION = "1.5.25";
+const FALLBACK_VERSION = "1.5.26";
 
 let cachedAppVersion = null;
 

@@ -4,6 +4,14 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.5.26] - 2026-12-09 (Chuyển Tên Miền Chính Thức `api.karamax.vn` Sau Cloudflare & Thanh Toán VietQR TPBank)
+
+### Hạ tầng & Kết nối Cloud
+- **Chuyển mặc định Cloud API & CDN tải Gói Tách Nhạc sang tên miền chính chủ `https://api.karamax.vn`** (`accountStore.mjs`, `runtimeProbe.mjs`, `release_integrity.mjs`, `release_pipeline.mjs`): toàn bộ lưu lượng kết nối máy chủ, cập nhật phần mềm và tải runtime đi qua lớp bảo vệ Cloudflare Proxy + mã hóa HTTPS Full (strict) + HSTS, tự động nâng cấp địa chỉ máy chủ cho các máy đã cài bản trước mà không cần cấu hình lại.
+- **Tích hợp sẵn luồng thanh toán VietQR TPBank + SePay tự động** qua `/v1/meta`: hiển thị trực tiếp mã QR động TPBank kèm nội dung kích hoạt `KMX...` trong hộp thoại Nâng cấp Pro.
+
+---
+
 ## [1.5.25] - 2026-12-09 (Tối Ưu Mượt Mà Toàn Diện: Kéo Số Thuộc Tính, Kéo/Zoom Video 120fps, Hiệu Ứng Chạy Nhạc & Bộ Quét DOM)
 
 ### Tối ưu hiệu năng
