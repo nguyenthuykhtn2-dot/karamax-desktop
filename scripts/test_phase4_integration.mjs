@@ -239,14 +239,15 @@ try {
   assert.equal(g2a.status, 402, "Gate 2a Save Pro .ksproj must return 402 for Free");
   assert.equal(fs.existsSync(proProjPath), false);
 
-  // Gate 2b: Save basic .ksproj WITHOUT Pro features -> 200 OK
+  // Gate 2b: Save ANY .ksproj (even without Pro effects) -> 402 PRO_REQUIRED (all .ksproj saves require Pro)
   const freeProjPath = path.join(tmpRoot, "basic_test.ksproj");
   const g2b = await dReq("/api/projects/save-file", {
     method: "POST",
     body: { filePath: freeProjPath, project: { id: "p_free", name: "Basic", subtitleStyle: { showIntroCard: false } } }
   });
-  assert.equal(g2b.status, 200, "Gate 2b Basic Free .ksproj must succeed");
-  assert.equal(fs.existsSync(freeProjPath), true);
+  assert.equal(g2b.status, 402, "Gate 2b All .ksproj saves must require Pro for Free");
+  assert.equal(g2b.data.code, "PRO_REQUIRED");
+  assert.equal(fs.existsSync(freeProjPath), false);
 
   // Gate 3: Export Subtitle / Adobe .KMX / .ASS -> 402
   const g3 = await dReq("/api/subtitles/export", {
@@ -261,13 +262,12 @@ try {
   assert.equal(g4.status, 402, "Gate 4 Export CapCut must return 402 for Free");
   assert.equal(g4.data.features[0].id, "export_capcut");
 
-  // Gate 5: Batch Auto-Pilot Render -> 402
+  // Gate 5: Batch Auto-Pilot Render -> hard-locked 403 AUTOPILOT_LOCKED or 402 PRO_REQUIRED
   const g5 = await dReq("/api/export/render", {
     method: "POST",
     body: { isBatch: true, resolution: "1080p", fps: 30, forceKaramaxFreeWatermark: true }
   });
-  assert.equal(g5.status, 402, "Gate 5 Batch export must return 402 for Free");
-  assert.equal(g5.data.features[0].id, "export_batch");
+  assert.ok(g5.status === 402 || g5.status === 403, `Gate 5 Batch export must be blocked (402/403), got ${g5.status}`);
 
   // Gate 1c: Real Free Basic Watermarked MP4 render (<=1080p, <=30fps, no Pro features, forceKaramaxFreeWatermark=true)
   const testVid = path.join(tmpRoot, "sample_bg.mp4");
@@ -328,8 +328,9 @@ try {
   assert.equal(licenseGuard.verifyAiReceipt(alignRes.data.aiReceipt).valid, true, "aiReceipt Ed25519 signature must verify");
   assert.equal(alignRes.data.lines.length, 1);
 
-  // Now Free user tries to export EVEN with forceKaramaxFreeWatermark -> BLOCKED because ai_sync_pro is non-removable!
-  const gAi = await dReq("/api/export/render", {
+  // Free user after AI Sync: clean (no watermark) export -> 402 with canStripToFreeExport=true;
+  // Save .ksproj -> 402 with canStripToFreeExport=false; 1080p 30fps watermarked export -> allowed!
+  const gAiClean = await dReq("/api/export/render", {
     method: "POST",
     body: {
       projectId: "proj_ai_1",
@@ -337,13 +338,29 @@ try {
       resolution: "1080p",
       fps: 30,
       formatMode: "mp4_h264",
-      forceKaramaxFreeWatermark: true
+      forceKaramaxFreeWatermark: false
     }
   });
-  assert.equal(gAi.status, 402, "Free export after AI Sync must require Pro");
-  assert.equal(gAi.data.canStripToFreeExport, false, "ai_sync_pro cannot be stripped to Free export");
-  assert.ok(gAi.data.features.some((f) => f.id === "ai_sync_pro"));
-  console.log("[PASS] Test 4: FFmpeg 16kHz MP3 -> cloudAlignClient -> CloudServer -> Signed aiReceipt Gate Lock");
+  assert.equal(gAiClean.status, 402, "Free clean (no-watermark) export after AI Sync must require Pro");
+  assert.equal(gAiClean.data.canStripToFreeExport, true, "Free user can still strip to 1080p watermarked MP4");
+  const gSave = await dReq("/api/account/check-gate", {
+    method: "POST",
+    body: { action: "save_project", project: { id: "proj_ai_1" } }
+  });
+  assert.equal(gSave.data.allowed, false, "Free saving .ksproj must require Pro");
+  assert.equal(gSave.data.canStripToFreeExport, false);
+  const gFreeWm = await dReq("/api/account/check-gate", {
+    method: "POST",
+    body: {
+      action: "export_video",
+      allowFreeWatermark: true,
+      project: { id: "proj_ai_1" },
+      exportConfig: { resolution: "1080p", fps: 30, formatMode: "mp4_h264", forceKaramaxFreeWatermark: true }
+    }
+  });
+  assert.equal(gFreeWm.data.allowed, true, "Free 1080p 30fps watermarked MP4 export must be allowed after AI Sync");
+  assert.equal(gFreeWm.data.forceWatermark, true);
+  console.log("[PASS] Test 4: Cloud Align -> Free 1080p Watermarked Allowed, Clean/Save/NLE Locked to Pro");
 
   // -------------------------------------------------------------------------
   // TEST 5: Upgrade to Pro -> Refresh -> Shutdown CloudServer -> Offline Unlock!

@@ -29,7 +29,7 @@ export const PRO_FEATURES = Object.freeze({
   }),
   export_alpha_mov: Object.freeze({
     id: "export_alpha_mov",
-    label: "Xuất video nền trong suốt (Alpha ProRes / QTRLE)",
+    label: "Xuất video nền trong suốt / Phông xanh (Alpha / Chroma)",
     category: "export",
     removableForFreeExport: true
   }),
@@ -83,7 +83,7 @@ export const PRO_FEATURES = Object.freeze({
   }),
   save_ksproj_pro: Object.freeze({
     id: "save_ksproj_pro",
-    label: "Lưu tệp dự án .ksproj chứa tính năng Pro",
+    label: "Lưu tệp dự án .ksproj",
     category: "project",
     removableForFreeExport: false
   }),
@@ -170,12 +170,18 @@ function isHighRes(exportConfig = {}) {
 function isAlphaFormat(exportConfig = {}) {
   if (exportConfig.alphaMode === true) return true;
   const fm = String(exportConfig.formatMode || exportConfig.alphaCodec || exportConfig.format || "mp4_h264").toLowerCase();
-  return fm.includes("alpha") || fm.includes("prores") || fm.includes("qtrle");
+  return fm.includes("alpha") || fm.includes("prores") || fm.includes("qtrle") || fm.includes("chroma");
 }
 
 /**
  * Scan project state & requested output action for all active Pro features.
  * action: "export_video" | "save_project" | "export_adobe" | "export_capcut" | "export_batch"
+ *
+ * Commercial rule:
+ * - Free users can ALWAYS export basic MP4 (<= 1080p, <= 30fps) WITH Karamax watermark
+ *   (even if they used AI Sync on the song), with any Pro visual/export upgrades stripped.
+ * - Everything else (clean no-watermark export, 2K/4K, 60fps, Alpha/Chroma, Intro/Blend/Decorations/VIP,
+ *   saving .ksproj, Adobe Premiere/AE .kmx/.kax/.ass, CapCut PC, Batch Auto-Pilot) requires Pro.
  */
 export function detectUsedProFeatures({
   project = {},
@@ -193,7 +199,8 @@ export function detectUsedProFeatures({
   const foundIds = new Set();
 
   // 1. Project-level Pro features (used while editing on Timeline)
-  if (proMeta.usedAiSync || Boolean(proMeta.aiReceipt)) {
+  // AI Sync is allowed for Free 1080p watermarked MP4 export; still flagged for non-video Pro gates.
+  if (action !== "export_video" && (proMeta.usedAiSync || Boolean(proMeta.aiReceipt))) {
     foundIds.add("ai_sync_pro");
   }
   if (style.showIntroCard) {
@@ -229,9 +236,7 @@ export function detectUsedProFeatures({
   } else if (action === "export_batch") {
     foundIds.add("export_batch");
   } else if (action === "save_project") {
-    if (foundIds.size > 0) {
-      foundIds.add("save_ksproj_pro");
-    }
+    foundIds.add("save_ksproj_pro");
   }
 
   const features = [...foundIds].map((id) => PRO_FEATURES[id]).filter(Boolean);

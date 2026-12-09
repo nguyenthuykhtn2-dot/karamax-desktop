@@ -4,6 +4,14 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.5.28] - 2026-12-09 (Chuẩn Hóa Quyền Free: Xuất Video 1080p Có Watermark, Toàn Bộ Tính Năng Còn Lại Yêu Cầu Pro)
+
+### Chính sách Bản quyền & Thanh toán
+- **Cho phép tài khoản Miễn phí xuất video MP4 `1080p · 30fps` có hình mờ Karamax kể cả khi đã dùng AI Sync (`entitlementPolicy.mjs`, `accountPaywallModal.js`)**: luôn hiển thị nút *"Xuất MP4 1080p miễn phí (30fps · có hình mờ Karamax)"* (hoặc tự động gỡ hiệu ứng Pro về 1080p có hình mờ) khi chưa hết hạn dùng thử 3 ngày.
+- **Khóa chặt 100% các đầu ra còn lại về gói Pro**: xuất sạch không hình mờ, 2K/4K, 60fps, Alpha/Chroma phông xanh, Intro/Hòa trộn/Phổ sóng/Mẫu VIP, **mọi lần lưu tệp dự án `.ksproj`**, xuất Adobe Premiere/AE (`.kmx`/`.kax`/`.ass`), xuất CapCut PC và Xuất hàng loạt đều yêu cầu Karamax Pro.
+
+---
+
 ## [1.5.27] - 2026-12-09 (Tự Động Kích Hoạt Pro Tức Thì Khi Chuyển Khoản VietQR & Làm Rõ Nhãn Dùng Ngoại Tuyến)
 
 ### Trải nghiệm người dùng & Thanh toán

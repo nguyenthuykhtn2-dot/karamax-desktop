@@ -40,7 +40,7 @@ var PRO_FEATURES = Object.freeze({
   }),
   export_alpha_mov: Object.freeze({
     id: "export_alpha_mov",
-    label: "Xuất video nền trong suốt (Alpha ProRes / QTRLE)",
+    label: "Xuất video nền trong suốt / Phông xanh (Alpha / Chroma)",
     category: "export",
     removableForFreeExport: true
   }),
@@ -94,7 +94,7 @@ var PRO_FEATURES = Object.freeze({
   }),
   save_ksproj_pro: Object.freeze({
     id: "save_ksproj_pro",
-    label: "Lưu tệp dự án .ksproj chứa tính năng Pro",
+    label: "Lưu tệp dự án .ksproj",
     category: "project",
     removableForFreeExport: false
   }),
@@ -175,7 +175,7 @@ function isHighRes(exportConfig = {}) {
 function isAlphaFormat(exportConfig = {}) {
   if (exportConfig.alphaMode === true) return true;
   const fm = String(exportConfig.formatMode || exportConfig.alphaCodec || exportConfig.format || "mp4_h264").toLowerCase();
-  return fm.includes("alpha") || fm.includes("prores") || fm.includes("qtrle");
+  return fm.includes("alpha") || fm.includes("prores") || fm.includes("qtrle") || fm.includes("chroma");
 }
 function detectUsedProFeatures({
   project = {},
@@ -191,7 +191,7 @@ function detectUsedProFeatures({
   const sub = kmx.subtitle || {};
   const proMeta = project.proMeta || style.proMeta || {};
   const foundIds = /* @__PURE__ */ new Set();
-  if (proMeta.usedAiSync || Boolean(proMeta.aiReceipt)) {
+  if (action !== "export_video" && (proMeta.usedAiSync || Boolean(proMeta.aiReceipt))) {
     foundIds.add("ai_sync_pro");
   }
   if (style.showIntroCard) {
@@ -220,9 +220,7 @@ function detectUsedProFeatures({
   } else if (action === "export_batch") {
     foundIds.add("export_batch");
   } else if (action === "save_project") {
-    if (foundIds.size > 0) {
-      foundIds.add("save_ksproj_pro");
-    }
+    foundIds.add("save_ksproj_pro");
   }
   const features = [...foundIds].map((id) => PRO_FEATURES[id]).filter(Boolean);
   const canStripToFreeExport = action === "export_video" && features.length > 0 && features.every((f) => f.removableForFreeExport);

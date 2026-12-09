@@ -372,10 +372,13 @@ export function renderPaywallModal({ status, gateInfo, onClose, onStripFreeExpor
   }
 
   if (canStrip) {
+    const onlyWatermark = features.length === 1 && features[0]?.id === "no_watermark";
     const stripBtn = el(
       "button",
       "kmx-ap-btn kmx-ap-btn-lg",
-      "Gỡ tính năng Pro & Xuất MP4 cơ bản (1080p · 30fps · có hình mờ)"
+      onlyWatermark
+        ? "Xuất MP4 1080p miễn phí (30fps · có hình mờ Karamax)"
+        : "Gỡ tính năng Pro & Xuất MP4 1080p miễn phí (30fps · có hình mờ)"
     );
     stripBtn.type = "button";
     stripBtn.addEventListener("click", () => {
