@@ -297,6 +297,17 @@
   }
 
   injectCommercialFilterCss();
+  // Early capture-phase hook registered BEFORE index-BMfrwukX.js & all addons
+  // so user-customized shortcuts in keymapEngine.js always intercept first.
+  window.addEventListener(
+    "keydown",
+    function kmxKeymapEarlyGate(ev) {
+      if (typeof window.__kmxHandleKeymapEvent === "function") {
+        window.__kmxHandleKeymapEvent(ev);
+      }
+    },
+    true
+  );
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", start, { once: true });
   } else {

@@ -618,7 +618,9 @@ function createWindow() {
         else mainWindow?.webContents.reload();
       } else if ((input.control || input.meta) && !input.alt && !input.shift && (input.key.toLowerCase() === "w" || input.code === "KeyW")) {
         event.preventDefault();
-        mainWindow?.webContents.executeJavaScript('window.dispatchEvent(new CustomEvent("karastudio:closeActiveProject"))').catch(() => {
+        mainWindow?.webContents.executeJavaScript(
+          'window.dispatchEvent(new KeyboardEvent("keydown", { key: "w", code: "KeyW", ctrlKey: true, bubbles: true, cancelable: true }))'
+        ).catch(() => {
         });
       }
     }

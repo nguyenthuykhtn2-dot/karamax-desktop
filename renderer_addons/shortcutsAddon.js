@@ -459,6 +459,7 @@ function enhanceShortcutsHelpModal() {
 // Bootstrap
 // ---------------------------------------------------------------------------
 function initProShortcuts() {
+  window.__kmxIsRecordActive = () => Boolean(useStudioStore.getState()?.recordSession?.active);
   const shuttle = createShuttleController();
 
   // Capture phase so Ctrl + / Ctrl - reliably zooms Timeline (CapCut style)

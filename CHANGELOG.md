@@ -4,6 +4,15 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.5.22] - 2026-12-09 (Tùy Chỉnh Phím Tắt & Quản Lý Nhiều Bộ Phím Tắt Riêng)
+
+### Tính năng mới
+- **Tùy chỉnh toàn bộ phím tắt trực tiếp trong `Bảng phím tắt nhanh — Karamax` (`keymapEngine.js`, `shortcutsModalUi.js`, `helpModalsAddon.js`, `brandOverride.js`, `electron/main.js`)**: bấm trực tiếp vào ô phím tắt bất kỳ để ghi tổ hợp phím mới (`Ctrl / Alt / Shift + phím` hoặc phím đơn), nhấn `Backspace` để gỡ phím, khôi phục nhanh từng phím (`↺`) hoặc toàn bộ bộ phím.
+- **Tạo & quản lý nhiều bộ phím tắt tùy chỉnh riêng**: tích hợp sẵn 2 bộ chuẩn (**Karamax Mặc định** & **Premiere / CapCut Pro**), hỗ trợ **Tạo bộ mới** (tùy chọn kế thừa từ bộ đang chọn), **Nhân bản**, **Đổi tên**, **Xóa**, lọc nhanh tab **Đã sửa**, và **Xuất / Nhập tệp JSON** để sao lưu sang máy khác.
+- **Phát hiện xung đột thông minh & Ánh xạ tức thì**: tự động cảnh báo khi trùng phím và cho phép **Hoán đổi 2 phím** hoặc **Ghi đè** chỉ với 1 bấm; mọi phím tắt mới có hiệu lực ngay lập tức trên toàn bộ phần mềm (bao gồm cả `Ctrl+W`, `Q/W`, `J/K/L`, `B/V`, `Ctrl+B/G`, `I/O`...) mà không ảnh hưởng tới gõ lời hay chế độ Ghi nhịp thủ công.
+
+---
+
 ## [1.5.21] - 2026-12-09 (Gói Tách Nhạc Local Chuẩn Clean-PC, Cloud AI Multipart Async + Retry Backoff & VietQR Nâng Cấp Pro)
 
 ### Cải tiến thương mại & Hạ tầng
