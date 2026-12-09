@@ -356,15 +356,29 @@ const accountActions = {
 function openPaywallForGate(gateInfo) {
   stopPostQrUpgradeWatcher();
   const canStrip = Boolean(gateInfo?.canStripToFreeExport && gateInfo?.action === "export_video");
+  const usedToday = Number(gateInfo?.freeExportsUsedToday ?? accountStatus?.freeExportsUsedToday ?? accountStatus?.user?.freeExportsUsedToday ?? 0) || 0;
+  const cleanLimit = Number(gateInfo?.freeCleanExportDailyLimit ?? accountStatus?.freeCleanExportDailyLimit ?? accountStatus?.user?.freeCleanExportDailyLimit ?? 5);
+  const needsWatermark = Boolean(gateInfo?.watermarkRequired || usedToday >= cleanLimit);
   const handle = renderPaywallModal({
     status: accountStatus,
     gateInfo: {
       ...gateInfo,
+      freeExportsUsedToday: usedToday,
+      freeCleanExportDailyLimit: cleanLimit,
+      freeHardExportDailyLimit: Number(gateInfo?.freeHardExportDailyLimit ?? accountStatus?.freeHardExportDailyLimit ?? accountStatus?.user?.freeHardExportDailyLimit ?? 7),
+      watermarkRequired: needsWatermark,
       gateLabel: gateInfo?.gateLabel || getGateDisplayLabel(gateInfo?.action)
     },
     onClose: closeActiveModal,
     onStripFreeExport: canStrip
-      ? () => void runStrippedFreeVideoExport({ useStudioStore, apiJson, setBanner, openPaywallForGate })
+      ? () => void runStrippedFreeVideoExport({
+          useStudioStore,
+          apiJson,
+          setBanner,
+          openPaywallForGate,
+          forceWatermark: needsWatermark,
+          onDone: () => void syncAccountStatus(false)
+        })
       : null,
     actions: accountActions
   });
@@ -393,6 +407,9 @@ function evaluateLocalStoreGate(action) {
   const st = useStudioStore.getState();
   const pid = st?.activeProjectId || "";
   const usedAiSync = isProjectMarkedAiSynced(pid);
+  const freeExportsUsedToday = Number(accountStatus?.freeExportsUsedToday ?? accountStatus?.user?.freeExportsUsedToday ?? 0) || 0;
+  const freeCleanLimit = Number(accountStatus?.freeCleanExportDailyLimit ?? accountStatus?.user?.freeCleanExportDailyLimit ?? 5);
+  const freeHardLimit = Number(accountStatus?.freeHardExportDailyLimit ?? accountStatus?.user?.freeHardExportDailyLimit ?? 7);
   const report = detectUsedProFeatures({
     project: {
       id: pid,
@@ -401,11 +418,21 @@ function evaluateLocalStoreGate(action) {
     subtitleStyle: st?.subtitleStyle || {},
     exportConfig: st?.exportConfig || {},
     action,
-    allowFreeWatermark: false
+    allowFreeWatermark: false,
+    freeExportsUsedToday,
+    freeCleanLimit,
+    freeHardLimit
   });
   return {
     ...report,
-    gateLabel: getGateDisplayLabel(action)
+    gateLabel: report.hardDailyLimitReached
+      ? `Giới hạn cứng ${freeHardLimit} bài/ngày (Bản Miễn phí)`
+      : getGateDisplayLabel(action),
+    ...(report.hardDailyLimitReached
+      ? {
+          customMessage: `Tài khoản Miễn phí đã đạt giới hạn cứng ${freeHardLimit} bài/ngày (${freeCleanLimit} bài không hình mờ + ${Math.max(0, freeHardLimit - freeCleanLimit)} bài có hình mờ). Vui lòng quay lại ngày mai hoặc nâng cấp Karamax Pro không giới hạn.`
+        }
+      : {})
   };
 }
 
@@ -426,12 +453,17 @@ function installNetworkPaywallInterceptor() {
         }
       }).catch(() => {});
     }
+    // Sync daily Free export counter immediately after any video export completes
+    if (res.ok && /\/api\/export\/(render|stream\/finish)(?:\?|$)/i.test(url) && !accountStatus?.isPro) {
+      void syncAccountStatus(false);
+    }
 
     // Intercept Backend 402 PRO_REQUIRED / FREE_TRIAL_EXPIRED, 401 CLOUD_AUTH_REQUIRED, 429 FREE_DAILY_LIMIT_REACHED
     if (!res.ok && /\/api\//i.test(url) && !/\/api\/account\//i.test(url)) {
       if (res.status === 402 || res.status === 401 || res.status === 429) {
         res.clone().json().then((d) => {
           if (res.status === 402 && d?.code === "PRO_REQUIRED") {
+            void syncAccountStatus(false);
             openPaywallForGate(d);
           } else if (res.status === 402 && d?.code === "FREE_TRIAL_EXPIRED") {
             const trialDays = Number(d?.freeTrialDays || 3) || 3;
@@ -444,13 +476,18 @@ function installNetworkPaywallInterceptor() {
             });
           } else if (res.status === 401 && d?.code === "CLOUD_AUTH_REQUIRED") {
             accountActions.openAuthModal(d.message || "Vui lòng đăng nhập tài khoản Karamax để dùng AI Đồng bộ.");
-          } else if (res.status === 429 && d?.code === "FREE_DAILY_LIMIT_REACHED") {
+          } else if (res.status === 429 && (d?.code === "FREE_DAILY_LIMIT_REACHED" || d?.code === "FREE_DAILY_EXPORT_LIMIT_REACHED")) {
+            void syncAccountStatus(false);
+            const hardLim = Number(d?.freeHardExportDailyLimit || d?.limit || 7) || 7;
             openPaywallForGate({
               action: "export_video",
-              gateLabel: "Giới hạn 5 bài hát/ngày (Bản Miễn phí)",
-              features: [],
+              gateLabel: `Giới hạn cứng ${hardLim} bài/ngày (Bản Miễn phí)`,
+              features: Array.isArray(d?.features) && d.features.length > 0
+                ? d.features
+                : [{ id: "free_daily_limit", label: `Đã đạt giới hạn cứng ${hardLim} bài/ngày (Gói Miễn phí)`, removableForFreeExport: false }],
               canStripToFreeExport: false,
-              customMessage: d.message || "Tài khoản Miễn phí đã đạt giới hạn 5 bài hát/ngày. Vui lòng quay lại ngày mai hoặc nâng cấp Karamax Pro để dùng không giới hạn."
+              hardDailyLimitReached: true,
+              customMessage: d.message || `Tài khoản Miễn phí đã đạt giới hạn cứng ${hardLim} bài/ngày. Vui lòng quay lại ngày mai hoặc nâng cấp Karamax Pro để dùng không giới hạn.`
             });
           }
         }).catch(() => {});

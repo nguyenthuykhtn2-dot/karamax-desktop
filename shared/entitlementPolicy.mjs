@@ -92,17 +92,27 @@ export const PRO_FEATURES = Object.freeze({
     label: "Đã hết hạn dùng thử miễn phí 3 ngày",
     category: "trial",
     removableForFreeExport: false
+  }),
+  free_daily_limit: Object.freeze({
+    id: "free_daily_limit",
+    label: "Đã đạt giới hạn cứng 7 bài/ngày (Gói Miễn phí)",
+    category: "limit",
+    removableForFreeExport: false
   })
 });
 
 export const FREE_TRIAL_DAYS = 3;
-export const FREE_AI_DAILY_LIMIT = 5;
+export const FREE_AI_DAILY_LIMIT = 7;
+export const FREE_CLEAN_EXPORT_DAILY_LIMIT = 5;
+export const FREE_HARD_EXPORT_DAILY_LIMIT = 7;
 
 export const FREE_EXPORT_LIMITS = Object.freeze({
   maxResolution: "1080p",
   maxFps: 30,
   allowedFormats: Object.freeze(["mp4_h264", "mp4_hevc"]),
-  requireKaramaxWatermark: true
+  cleanDailyLimit: FREE_CLEAN_EXPORT_DAILY_LIMIT,
+  hardDailyLimit: FREE_HARD_EXPORT_DAILY_LIMIT,
+  requireKaramaxWatermarkAfterClean: true
 });
 
 export function getFreeTrialStatus({
@@ -188,7 +198,10 @@ export function detectUsedProFeatures({
   subtitleStyle = null,
   exportConfig = {},
   action = "export_video",
-  allowFreeWatermark = false
+  allowFreeWatermark = false,
+  freeExportsUsedToday = 0,
+  freeCleanLimit = FREE_CLEAN_EXPORT_DAILY_LIMIT,
+  freeHardLimit = FREE_HARD_EXPORT_DAILY_LIMIT
 } = {}) {
   const style = subtitleStyle || project.subtitleStyle || {};
   const kmx = style?.karamax || {};
@@ -198,8 +211,12 @@ export function detectUsedProFeatures({
   const proMeta = project.proMeta || style.proMeta || {};
   const foundIds = new Set();
 
+  const usedCount = Math.max(0, Number(freeExportsUsedToday) || 0);
+  const cleanCap = Math.max(0, Number(freeCleanLimit ?? FREE_CLEAN_EXPORT_DAILY_LIMIT));
+  const hardCap = Math.max(cleanCap, Number(freeHardLimit ?? FREE_HARD_EXPORT_DAILY_LIMIT));
+
   // 1. Project-level Pro features (used while editing on Timeline)
-  // AI Sync is allowed for Free 1080p watermarked MP4 export; still flagged for non-video Pro gates.
+  // AI Sync is allowed for Free 1080p MP4 export; still flagged for non-video Pro gates.
   if (action !== "export_video" && (proMeta.usedAiSync || Boolean(proMeta.aiReceipt))) {
     foundIds.add("ai_sync_pro");
   }
@@ -221,13 +238,22 @@ export function detectUsedProFeatures({
     foundIds.add("pro_vip_template");
   }
 
-  // 2. Action-level Pro gates (5 output gates)
+  // 2. Action-level Pro gates (5 output gates + Free 5-clean / 7-hard daily export quota)
+  let watermarkRequired = false;
+  let hardDailyLimitReached = false;
   if (action === "export_video") {
+    if (hardCap > 0 && usedCount >= hardCap) {
+      hardDailyLimitReached = true;
+      foundIds.add("free_daily_limit");
+    }
     if (isHighRes(exportConfig)) foundIds.add("export_4k_2k");
     if (Number(exportConfig.fps) > FREE_EXPORT_LIMITS.maxFps) foundIds.add("export_60fps");
     if (isAlphaFormat(exportConfig)) foundIds.add("export_alpha_mov");
-    if (!allowFreeWatermark && !exportConfig.forceKaramaxFreeWatermark) {
-      foundIds.add("no_watermark");
+    if (usedCount >= cleanCap) {
+      watermarkRequired = true;
+      if (!allowFreeWatermark && !exportConfig.forceKaramaxFreeWatermark) {
+        foundIds.add("no_watermark");
+      }
     }
   } else if (action === "export_adobe") {
     foundIds.add("export_adobe_nle");
@@ -242,6 +268,7 @@ export function detectUsedProFeatures({
   const features = [...foundIds].map((id) => PRO_FEATURES[id]).filter(Boolean);
   const canStripToFreeExport =
     action === "export_video" &&
+    !hardDailyLimitReached &&
     features.length > 0 &&
     features.every((f) => f.removableForFreeExport);
 
@@ -249,15 +276,20 @@ export function detectUsedProFeatures({
     action,
     requiresPro: features.length > 0,
     canStripToFreeExport,
+    watermarkRequired,
+    hardDailyLimitReached,
+    freeExportsUsedToday: usedCount,
+    freeCleanExportDailyLimit: cleanCap,
+    freeHardExportDailyLimit: hardCap,
     features
   };
 }
 
 /**
- * Strip removable Pro features so a Free user can choose
- * "Gỡ tính năng Pro & Xuất MP4 cơ bản (<=1080p, 30fps, có hình mờ)".
+ * Strip removable Pro features so a Free user can export basic 1080p 30fps MP4
+ * (clean without watermark for exports 1..5/day; with Karamax watermark for exports 6..7/day).
  */
-export function stripRemovableProFeatures({ subtitleStyle = {}, exportConfig = {} } = {}) {
+export function stripRemovableProFeatures({ subtitleStyle = {}, exportConfig = {}, forceWatermark = true } = {}) {
   const nextStyle = JSON.parse(JSON.stringify(subtitleStyle || {}));
   nextStyle.showIntroCard = false;
   if (nextStyle.karamax?.effects) {
@@ -283,7 +315,7 @@ export function stripRemovableProFeatures({ subtitleStyle = {}, exportConfig = {
     fps: 30,
     formatMode: "mp4_h264",
     alphaMode: false,
-    forceKaramaxFreeWatermark: true
+    forceKaramaxFreeWatermark: Boolean(forceWatermark)
   };
   return { subtitleStyle: nextStyle, exportConfig: nextExportConfig };
 }

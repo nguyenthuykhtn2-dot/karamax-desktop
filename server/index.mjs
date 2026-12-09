@@ -14,7 +14,7 @@ import { createRuntimeRouter } from "./local/routes/runtimeRoutes.mjs";
 import { createUpdateRouter } from "./local/routes/updateRoutes.mjs";
 import { createProjectsRouter } from "./local/routes/projects.mjs";
 import { createMediaRouter } from "./local/routes/media.mjs";
-import { createExportRouter } from "./local/routes/export.mjs";
+import { consumeFreeExportQuota, createExportRouter } from "./local/routes/export.mjs";
 import { createAiLocalRouter } from "./local/routes/aiLocal.mjs";
 import { createCloudAlignRouter } from "./local/cloudAlignClient.mjs";
 import { createAiAlignRouter } from "#align-router";
@@ -161,6 +161,44 @@ function createServerApp(options) {
   });
   app.use(createAiAlignRouter(ctx));
   app.use(createExportRouter(ctx));
+
+  // Enforce 5-clean / 7-hard daily Free quota on WebCodecs stream exports too
+  // (WebCodecs frames cannot have backend watermark burned in, so exports 6..7 must use /api/export/render).
+  app.post("/api/export/stream/start", async (req, res, next) => {
+    try {
+      if (!ctx.licenseGuard) return next();
+      const b = req.body || {};
+      const gate = ctx.licenseGuard.evaluateOutputGate({
+        action: b.isBatch ? "export_batch" : "export_video",
+        project: { id: b.projectId || "", proMeta: b.proMeta || b.subtitleStyle?.proMeta || {} },
+        subtitleStyle: b.subtitleStyle || {},
+        exportConfig: {
+          resolution: b.resolution || (b.width && b.height ? `${b.width}x${b.height}` : "1080p"),
+          customWidth: b.width || b.customWidth,
+          customHeight: b.height || b.customHeight,
+          fps: b.fps,
+          formatMode: b.formatMode || b.alphaCodec || "mp4_h264",
+          alphaMode: Boolean(b.alphaMode),
+          forceKaramaxFreeWatermark: false
+        },
+        allowFreeWatermark: false
+      });
+      if (!ctx.licenseGuard.enforceOutputGate(res, gate)) return;
+      if (!gate.isPro) {
+        const quota = await consumeFreeExportQuota(ctx, {
+          jobId: b.jobId ? String(b.jobId) : `wc_${Date.now()}`,
+          allowFreeWatermark: false
+        });
+        if (!quota.allowed) {
+          return res.status(quota.statusCode || 402).json(quota.payload);
+        }
+      }
+      return next();
+    } catch (err) {
+      return next(err);
+    }
+  });
+
   app.use(createStreamExportRouter(ctx));
 
   // Global Express 4-arg error middleware (prevents leaking raw stack traces or crashing process)

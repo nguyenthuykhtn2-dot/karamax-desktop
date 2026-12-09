@@ -103,15 +103,25 @@ var PRO_FEATURES = Object.freeze({
     label: "Đã hết hạn dùng thử miễn phí 3 ngày",
     category: "trial",
     removableForFreeExport: false
+  }),
+  free_daily_limit: Object.freeze({
+    id: "free_daily_limit",
+    label: "Đã đạt giới hạn cứng 7 bài/ngày (Gói Miễn phí)",
+    category: "limit",
+    removableForFreeExport: false
   })
 });
 var FREE_TRIAL_DAYS = 3;
-var FREE_AI_DAILY_LIMIT = 5;
+var FREE_AI_DAILY_LIMIT = 7;
+var FREE_CLEAN_EXPORT_DAILY_LIMIT = 5;
+var FREE_HARD_EXPORT_DAILY_LIMIT = 7;
 var FREE_EXPORT_LIMITS = Object.freeze({
   maxResolution: "1080p",
   maxFps: 30,
   allowedFormats: Object.freeze(["mp4_h264", "mp4_hevc"]),
-  requireKaramaxWatermark: true
+  cleanDailyLimit: FREE_CLEAN_EXPORT_DAILY_LIMIT,
+  hardDailyLimit: FREE_HARD_EXPORT_DAILY_LIMIT,
+  requireKaramaxWatermarkAfterClean: true
 });
 function getFreeTrialStatus({
   createdAt = null,
@@ -182,7 +192,10 @@ function detectUsedProFeatures({
   subtitleStyle = null,
   exportConfig = {},
   action = "export_video",
-  allowFreeWatermark = false
+  allowFreeWatermark = false,
+  freeExportsUsedToday = 0,
+  freeCleanLimit = FREE_CLEAN_EXPORT_DAILY_LIMIT,
+  freeHardLimit = FREE_HARD_EXPORT_DAILY_LIMIT
 } = {}) {
   const style = subtitleStyle || project.subtitleStyle || {};
   const kmx = style?.karamax || {};
@@ -191,6 +204,9 @@ function detectUsedProFeatures({
   const sub = kmx.subtitle || {};
   const proMeta = project.proMeta || style.proMeta || {};
   const foundIds = /* @__PURE__ */ new Set();
+  const usedCount = Math.max(0, Number(freeExportsUsedToday) || 0);
+  const cleanCap = Math.max(0, Number(freeCleanLimit ?? FREE_CLEAN_EXPORT_DAILY_LIMIT));
+  const hardCap = Math.max(cleanCap, Number(freeHardLimit ?? FREE_HARD_EXPORT_DAILY_LIMIT));
   if (action !== "export_video" && (proMeta.usedAiSync || Boolean(proMeta.aiReceipt))) {
     foundIds.add("ai_sync_pro");
   }
@@ -206,12 +222,21 @@ function detectUsedProFeatures({
   if (proMeta.templateTier === "pro" || proMeta.templateTier === "studio") {
     foundIds.add("pro_vip_template");
   }
+  let watermarkRequired = false;
+  let hardDailyLimitReached = false;
   if (action === "export_video") {
+    if (hardCap > 0 && usedCount >= hardCap) {
+      hardDailyLimitReached = true;
+      foundIds.add("free_daily_limit");
+    }
     if (isHighRes(exportConfig)) foundIds.add("export_4k_2k");
     if (Number(exportConfig.fps) > FREE_EXPORT_LIMITS.maxFps) foundIds.add("export_60fps");
     if (isAlphaFormat(exportConfig)) foundIds.add("export_alpha_mov");
-    if (!allowFreeWatermark && !exportConfig.forceKaramaxFreeWatermark) {
-      foundIds.add("no_watermark");
+    if (usedCount >= cleanCap) {
+      watermarkRequired = true;
+      if (!allowFreeWatermark && !exportConfig.forceKaramaxFreeWatermark) {
+        foundIds.add("no_watermark");
+      }
     }
   } else if (action === "export_adobe") {
     foundIds.add("export_adobe_nle");
@@ -223,11 +248,16 @@ function detectUsedProFeatures({
     foundIds.add("save_ksproj_pro");
   }
   const features = [...foundIds].map((id) => PRO_FEATURES[id]).filter(Boolean);
-  const canStripToFreeExport = action === "export_video" && features.length > 0 && features.every((f) => f.removableForFreeExport);
+  const canStripToFreeExport = action === "export_video" && !hardDailyLimitReached && features.length > 0 && features.every((f) => f.removableForFreeExport);
   return {
     action,
     requiresPro: features.length > 0,
     canStripToFreeExport,
+    watermarkRequired,
+    hardDailyLimitReached,
+    freeExportsUsedToday: usedCount,
+    freeCleanExportDailyLimit: cleanCap,
+    freeHardExportDailyLimit: hardCap,
     features
   };
 }
@@ -552,14 +582,22 @@ function createLicenseGuard({ accountStore }) {
       ...project || {},
       proMeta: mergedProMeta
     };
+    const storedUser = accountStore.getUser() || {};
+    const freeExportsUsedToday = typeof accountStore.getFreeExportsUsedToday === "function" ? accountStore.getFreeExportsUsedToday(nowMs) : Math.max(0, Number(storedUser.freeExportsUsedToday) || 0);
+    const freeCleanLimit = Number(storedUser.freeCleanExportDailyLimit ?? FREE_CLEAN_EXPORT_DAILY_LIMIT);
+    const freeHardLimit = Number(storedUser.freeHardExportDailyLimit ?? FREE_HARD_EXPORT_DAILY_LIMIT);
     const report = detectUsedProFeatures({
       project: effectiveProject,
       subtitleStyle,
       exportConfig,
       action,
-      allowFreeWatermark
+      allowFreeWatermark,
+      freeExportsUsedToday,
+      freeCleanLimit,
+      freeHardLimit
     });
     const allowed = !report.requiresPro;
+    const isHardLimit = Boolean(report.hardDailyLimitReached);
     return {
       allowed,
       isPro: false,
@@ -568,10 +606,15 @@ function createLicenseGuard({ accountStore }) {
       gateLabel: getGateDisplayLabel(action),
       requiresPro: report.requiresPro,
       canStripToFreeExport: report.canStripToFreeExport,
-      forceWatermark: action === "export_video" && allowed,
+      watermarkRequired: Boolean(report.watermarkRequired),
+      hardDailyLimitReached: isHardLimit,
+      freeExportsUsedToday,
+      freeCleanExportDailyLimit: freeCleanLimit,
+      freeHardExportDailyLimit: freeHardLimit,
+      forceWatermark: action === "export_video" && allowed && Boolean(report.watermarkRequired || exportConfig?.forceKaramaxFreeWatermark),
       features: report.features,
-      statusCode: allowed ? 200 : 402,
-      code: allowed ? "OK" : "PRO_REQUIRED",
+      statusCode: allowed ? 200 : isHardLimit ? 429 : 402,
+      code: allowed ? "OK" : isHardLimit ? "FREE_DAILY_EXPORT_LIMIT_REACHED" : "PRO_REQUIRED",
       license
     };
   }
@@ -579,16 +622,23 @@ function createLicenseGuard({ accountStore }) {
     if (evaluation.allowed) return true;
     const names = (evaluation.features || []).map((f) => f.label).join(", ");
     const trialDays = evaluation.freeTrialDays || evaluation.license?.freeTrialDays || FREE_TRIAL_DAYS;
-    const msg = evaluation.license?.clockTampered ? "Phát hiện đồng hồ hệ thống bị chỉnh lùi. Vui lòng đồng bộ lại giờ Windows và làm mới bản quyền." : evaluation.freeTrialExpired ? `Tài khoản Miễn phí đã hết hạn dùng thử ${trialDays} ngày. Vui lòng nâng cấp Karamax Pro để tiếp tục xuất video và sử dụng đầy đủ tính năng.` : `Tính năng yêu cầu gói Karamax Pro (${evaluation.gateLabel}): ${names || "Gói Pro"}.`;
-    res.status(402).json({
+    const hardLimit = evaluation.freeHardExportDailyLimit ?? FREE_HARD_EXPORT_DAILY_LIMIT;
+    const cleanLimit = evaluation.freeCleanExportDailyLimit ?? FREE_CLEAN_EXPORT_DAILY_LIMIT;
+    const msg = evaluation.license?.clockTampered ? "Phát hiện đồng hồ hệ thống bị chỉnh lùi. Vui lòng đồng bộ lại giờ Windows và làm mới bản quyền." : evaluation.freeTrialExpired ? `Tài khoản Miễn phí đã hết hạn dùng thử ${trialDays} ngày. Vui lòng nâng cấp Karamax Pro để tiếp tục xuất video và sử dụng đầy đủ tính năng.` : evaluation.hardDailyLimitReached ? `Tài khoản Miễn phí đã đạt giới hạn cứng ${hardLimit} bài/ngày (${cleanLimit} bài không hình mờ + ${Math.max(0, hardLimit - cleanLimit)} bài có hình mờ). Vui lòng quay lại ngày mai hoặc nâng cấp Karamax Pro không giới hạn.` : `Tính năng yêu cầu gói Karamax Pro (${evaluation.gateLabel}): ${names || "Gói Pro"}.`;
+    res.status(evaluation.statusCode || 402).json({
       ok: false,
       success: false,
-      code: "PRO_REQUIRED",
+      code: evaluation.code || "PRO_REQUIRED",
       action: evaluation.action,
       gateLabel: evaluation.gateLabel,
       requiresPro: true,
       canStripToFreeExport: Boolean(evaluation.canStripToFreeExport),
       freeTrialExpired: Boolean(evaluation.freeTrialExpired),
+      hardDailyLimitReached: Boolean(evaluation.hardDailyLimitReached),
+      watermarkRequired: Boolean(evaluation.watermarkRequired),
+      freeExportsUsedToday: evaluation.freeExportsUsedToday ?? 0,
+      freeCleanExportDailyLimit: cleanLimit,
+      freeHardExportDailyLimit: hardLimit,
       features: evaluation.features || [],
       licenseReason: evaluation.license?.reason || "FREE_PLAN",
       clockTampered: Boolean(evaluation.license?.clockTampered),
@@ -722,8 +772,12 @@ function createAccountStore({ dataRoot, loadConfig }) {
     devices: [],
     maxSeenUtcMs: 0,
     lastSyncAt: 0,
-    aiReceipts: {}
+    aiReceipts: {},
+    dailyFreeExports: { date: "", count: 0 }
   };
+  function getUtcDateKey(nowMs = Date.now()) {
+    return new Date(nowMs).toISOString().slice(0, 10);
+  }
   function loadFromDisk() {
     try {
       if (!fs3.existsSync(accountPath)) return;
@@ -732,6 +786,17 @@ function createAccountStore({ dataRoot, loadConfig }) {
       const decryptedAccess = decryptSecretValue(String(disk.accessToken || ""));
       const decryptedClockStr = decryptSecretValue(String(disk.maxSeenUtcEnc || ""));
       const parsedClock = Number(decryptedClockStr || disk.maxSeenUtcMs || 0);
+      let dailyFreeExports = { date: "", count: 0 };
+      try {
+        const decDaily = decryptSecretValue(String(disk.dailyFreeExportsEnc || ""));
+        if (decDaily) {
+          const parsedDaily = JSON.parse(decDaily);
+          if (parsedDaily && typeof parsedDaily.date === "string" && Number.isFinite(Number(parsedDaily.count))) {
+            dailyFreeExports = { date: parsedDaily.date, count: Math.max(0, Math.floor(Number(parsedDaily.count))) };
+          }
+        }
+      } catch {
+      }
       state = {
         cloudApiUrl: String(disk.cloudApiUrl || "").trim(),
         accessToken: decryptedAccess,
@@ -741,7 +806,8 @@ function createAccountStore({ dataRoot, loadConfig }) {
         devices: Array.isArray(disk.devices) ? disk.devices : [],
         maxSeenUtcMs: Number.isFinite(parsedClock) && parsedClock > 0 ? parsedClock : 0,
         lastSyncAt: Number(disk.lastSyncAt) || 0,
-        aiReceipts: disk.aiReceipts && typeof disk.aiReceipts === "object" ? disk.aiReceipts : {}
+        aiReceipts: disk.aiReceipts && typeof disk.aiReceipts === "object" ? disk.aiReceipts : {},
+        dailyFreeExports
       };
     } catch {
     }
@@ -761,6 +827,7 @@ function createAccountStore({ dataRoot, loadConfig }) {
       user: state.user || null,
       devices: Array.isArray(state.devices) ? state.devices : [],
       maxSeenUtcEnc: state.maxSeenUtcMs > 0 ? encryptSecretValue(String(state.maxSeenUtcMs)) : "",
+      dailyFreeExportsEnc: state.dailyFreeExports?.date ? encryptSecretValue(JSON.stringify(state.dailyFreeExports)) : "",
       lastSyncAt: state.lastSyncAt || 0,
       aiReceipts: state.aiReceipts || {}
     };
@@ -897,6 +964,26 @@ function createAccountStore({ dataRoot, loadConfig }) {
     }
     return null;
   }
+  function getFreeExportsUsedToday(nowMs = Date.now()) {
+    const today = getUtcDateKey(nowMs);
+    const localCnt = state.dailyFreeExports?.date === today ? Math.max(0, Number(state.dailyFreeExports.count) || 0) : 0;
+    const cloudCnt = Math.max(0, Number(state.user?.freeExportsUsedToday) || 0);
+    return Math.max(localCnt, cloudCnt);
+  }
+  function recordFreeExportToday(authoritativeCount = null, nowMs = Date.now()) {
+    const today = getUtcDateKey(nowMs);
+    const cur = state.dailyFreeExports?.date === today ? Math.max(0, Number(state.dailyFreeExports.count) || 0) : 0;
+    const next = Number.isFinite(Number(authoritativeCount)) && authoritativeCount !== null ? Math.max(cur, Math.floor(Number(authoritativeCount))) : cur + 1;
+    state.dailyFreeExports = { date: today, count: next };
+    if (state.user && typeof state.user === "object") {
+      state.user = { ...state.user, freeExportsUsedToday: next };
+    }
+    try {
+      saveToDisk();
+    } catch {
+    }
+    return next;
+  }
   function clearAiUsage(projectId = "") {
     if (!projectId) return;
     const key = `proj:${String(projectId).trim()}`;
@@ -918,6 +1005,8 @@ function createAccountStore({ dataRoot, loadConfig }) {
     getUser: () => state.user || null,
     getDevices: () => Array.isArray(state.devices) ? state.devices : [],
     getLastSyncAt: () => state.lastSyncAt || 0,
+    getFreeExportsUsedToday,
+    recordFreeExportToday,
     setSession,
     clearSession,
     checkAndAdvanceClock,
@@ -8117,6 +8206,19 @@ function createAccountRouter(ctx) {
     const user = accountStore.getUser();
     const authenticated = Boolean(accountStore.getAccessToken() && user);
     const cfg = ctx.loadConfig();
+    const freeExportsUsedToday = typeof accountStore.getFreeExportsUsedToday === "function" ? accountStore.getFreeExportsUsedToday() : Math.max(0, Number(user?.freeExportsUsedToday) || 0);
+    const freeCleanExportDailyLimit = Number(
+      user?.freeCleanExportDailyLimit ?? meta?.featurePolicy?.freeCleanExportDailyLimit ?? 5
+    );
+    const freeHardExportDailyLimit = Number(
+      user?.freeHardExportDailyLimit ?? meta?.featurePolicy?.freeHardExportDailyLimit ?? 7
+    );
+    const enrichedUser = user ? {
+      ...user,
+      freeExportsUsedToday,
+      freeCleanExportDailyLimit: license.isPro ? null : freeCleanExportDailyLimit,
+      freeHardExportDailyLimit: license.isPro ? null : freeHardExportDailyLimit
+    } : null;
     return {
       ok: true,
       isCommercialBuild: true ? Boolean(false) : false,
@@ -8124,13 +8226,16 @@ function createAccountRouter(ctx) {
       useCloudAlign: Boolean(cfg.useCloudAlign || process.env.KARASTUDIO_USE_CLOUD_ALIGN === "1"),
       cloudReachable: Boolean(cloudReachable),
       authenticated,
-      user,
+      user: enrichedUser,
       devices: accountStore.getDevices(),
       deviceHash: accountStore.getDeviceHash(),
       deviceName: accountStore.getDeviceName(),
       license,
       isPro: Boolean(license.isPro),
       plan: license.isPro ? license.plan : "free",
+      freeExportsUsedToday,
+      freeCleanExportDailyLimit,
+      freeHardExportDailyLimit,
       lastSyncAt: accountStore.getLastSyncAt(),
       authProviders: meta?.authProviders || { email: true, google: false },
       payment: meta?.payment || {
@@ -8141,7 +8246,7 @@ function createAccountRouter(ctx) {
         qrTemplate: "compact2"
       },
       plans: Array.isArray(meta?.plans) ? meta.plans : [
-        { id: "free", name: "Miễn phí", maxDevices: 1, freeTrialDays: 3, freeAiDailyLimit: 5, priceMonthVnd: 0 },
+        { id: "free", name: "Miễn phí", maxDevices: 1, freeTrialDays: 3, freeAiDailyLimit: 7, freeCleanExportDailyLimit: 5, freeHardExportDailyLimit: 7, priceMonthVnd: 0 },
         { id: "pro", name: "Karamax Pro", maxDevices: 1, unlimitedSongs: true, priceMonthVnd: 99e3, priceQuarterVnd: 249e3, priceYearVnd: 79e4 }
       ]
     };
@@ -13566,6 +13671,110 @@ import { Router as Router22 } from "express";
 import fs162 from "fs";
 import path172 from "path";
 var LEGACY_SUBTITLE_UNSUPPORTED_ERROR = "Định dạng phụ đề cũ đã ngừng hỗ trợ. Vui lòng sử dụng định dạng .KMX, .ASS, .LRC hoặc .SRT của Karamax.";
+async function consumeFreeExportQuota(ctx, { jobId = "", allowFreeWatermark = false } = {}) {
+  const accountStore = ctx?.accountStore;
+  const user = accountStore?.getUser?.() || {};
+  const cleanLimit = Number(user?.freeCleanExportDailyLimit ?? 5);
+  const hardLimit = Number(user?.freeHardExportDailyLimit ?? 7);
+  const token = accountStore?.getAccessToken?.() || "";
+  const baseUrl = accountStore?.getCloudApiUrl?.() || "";
+  if (token && baseUrl) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6e3);
+    try {
+      const resp = await fetch(`${baseUrl.replace(/\/+$/, "")}/v1/license/consume-free-export`, {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({ jobId, allowFreeWatermark: Boolean(allowFreeWatermark) }),
+        signal: controller.signal
+      });
+      const data = await resp.json().catch(() => null);
+      if (resp.ok && data?.ok) {
+        if (typeof data.freeExportsUsedToday === "number" && typeof accountStore.recordFreeExportToday === "function") {
+          accountStore.recordFreeExportToday(data.freeExportsUsedToday);
+        }
+        return {
+          allowed: true,
+          statusCode: 200,
+          forceWatermark: Boolean(data.forceWatermark),
+          freeExportsUsedToday: Number(data.freeExportsUsedToday) || 0,
+          freeCleanExportDailyLimit: Number(data.freeCleanExportDailyLimit ?? cleanLimit),
+          freeHardExportDailyLimit: Number(data.freeHardExportDailyLimit ?? hardLimit)
+        };
+      }
+      if (resp.status === 402 || resp.status === 429) {
+        if (typeof data?.freeExportsUsedToday === "number" && typeof accountStore.recordFreeExportToday === "function") {
+          accountStore.recordFreeExportToday(data.freeExportsUsedToday);
+        }
+        return {
+          allowed: false,
+          statusCode: resp.status,
+          payload: data || {
+            ok: false,
+            code: resp.status === 429 ? "FREE_DAILY_EXPORT_LIMIT_REACHED" : "PRO_REQUIRED",
+            message: resp.status === 429 ? `Tài khoản Miễn phí đã đạt giới hạn cứng ${hardLimit} bài/ngày.` : "Cần nâng cấp Karamax Pro hoặc xuất có hình mờ Karamax."
+          }
+        };
+      }
+    } catch {
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  const localUsed = typeof accountStore?.getFreeExportsUsedToday === "function" ? accountStore.getFreeExportsUsedToday() : 0;
+  if (hardLimit > 0 && localUsed >= hardLimit) {
+    return {
+      allowed: false,
+      statusCode: 429,
+      payload: {
+        ok: false,
+        success: false,
+        code: "FREE_DAILY_EXPORT_LIMIT_REACHED",
+        action: "export_video",
+        canStripToFreeExport: false,
+        hardDailyLimitReached: true,
+        freeExportsUsedToday: localUsed,
+        freeCleanExportDailyLimit: cleanLimit,
+        freeHardExportDailyLimit: hardLimit,
+        message: `Tài khoản Miễn phí đã đạt giới hạn cứng ${hardLimit} bài/ngày (${cleanLimit} bài không hình mờ + ${Math.max(0, hardLimit - cleanLimit)} bài có hình mờ). Vui lòng quay lại ngày mai hoặc nâng cấp Karamax Pro.`
+      }
+    };
+  }
+  const needsWatermark = localUsed >= cleanLimit;
+  if (needsWatermark && !allowFreeWatermark) {
+    return {
+      allowed: false,
+      statusCode: 402,
+      payload: {
+        ok: false,
+        success: false,
+        code: "PRO_REQUIRED",
+        reason: "FREE_CLEAN_QUOTA_EXHAUSTED",
+        action: "export_video",
+        requiresPro: true,
+        canStripToFreeExport: true,
+        watermarkRequired: true,
+        freeExportsUsedToday: localUsed,
+        freeCleanExportDailyLimit: cleanLimit,
+        freeHardExportDailyLimit: hardLimit,
+        message: `Bạn đã dùng hết ${cleanLimit}/${cleanLimit} bài xuất sạch không hình mờ hôm nay. Bạn còn ${Math.max(0, hardLimit - localUsed)} bài xuất có hình mờ Karamax hoặc nâng cấp Pro.`
+      }
+    };
+  }
+  const nextUsed = typeof accountStore?.recordFreeExportToday === "function" ? accountStore.recordFreeExportToday(localUsed + 1) : localUsed + 1;
+  return {
+    allowed: true,
+    statusCode: 200,
+    forceWatermark: needsWatermark,
+    freeExportsUsedToday: nextUsed,
+    freeCleanExportDailyLimit: cleanLimit,
+    freeHardExportDailyLimit: hardLimit
+  };
+}
 function createExportRouter(ctx) {
   const router = Router22();
   router.get("/api/subtitles/karamax-status", (_req, res) => {
@@ -13776,7 +13985,15 @@ function createExportRouter(ctx) {
         }
       });
       if (!ctx.licenseGuard.enforceOutputGate(res, gate)) return;
-      if (gate.forceWatermark) {
+      if (!gate.isPro) {
+        const quota = await consumeFreeExportQuota(ctx, {
+          jobId: rawBody?.jobId ? String(rawBody.jobId) : "",
+          allowFreeWatermark: Boolean(rawBody.forceKaramaxFreeWatermark)
+        });
+        if (!quota.allowed) {
+          return res.status(quota.statusCode || 402).json(quota.payload);
+        }
+        const effectiveWm = Boolean(quota.forceWatermark || gate.forceWatermark || rawBody.forceKaramaxFreeWatermark);
         renderBody = {
           ...rawBody,
           resolution: "1080p Full HD (1920 x 1080)",
@@ -13784,7 +14001,7 @@ function createExportRouter(ctx) {
           customHeight: 0,
           fps: Math.min(30, Number(rawBody.fps) || 30),
           formatMode: "mp4_h264",
-          forceKaramaxFreeWatermark: true
+          forceKaramaxFreeWatermark: effectiveWm
         };
       }
     }
@@ -25394,6 +25611,40 @@ function createServerApp(options) {
   });
   app.use(createAiAlignRouter(ctx));
   app.use(createExportRouter(ctx));
+  app.post("/api/export/stream/start", async (req, res, next) => {
+    try {
+      if (!ctx.licenseGuard) return next();
+      const b = req.body || {};
+      const gate = ctx.licenseGuard.evaluateOutputGate({
+        action: b.isBatch ? "export_batch" : "export_video",
+        project: { id: b.projectId || "", proMeta: b.proMeta || b.subtitleStyle?.proMeta || {} },
+        subtitleStyle: b.subtitleStyle || {},
+        exportConfig: {
+          resolution: b.resolution || (b.width && b.height ? `${b.width}x${b.height}` : "1080p"),
+          customWidth: b.width || b.customWidth,
+          customHeight: b.height || b.customHeight,
+          fps: b.fps,
+          formatMode: b.formatMode || b.alphaCodec || "mp4_h264",
+          alphaMode: Boolean(b.alphaMode),
+          forceKaramaxFreeWatermark: false
+        },
+        allowFreeWatermark: false
+      });
+      if (!ctx.licenseGuard.enforceOutputGate(res, gate)) return;
+      if (!gate.isPro) {
+        const quota = await consumeFreeExportQuota(ctx, {
+          jobId: b.jobId ? String(b.jobId) : `wc_${Date.now()}`,
+          allowFreeWatermark: false
+        });
+        if (!quota.allowed) {
+          return res.status(quota.statusCode || 402).json(quota.payload);
+        }
+      }
+      return next();
+    } catch (err) {
+      return next(err);
+    }
+  });
   app.use(createStreamExportRouter(ctx));
   app.use((err, _req, res, _next) => {
     const status = Number.isInteger(err?.statusCode) ? err.statusCode : Number.isInteger(err?.status) ? err.status : 500;

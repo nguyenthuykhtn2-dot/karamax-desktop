@@ -434,10 +434,14 @@ export function renderAccountModal({ status, onClose, actions }) {
       el("span", "kmx-acc-metric-v kmx-ap-mono", formatDateVi(status?.license?.planExpiresAt || user.planExpiresAt))
     );
   } else {
-    const dailyLimit = Number(user.freeAiDailyLimit ?? status?.license?.freeAiDailyLimit ?? 5) || 5;
-    expiryCell.appendChild(el("span", "kmx-acc-metric-k", "Giới hạn hôm nay"));
+    const cleanLimit = Number(user.freeCleanExportDailyLimit ?? status?.freeCleanExportDailyLimit ?? 5);
+    const hardLimit = Number(user.freeHardExportDailyLimit ?? status?.freeHardExportDailyLimit ?? 7);
+    const exportsUsed = Number(user.freeExportsUsedToday ?? status?.freeExportsUsedToday ?? 0) || 0;
+    const cleanUsed = Math.min(cleanLimit, exportsUsed);
+    expiryCell.title = `Mỗi ngày gói Miễn phí được xuất ${cleanLimit} bài 1080p không hình mờ, bài ${cleanLimit + 1}–${hardLimit} có hình mờ Karamax (giới hạn cứng ${hardLimit} bài/ngày).`;
+    expiryCell.appendChild(el("span", "kmx-acc-metric-k", "Xuất hôm nay"));
     expiryCell.appendChild(
-      el("span", "kmx-acc-metric-v kmx-ap-mono", `${Number(user.aiUsedToday || 0)} / ${dailyLimit} bài`)
+      el("span", "kmx-acc-metric-v kmx-ap-mono", `${exportsUsed}/${hardLimit} (${cleanUsed}/${cleanLimit} sạch)`)
     );
   }
 

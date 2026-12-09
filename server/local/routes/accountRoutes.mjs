@@ -140,6 +140,23 @@ export function createAccountRouter(ctx) {
     const user = accountStore.getUser();
     const authenticated = Boolean(accountStore.getAccessToken() && user);
     const cfg = ctx.loadConfig();
+    const freeExportsUsedToday = typeof accountStore.getFreeExportsUsedToday === "function"
+      ? accountStore.getFreeExportsUsedToday()
+      : Math.max(0, Number(user?.freeExportsUsedToday) || 0);
+    const freeCleanExportDailyLimit = Number(
+      user?.freeCleanExportDailyLimit ?? meta?.featurePolicy?.freeCleanExportDailyLimit ?? 5
+    );
+    const freeHardExportDailyLimit = Number(
+      user?.freeHardExportDailyLimit ?? meta?.featurePolicy?.freeHardExportDailyLimit ?? 7
+    );
+    const enrichedUser = user
+      ? {
+          ...user,
+          freeExportsUsedToday,
+          freeCleanExportDailyLimit: license.isPro ? null : freeCleanExportDailyLimit,
+          freeHardExportDailyLimit: license.isPro ? null : freeHardExportDailyLimit
+        }
+      : null;
     return {
       ok: true,
       isCommercialBuild: typeof __KARAMAX_COMMERCIAL__ !== "undefined" ? Boolean(__KARAMAX_COMMERCIAL__) : false,
@@ -147,13 +164,16 @@ export function createAccountRouter(ctx) {
       useCloudAlign: Boolean(cfg.useCloudAlign || process.env.KARASTUDIO_USE_CLOUD_ALIGN === "1"),
       cloudReachable: Boolean(cloudReachable),
       authenticated,
-      user,
+      user: enrichedUser,
       devices: accountStore.getDevices(),
       deviceHash: accountStore.getDeviceHash(),
       deviceName: accountStore.getDeviceName(),
       license,
       isPro: Boolean(license.isPro),
       plan: license.isPro ? license.plan : "free",
+      freeExportsUsedToday,
+      freeCleanExportDailyLimit,
+      freeHardExportDailyLimit,
       lastSyncAt: accountStore.getLastSyncAt(),
       authProviders: meta?.authProviders || { email: true, google: false },
       payment: meta?.payment || {
@@ -164,7 +184,7 @@ export function createAccountRouter(ctx) {
         qrTemplate: "compact2"
       },
       plans: Array.isArray(meta?.plans) ? meta.plans : [
-        { id: "free", name: "Miễn phí", maxDevices: 1, freeTrialDays: 3, freeAiDailyLimit: 5, priceMonthVnd: 0 },
+        { id: "free", name: "Miễn phí", maxDevices: 1, freeTrialDays: 3, freeAiDailyLimit: 7, freeCleanExportDailyLimit: 5, freeHardExportDailyLimit: 7, priceMonthVnd: 0 },
         { id: "pro", name: "Karamax Pro", maxDevices: 1, unlimitedSongs: true, priceMonthVnd: 99000, priceQuarterVnd: 249000, priceYearVnd: 790000 }
       ]
     };

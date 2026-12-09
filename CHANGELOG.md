@@ -4,11 +4,14 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
-## [1.5.28] - 2026-12-09 (Chuẩn Hóa Quyền Free: Xuất Video 1080p Có Watermark, Toàn Bộ Tính Năng Còn Lại Yêu Cầu Pro)
+## [1.5.28] - 2026-12-09 (Gói Miễn Phí: 5 Bài/Ngày 1080p Không Watermark, Bài 6–7 Có Watermark, Giới Hạn Cứng 7 Bài/Ngày)
 
-### Chính sách Bản quyền & Thanh toán
-- **Cho phép tài khoản Miễn phí xuất video MP4 `1080p · 30fps` có hình mờ Karamax kể cả khi đã dùng AI Sync (`entitlementPolicy.mjs`, `accountPaywallModal.js`)**: luôn hiển thị nút *"Xuất MP4 1080p miễn phí (30fps · có hình mờ Karamax)"* (hoặc tự động gỡ hiệu ứng Pro về 1080p có hình mờ) khi chưa hết hạn dùng thử 3 ngày.
-- **Khóa chặt 100% các đầu ra còn lại về gói Pro**: xuất sạch không hình mờ, 2K/4K, 60fps, Alpha/Chroma phông xanh, Intro/Hòa trộn/Phổ sóng/Mẫu VIP, **mọi lần lưu tệp dự án `.ksproj`**, xuất Adobe Premiere/AE (`.kmx`/`.kax`/`.ass`), xuất CapCut PC và Xuất hàng loạt đều yêu cầu Karamax Pro.
+### Chính sách Bản quyền & Giới hạn hằng ngày
+- **Chính sách xuất video 2 tầng theo ngày cho tài khoản Miễn phí (`entitlementPolicy.mjs`, `accountStore.mjs`, `licenseGuard.mjs`, `export.mjs`, `accountPaywallModal.js`)**:
+  - **5 bài đầu/ngày (bài 1–5):** được xuất video MP4 `1080p · 30fps` **sạch không hình mờ Karamax** (kể cả sau khi chạy AI Sync; nếu bật hiệu ứng Pro vẫn có nút gỡ hiệu ứng về 1080p sạch).
+  - **Sau 5 bài (bài 6–7):** chuyển sang xuất MP4 `1080p · 30fps` **có hình mờ Karamax**.
+  - **Giới hạn cứng 7 bài/ngày (từ bài thứ 8 trở đi):** khóa cứng không cho tạo/xuất video & chạy AI thêm trong ngày (`HTTP 429`), đồng bộ cả máy chủ PostgreSQL lẫn bộ đếm mã hóa cục bộ DPAPI (chống tắt mạng lách giới hạn).
+- **Khóa chặt 100% các đầu ra còn lại về gói Pro**: xuất 2K/4K, 60fps, Alpha/Chroma phông xanh, Intro/Hòa trộn/Phổ sóng/Mẫu VIP, **mọi lần lưu tệp dự án `.ksproj`**, xuất Adobe Premiere/AE (`.kmx`/`.kax`/`.ass`), xuất CapCut PC và Xuất hàng loạt.
 
 ---
 

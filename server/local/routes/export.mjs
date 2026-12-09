@@ -11,6 +11,122 @@ import path17 from "path";
 
 const LEGACY_SUBTITLE_UNSUPPORTED_ERROR = "\u0110\u1ECBnh d\u1EA1ng ph\u1EE5 \u0111\u1EC1 c\u0169 \u0111\xE3 ng\u1EEBng h\u1ED7 tr\u1EE3. Vui l\xF2ng s\u1EED d\u1EE5ng \u0111\u1ECBnh d\u1EA1ng .KMX, .ASS, .LRC ho\u1EB7c .SRT c\u1EE7a Karamax.";
 
+async function consumeFreeExportQuota(ctx, { jobId = "", allowFreeWatermark = false } = {}) {
+  const accountStore = ctx?.accountStore;
+  const user = accountStore?.getUser?.() || {};
+  const cleanLimit = Number(user?.freeCleanExportDailyLimit ?? 5);
+  const hardLimit = Number(user?.freeHardExportDailyLimit ?? 7);
+  const token = accountStore?.getAccessToken?.() || "";
+  const baseUrl = accountStore?.getCloudApiUrl?.() || "";
+
+  // Authoritative online check & atomic PostgreSQL quota consume when logged in & online
+  if (token && baseUrl) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    try {
+      const resp = await fetch(`${baseUrl.replace(/\/+$/, "")}/v1/license/consume-free-export`, {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({ jobId, allowFreeWatermark: Boolean(allowFreeWatermark) }),
+        signal: controller.signal
+      });
+      const data = await resp.json().catch(() => null);
+      if (resp.ok && data?.ok) {
+        if (typeof data.freeExportsUsedToday === "number" && typeof accountStore.recordFreeExportToday === "function") {
+          accountStore.recordFreeExportToday(data.freeExportsUsedToday);
+        }
+        return {
+          allowed: true,
+          statusCode: 200,
+          forceWatermark: Boolean(data.forceWatermark),
+          freeExportsUsedToday: Number(data.freeExportsUsedToday) || 0,
+          freeCleanExportDailyLimit: Number(data.freeCleanExportDailyLimit ?? cleanLimit),
+          freeHardExportDailyLimit: Number(data.freeHardExportDailyLimit ?? hardLimit)
+        };
+      }
+      if (resp.status === 402 || resp.status === 429) {
+        if (typeof data?.freeExportsUsedToday === "number" && typeof accountStore.recordFreeExportToday === "function") {
+          accountStore.recordFreeExportToday(data.freeExportsUsedToday);
+        }
+        return {
+          allowed: false,
+          statusCode: resp.status,
+          payload: data || {
+            ok: false,
+            code: resp.status === 429 ? "FREE_DAILY_EXPORT_LIMIT_REACHED" : "PRO_REQUIRED",
+            message: resp.status === 429
+              ? `Tài khoản Miễn phí đã đạt giới hạn cứng ${hardLimit} bài/ngày.`
+              : "Cần nâng cấp Karamax Pro hoặc xuất có hình mờ Karamax."
+          }
+        };
+      }
+    } catch {
+      // Offline / transient error -> fall back to local DPAPI-encrypted counter below
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // Offline encrypted fallback (cannot be bypassed by disconnecting Internet)
+  const localUsed = typeof accountStore?.getFreeExportsUsedToday === "function"
+    ? accountStore.getFreeExportsUsedToday()
+    : 0;
+  if (hardLimit > 0 && localUsed >= hardLimit) {
+    return {
+      allowed: false,
+      statusCode: 429,
+      payload: {
+        ok: false,
+        success: false,
+        code: "FREE_DAILY_EXPORT_LIMIT_REACHED",
+        action: "export_video",
+        canStripToFreeExport: false,
+        hardDailyLimitReached: true,
+        freeExportsUsedToday: localUsed,
+        freeCleanExportDailyLimit: cleanLimit,
+        freeHardExportDailyLimit: hardLimit,
+        message: `Tài khoản Miễn phí đã đạt giới hạn cứng ${hardLimit} bài/ngày (${cleanLimit} bài không hình mờ + ${Math.max(0, hardLimit - cleanLimit)} bài có hình mờ). Vui lòng quay lại ngày mai hoặc nâng cấp Karamax Pro.`
+      }
+    };
+  }
+  const needsWatermark = localUsed >= cleanLimit;
+  if (needsWatermark && !allowFreeWatermark) {
+    return {
+      allowed: false,
+      statusCode: 402,
+      payload: {
+        ok: false,
+        success: false,
+        code: "PRO_REQUIRED",
+        reason: "FREE_CLEAN_QUOTA_EXHAUSTED",
+        action: "export_video",
+        requiresPro: true,
+        canStripToFreeExport: true,
+        watermarkRequired: true,
+        freeExportsUsedToday: localUsed,
+        freeCleanExportDailyLimit: cleanLimit,
+        freeHardExportDailyLimit: hardLimit,
+        message: `Bạn đã dùng hết ${cleanLimit}/${cleanLimit} bài xuất sạch không hình mờ hôm nay. Bạn còn ${Math.max(0, hardLimit - localUsed)} bài xuất có hình mờ Karamax hoặc nâng cấp Pro.`
+      }
+    };
+  }
+  const nextUsed = typeof accountStore?.recordFreeExportToday === "function"
+    ? accountStore.recordFreeExportToday(localUsed + 1)
+    : localUsed + 1;
+  return {
+    allowed: true,
+    statusCode: 200,
+    forceWatermark: needsWatermark,
+    freeExportsUsedToday: nextUsed,
+    freeCleanExportDailyLimit: cleanLimit,
+    freeHardExportDailyLimit: hardLimit
+  };
+}
+
 function createExportRouter(ctx) {
   const router = Router2();
   router.get("/api/subtitles/karamax-status", (_req, res) => {
@@ -221,7 +337,15 @@ function createExportRouter(ctx) {
         }
       });
       if (!ctx.licenseGuard.enforceOutputGate(res, gate)) return;
-      if (gate.forceWatermark) {
+      if (!gate.isPro) {
+        const quota = await consumeFreeExportQuota(ctx, {
+          jobId: rawBody?.jobId ? String(rawBody.jobId) : "",
+          allowFreeWatermark: Boolean(rawBody.forceKaramaxFreeWatermark)
+        });
+        if (!quota.allowed) {
+          return res.status(quota.statusCode || 402).json(quota.payload);
+        }
+        const effectiveWm = Boolean(quota.forceWatermark || gate.forceWatermark || rawBody.forceKaramaxFreeWatermark);
         renderBody = {
           ...rawBody,
           resolution: "1080p Full HD (1920 x 1080)",
@@ -229,7 +353,7 @@ function createExportRouter(ctx) {
           customHeight: 0,
           fps: Math.min(30, Number(rawBody.fps) || 30),
           formatMode: "mp4_h264",
-          forceKaramaxFreeWatermark: true
+          forceKaramaxFreeWatermark: effectiveWm
         };
       }
     }
@@ -354,5 +478,6 @@ function createExportRouter(ctx) {
 }
 
 export {
+  consumeFreeExportQuota,
   createExportRouter
 };

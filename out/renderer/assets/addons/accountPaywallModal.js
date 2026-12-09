@@ -372,14 +372,19 @@ export function renderPaywallModal({ status, gateInfo, onClose, onStripFreeExpor
   }
 
   if (canStrip) {
+    const usedToday = Number(gateInfo?.freeExportsUsedToday ?? status?.freeExportsUsedToday ?? status?.user?.freeExportsUsedToday ?? 0) || 0;
+    const cleanLim = Number(gateInfo?.freeCleanExportDailyLimit ?? status?.freeCleanExportDailyLimit ?? 5);
+    const hardLim = Number(gateInfo?.freeHardExportDailyLimit ?? status?.freeHardExportDailyLimit ?? 7);
+    const needsWm = Boolean(gateInfo?.watermarkRequired || usedToday >= cleanLim);
     const onlyWatermark = features.length === 1 && features[0]?.id === "no_watermark";
-    const stripBtn = el(
-      "button",
-      "kmx-ap-btn kmx-ap-btn-lg",
-      onlyWatermark
-        ? "Xuất MP4 1080p miễn phí (30fps · có hình mờ Karamax)"
-        : "Gỡ tính năng Pro & Xuất MP4 1080p miễn phí (30fps · có hình mờ)"
-    );
+    const cleanLeft = Math.max(0, cleanLim - usedToday);
+    const nextSlot = Math.min(hardLim, usedToday + 1);
+    const stripLabel = !needsWm
+      ? `Gỡ tính năng Pro & Xuất MP4 1080p không hình mờ (còn ${cleanLeft}/${cleanLim} lượt sạch hôm nay)`
+      : onlyWatermark
+        ? `Xuất MP4 1080p có hình mờ Karamax (lượt ${nextSlot}/${hardLim} hôm nay)`
+        : `Gỡ tính năng Pro & Xuất MP4 1080p có hình mờ (lượt ${nextSlot}/${hardLim} hôm nay)`;
+    const stripBtn = el("button", "kmx-ap-btn kmx-ap-btn-lg", stripLabel);
     stripBtn.type = "button";
     stripBtn.addEventListener("click", () => {
       onClose();
@@ -404,7 +409,14 @@ export function renderPaywallModal({ status, gateInfo, onClose, onStripFreeExpor
   return { backdrop, cleanup: safeClose, onCleanup: stopAutoPoll };
 }
 
-export async function runStrippedFreeVideoExport({ useStudioStore, apiJson, setBanner, openPaywallForGate }) {
+export async function runStrippedFreeVideoExport({
+  useStudioStore,
+  apiJson,
+  setBanner,
+  openPaywallForGate,
+  forceWatermark = true,
+  onDone = null
+}) {
   const st = useStudioStore.getState();
   if (!st?.currentVideo) {
     setBanner("Chưa có video/âm thanh nguồn để xuất.");
@@ -418,14 +430,19 @@ export async function runStrippedFreeVideoExport({ useStudioStore, apiJson, setB
 
   const stripped = stripRemovableProFeatures({
     subtitleStyle: st.subtitleStyle || {},
-    exportConfig: st.exportConfig || {}
+    exportConfig: st.exportConfig || {},
+    forceWatermark: Boolean(forceWatermark)
   });
   const activeProj = (st.projects || []).find((p) => p && p.id === st.activeProjectId);
   const customOutName = st.exportConfig?.outputNamesByProject?.[st.activeProjectId] || "";
   const jobId = `free_export_${Date.now()}`;
 
   useStudioStore.setState({ isRendering: true, renderProgress: 4, renderedVideoPath: null });
-  setBanner("Đang xuất MP4 cơ bản (1080p · 30fps · có hình mờ Karamax)...");
+  setBanner(
+    forceWatermark
+      ? "Đang xuất MP4 1080p miễn phí (30fps · có hình mờ Karamax)..."
+      : "Đang xuất MP4 1080p miễn phí (30fps · không hình mờ)..."
+  );
 
   const pollTimer = setInterval(async () => {
     try {
@@ -459,7 +476,7 @@ export async function runStrippedFreeVideoExport({ useStudioStore, apiJson, setB
       resolution: stripped.exportConfig.resolution,
       fps: stripped.exportConfig.fps,
       formatMode: stripped.exportConfig.formatMode,
-      forceKaramaxFreeWatermark: true,
+      forceKaramaxFreeWatermark: Boolean(stripped.exportConfig.forceKaramaxFreeWatermark),
       useBackgroundVideo: Boolean(st.useBackgroundVideo),
       backgroundVideoPath: st.backgroundVideoPath || null,
       backgroundVideoOffset: Number(st.backgroundVideoOffset || 0),
@@ -481,9 +498,15 @@ export async function runStrippedFreeVideoExport({ useStudioStore, apiJson, setB
         renderProgress: 100,
         renderedVideoPath: res.data.outputPath
       });
-      setBanner(`Đã xuất MP4 cơ bản (có hình mờ): ${res.data.fileName || res.data.outputPath}`);
-    } else if (res.status === 402 && res.data?.code === "PRO_REQUIRED") {
+      onDone?.();
+      setBanner(
+        stripped.exportConfig.forceKaramaxFreeWatermark
+          ? `Đã xuất MP4 1080p miễn phí (có hình mờ): ${res.data.fileName || res.data.outputPath}`
+          : `Đã xuất MP4 1080p miễn phí (không hình mờ): ${res.data.fileName || res.data.outputPath}`
+      );
+    } else if ((res.status === 402 && res.data?.code === "PRO_REQUIRED") || res.status === 429) {
       useStudioStore.setState({ isRendering: false, renderProgress: 0 });
+      onDone?.();
       openPaywallForGate(res.data);
     } else {
       useStudioStore.setState({ isRendering: false, renderProgress: 0 });

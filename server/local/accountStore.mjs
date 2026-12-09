@@ -76,8 +76,13 @@ export function createAccountStore({ dataRoot, loadConfig }) {
     devices: [],
     maxSeenUtcMs: 0,
     lastSyncAt: 0,
-    aiReceipts: {}
+    aiReceipts: {},
+    dailyFreeExports: { date: "", count: 0 }
   };
+
+  function getUtcDateKey(nowMs = Date.now()) {
+    return new Date(nowMs).toISOString().slice(0, 10);
+  }
 
   function loadFromDisk() {
     try {
@@ -87,6 +92,18 @@ export function createAccountStore({ dataRoot, loadConfig }) {
       const decryptedAccess = decryptSecretValue(String(disk.accessToken || ""));
       const decryptedClockStr = decryptSecretValue(String(disk.maxSeenUtcEnc || ""));
       const parsedClock = Number(decryptedClockStr || disk.maxSeenUtcMs || 0);
+      let dailyFreeExports = { date: "", count: 0 };
+      try {
+        const decDaily = decryptSecretValue(String(disk.dailyFreeExportsEnc || ""));
+        if (decDaily) {
+          const parsedDaily = JSON.parse(decDaily);
+          if (parsedDaily && typeof parsedDaily.date === "string" && Number.isFinite(Number(parsedDaily.count))) {
+            dailyFreeExports = { date: parsedDaily.date, count: Math.max(0, Math.floor(Number(parsedDaily.count))) };
+          }
+        }
+      } catch {
+        // ignore corrupted daily counter
+      }
       state = {
         cloudApiUrl: String(disk.cloudApiUrl || "").trim(),
         accessToken: decryptedAccess,
@@ -96,7 +113,8 @@ export function createAccountStore({ dataRoot, loadConfig }) {
         devices: Array.isArray(disk.devices) ? disk.devices : [],
         maxSeenUtcMs: Number.isFinite(parsedClock) && parsedClock > 0 ? parsedClock : 0,
         lastSyncAt: Number(disk.lastSyncAt) || 0,
-        aiReceipts: disk.aiReceipts && typeof disk.aiReceipts === "object" ? disk.aiReceipts : {}
+        aiReceipts: disk.aiReceipts && typeof disk.aiReceipts === "object" ? disk.aiReceipts : {},
+        dailyFreeExports
       };
     } catch {
       // ignore corrupted file; keep clean defaults
@@ -118,6 +136,9 @@ export function createAccountStore({ dataRoot, loadConfig }) {
       user: state.user || null,
       devices: Array.isArray(state.devices) ? state.devices : [],
       maxSeenUtcEnc: state.maxSeenUtcMs > 0 ? encryptSecretValue(String(state.maxSeenUtcMs)) : "",
+      dailyFreeExportsEnc: state.dailyFreeExports?.date
+        ? encryptSecretValue(JSON.stringify(state.dailyFreeExports))
+        : "",
       lastSyncAt: state.lastSyncAt || 0,
       aiReceipts: state.aiReceipts || {}
     };
@@ -278,6 +299,31 @@ export function createAccountStore({ dataRoot, loadConfig }) {
     return null;
   }
 
+  function getFreeExportsUsedToday(nowMs = Date.now()) {
+    const today = getUtcDateKey(nowMs);
+    const localCnt = state.dailyFreeExports?.date === today ? Math.max(0, Number(state.dailyFreeExports.count) || 0) : 0;
+    const cloudCnt = Math.max(0, Number(state.user?.freeExportsUsedToday) || 0);
+    return Math.max(localCnt, cloudCnt);
+  }
+
+  function recordFreeExportToday(authoritativeCount = null, nowMs = Date.now()) {
+    const today = getUtcDateKey(nowMs);
+    const cur = state.dailyFreeExports?.date === today ? Math.max(0, Number(state.dailyFreeExports.count) || 0) : 0;
+    const next = Number.isFinite(Number(authoritativeCount)) && authoritativeCount !== null
+      ? Math.max(cur, Math.floor(Number(authoritativeCount)))
+      : cur + 1;
+    state.dailyFreeExports = { date: today, count: next };
+    if (state.user && typeof state.user === "object") {
+      state.user = { ...state.user, freeExportsUsedToday: next };
+    }
+    try {
+      saveToDisk();
+    } catch {
+      // non-fatal
+    }
+    return next;
+  }
+
   function clearAiUsage(projectId = "") {
     if (!projectId) return;
     const key = `proj:${String(projectId).trim()}`;
@@ -300,6 +346,8 @@ export function createAccountStore({ dataRoot, loadConfig }) {
     getUser: () => state.user || null,
     getDevices: () => (Array.isArray(state.devices) ? state.devices : []),
     getLastSyncAt: () => state.lastSyncAt || 0,
+    getFreeExportsUsedToday,
+    recordFreeExportToday,
     setSession,
     clearSession,
     checkAndAdvanceClock,

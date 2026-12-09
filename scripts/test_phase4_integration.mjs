@@ -218,7 +218,7 @@ try {
   assert.equal(g1.data.code, "PRO_REQUIRED");
   assert.equal(g1.data.canStripToFreeExport, true, "Removable Pro features must allow strip-to-free MP4");
   const g1Ids = g1.data.features.map((f) => f.id);
-  for (const id of ["export_4k_2k", "export_60fps", "no_watermark", "pro_intro_card", "pro_blend_effects"]) {
+  for (const id of ["export_4k_2k", "export_60fps", "pro_intro_card", "pro_blend_effects"]) {
     assert.ok(g1Ids.includes(id), `Gate 1a missing expected Pro feature: ${id}`);
   }
 
@@ -328,28 +328,47 @@ try {
   assert.equal(licenseGuard.verifyAiReceipt(alignRes.data.aiReceipt).valid, true, "aiReceipt Ed25519 signature must verify");
   assert.equal(alignRes.data.lines.length, 1);
 
-  // Free user after AI Sync: clean (no watermark) export -> 402 with canStripToFreeExport=true;
-  // Save .ksproj -> 402 with canStripToFreeExport=false; 1080p 30fps watermarked export -> allowed!
-  const gAiClean = await dReq("/api/export/render", {
-    method: "POST",
-    body: {
-      projectId: "proj_ai_1",
-      vocalsPath: testWav,
-      resolution: "1080p",
-      fps: 30,
-      formatMode: "mp4_h264",
-      forceKaramaxFreeWatermark: false
-    }
-  });
-  assert.equal(gAiClean.status, 402, "Free clean (no-watermark) export after AI Sync must require Pro");
-  assert.equal(gAiClean.data.canStripToFreeExport, true, "Free user can still strip to 1080p watermarked MP4");
+  // Free user after AI Sync:
+  // - Gate 1c already consumed 1/5 clean export -> exports 2..5 clean allowed without watermark;
+  // - Export 6 without watermark -> 402 (canStripToFreeExport=true, watermarkRequired=true);
+  // - Exports 6..7 with watermark -> allowed (forceWatermark=true);
+  // - Export 8 -> 429 hard cap (canStripToFreeExport=false);
+  // - Save .ksproj -> 402 (canStripToFreeExport=false).
   const gSave = await dReq("/api/account/check-gate", {
     method: "POST",
     body: { action: "save_project", project: { id: "proj_ai_1" } }
   });
   assert.equal(gSave.data.allowed, false, "Free saving .ksproj must require Pro");
   assert.equal(gSave.data.canStripToFreeExport, false);
-  const gFreeWm = await dReq("/api/account/check-gate", {
+
+  const gClean2 = await dReq("/api/account/check-gate", {
+    method: "POST",
+    body: {
+      action: "export_video",
+      allowFreeWatermark: false,
+      project: { id: "proj_ai_1" },
+      exportConfig: { resolution: "1080p", fps: 30, formatMode: "mp4_h264" }
+    }
+  });
+  assert.equal(gClean2.data.allowed, true, "Free export #2/5 at 1080p 30fps must be clean without watermark");
+  assert.equal(gClean2.data.forceWatermark, false);
+
+  // Advance Free daily counter to 5 (exhausted 5 clean slots)
+  accountStore.recordFreeExportToday(5);
+  const gSlot6NoWm = await dReq("/api/account/check-gate", {
+    method: "POST",
+    body: {
+      action: "export_video",
+      allowFreeWatermark: false,
+      project: { id: "proj_ai_1" },
+      exportConfig: { resolution: "1080p", fps: 30, formatMode: "mp4_h264" }
+    }
+  });
+  assert.equal(gSlot6NoWm.data.allowed, false, "Export #6 without watermark must require Pro or watermark");
+  assert.equal(gSlot6NoWm.data.canStripToFreeExport, true);
+  assert.equal(gSlot6NoWm.data.watermarkRequired, true);
+
+  const gSlot6Wm = await dReq("/api/account/check-gate", {
     method: "POST",
     body: {
       action: "export_video",
@@ -358,9 +377,25 @@ try {
       exportConfig: { resolution: "1080p", fps: 30, formatMode: "mp4_h264", forceKaramaxFreeWatermark: true }
     }
   });
-  assert.equal(gFreeWm.data.allowed, true, "Free 1080p 30fps watermarked MP4 export must be allowed after AI Sync");
-  assert.equal(gFreeWm.data.forceWatermark, true);
-  console.log("[PASS] Test 4: Cloud Align -> Free 1080p Watermarked Allowed, Clean/Save/NLE Locked to Pro");
+  assert.equal(gSlot6Wm.data.allowed, true, "Export #6 with watermark must be allowed");
+  assert.equal(gSlot6Wm.data.forceWatermark, true);
+
+  // Advance Free daily counter to 7 (hard cap reached) -> blocked with 429 and canStripToFreeExport=false!
+  accountStore.recordFreeExportToday(7);
+  const gSlot8Hard = await dReq("/api/export/render", {
+    method: "POST",
+    body: {
+      projectId: "proj_ai_1",
+      vocalsPath: testWav,
+      resolution: "1080p",
+      fps: 30,
+      formatMode: "mp4_h264",
+      forceKaramaxFreeWatermark: true
+    }
+  });
+  assert.equal(gSlot8Hard.status, 429, "Export #8/7 must hit hard cap 429");
+  assert.equal(gSlot8Hard.data.canStripToFreeExport, false);
+  console.log("[PASS] Test 4: Free 5-Clean -> 6..7 Watermarked -> 8+ Hard Cap 429 + Save/NLE Locked to Pro");
 
   // -------------------------------------------------------------------------
   // TEST 5: Upgrade to Pro -> Refresh -> Shutdown CloudServer -> Offline Unlock!

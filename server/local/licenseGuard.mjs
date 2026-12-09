@@ -9,6 +9,8 @@ import fs from "fs";
 import path from "path";
 import {
   FREE_AI_DAILY_LIMIT,
+  FREE_CLEAN_EXPORT_DAILY_LIMIT,
+  FREE_HARD_EXPORT_DAILY_LIMIT,
   FREE_TRIAL_DAYS,
   PRO_FEATURES,
   detectUsedProFeatures,
@@ -352,15 +354,26 @@ export function createLicenseGuard({ accountStore }) {
       proMeta: mergedProMeta
     };
 
+    const storedUser = accountStore.getUser() || {};
+    const freeExportsUsedToday = typeof accountStore.getFreeExportsUsedToday === "function"
+      ? accountStore.getFreeExportsUsedToday(nowMs)
+      : Math.max(0, Number(storedUser.freeExportsUsedToday) || 0);
+    const freeCleanLimit = Number(storedUser.freeCleanExportDailyLimit ?? FREE_CLEAN_EXPORT_DAILY_LIMIT);
+    const freeHardLimit = Number(storedUser.freeHardExportDailyLimit ?? FREE_HARD_EXPORT_DAILY_LIMIT);
+
     const report = detectUsedProFeatures({
       project: effectiveProject,
       subtitleStyle,
       exportConfig,
       action,
-      allowFreeWatermark
+      allowFreeWatermark,
+      freeExportsUsedToday,
+      freeCleanLimit,
+      freeHardLimit
     });
 
     const allowed = !report.requiresPro;
+    const isHardLimit = Boolean(report.hardDailyLimitReached);
     return {
       allowed,
       isPro: false,
@@ -369,10 +382,15 @@ export function createLicenseGuard({ accountStore }) {
       gateLabel: getGateDisplayLabel(action),
       requiresPro: report.requiresPro,
       canStripToFreeExport: report.canStripToFreeExport,
-      forceWatermark: action === "export_video" && allowed,
+      watermarkRequired: Boolean(report.watermarkRequired),
+      hardDailyLimitReached: isHardLimit,
+      freeExportsUsedToday,
+      freeCleanExportDailyLimit: freeCleanLimit,
+      freeHardExportDailyLimit: freeHardLimit,
+      forceWatermark: action === "export_video" && allowed && Boolean(report.watermarkRequired || exportConfig?.forceKaramaxFreeWatermark),
       features: report.features,
-      statusCode: allowed ? 200 : 402,
-      code: allowed ? "OK" : "PRO_REQUIRED",
+      statusCode: allowed ? 200 : isHardLimit ? 429 : 402,
+      code: allowed ? "OK" : isHardLimit ? "FREE_DAILY_EXPORT_LIMIT_REACHED" : "PRO_REQUIRED",
       license
     };
   }
@@ -381,20 +399,29 @@ export function createLicenseGuard({ accountStore }) {
     if (evaluation.allowed) return true;
     const names = (evaluation.features || []).map((f) => f.label).join(", ");
     const trialDays = evaluation.freeTrialDays || evaluation.license?.freeTrialDays || FREE_TRIAL_DAYS;
+    const hardLimit = evaluation.freeHardExportDailyLimit ?? FREE_HARD_EXPORT_DAILY_LIMIT;
+    const cleanLimit = evaluation.freeCleanExportDailyLimit ?? FREE_CLEAN_EXPORT_DAILY_LIMIT;
     const msg = evaluation.license?.clockTampered
       ? "Phát hiện đồng hồ hệ thống bị chỉnh lùi. Vui lòng đồng bộ lại giờ Windows và làm mới bản quyền."
       : evaluation.freeTrialExpired
         ? `Tài khoản Miễn phí đã hết hạn dùng thử ${trialDays} ngày. Vui lòng nâng cấp Karamax Pro để tiếp tục xuất video và sử dụng đầy đủ tính năng.`
-        : `Tính năng yêu cầu gói Karamax Pro (${evaluation.gateLabel}): ${names || "Gói Pro"}.`;
-    res.status(402).json({
+        : evaluation.hardDailyLimitReached
+          ? `Tài khoản Miễn phí đã đạt giới hạn cứng ${hardLimit} bài/ngày (${cleanLimit} bài không hình mờ + ${Math.max(0, hardLimit - cleanLimit)} bài có hình mờ). Vui lòng quay lại ngày mai hoặc nâng cấp Karamax Pro không giới hạn.`
+          : `Tính năng yêu cầu gói Karamax Pro (${evaluation.gateLabel}): ${names || "Gói Pro"}.`;
+    res.status(evaluation.statusCode || 402).json({
       ok: false,
       success: false,
-      code: "PRO_REQUIRED",
+      code: evaluation.code || "PRO_REQUIRED",
       action: evaluation.action,
       gateLabel: evaluation.gateLabel,
       requiresPro: true,
       canStripToFreeExport: Boolean(evaluation.canStripToFreeExport),
       freeTrialExpired: Boolean(evaluation.freeTrialExpired),
+      hardDailyLimitReached: Boolean(evaluation.hardDailyLimitReached),
+      watermarkRequired: Boolean(evaluation.watermarkRequired),
+      freeExportsUsedToday: evaluation.freeExportsUsedToday ?? 0,
+      freeCleanExportDailyLimit: cleanLimit,
+      freeHardExportDailyLimit: hardLimit,
       features: evaluation.features || [],
       licenseReason: evaluation.license?.reason || "FREE_PLAN",
       clockTampered: Boolean(evaluation.license?.clockTampered),
