@@ -4,6 +4,14 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.5.23] - 2026-12-09 (Sửa Lỗi Chồng Lớp Hộp Thoại Phím Tắt Với Thanh Timeline & Thanh Tài Khoản)
+
+### Sửa lỗi
+- **Sửa triệt để lỗi thanh đầu phát Timeline (`z-40`) và thanh Tài khoản (`#kmx-account-bar-host`) chồng lên trên hộp thoại `Bảng phím tắt nhanh — Karamax` (`brandOverride.js`)**: nâng ngữ cảnh xếp chồng (`stacking context`) của thanh MenuBar chứa hộp thoại và toàn bộ `.ks-modal-backdrop` lên `z-index: 10050` (cùng phân tầng chuẩn `10060 / 10080` cho các hộp thoại con).
+- **Cố định chiều cao hợp lý theo màn hình cho `Bảng phím tắt nhanh` (`helpModalsAddon.css`)**: đặt `height: min(680px, calc(100vh - 56px))` để tiêu đề đầu hộp thoại và chân nút `Đóng` luôn hiển thị trọn vẹn giữa màn hình trên mọi độ phân giải, chỉ cuộn phần danh sách phím tắt bên trong.
+
+---
+
 ## [1.5.22] - 2026-12-09 (Tùy Chỉnh Phím Tắt & Quản Lý Nhiều Bộ Phím Tắt Riêng)
 
 ### Tính năng mới
