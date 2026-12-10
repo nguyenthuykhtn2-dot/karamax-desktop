@@ -2,7 +2,7 @@ import { generateAssContent } from "../assGenerator.mjs";
 import { exportSeparatedAudio } from "../audioExporter.mjs";
 import { renderKaraokeVideo } from "../renderer.mjs";
 import { generateLrcContent, generateSrtContent, normalizeLyricsTimestamps, parseImportedSubtitleContent, splitLongLyricLines } from "../subtitles.mjs";
-import { getAdobePluginStatus, installAdobePlugin, notifyFrameServerInvalidate } from "#runtime/nle/adobeBridge.mjs";
+import { ensureAdobeBridgeRegistry, getAdobePluginStatus, installAdobePlugin, notifyFrameServerInvalidate } from "#runtime/nle/adobeBridge.mjs";
 import { exportProjectToCapCut, getCapCutStatus, openCapCutDesktop } from "#runtime/nle/capcutExporter.mjs";
 import { readKmxFile, writeKmxFile } from "#runtime/nle/kmxFormat.mjs";
 import { Router as Router2 } from "express";
@@ -270,6 +270,11 @@ function createExportRouter(ctx) {
             ...(mediaFilePath ? { videoPath: String(mediaFilePath) } : {})
           }
         });
+        try {
+          ensureAdobeBridgeRegistry(ctx.unpackedRoot || ctx.projectRoot);
+        } catch {
+          // non-fatal
+        }
         notifyFrameServerInvalidate(kmxResult.kmxPath);
         return res.json({
           success: true,

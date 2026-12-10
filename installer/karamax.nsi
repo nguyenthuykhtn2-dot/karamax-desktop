@@ -186,7 +186,7 @@ Function .onInit
   ${If} $IsUpgrade == "1"
     StrCpy $WelcomeText "Đã tự động tìm thấy ${APP_NAME} đang cài tại:$\r$\n$INSTDIR$\r$\n$\r$\nNhấn Tiếp để cập nhật ngay lên ${APP_NAME} ${APP_VERSION} (giữ nguyên toàn bộ dự án, mẫu phụ đề và cài đặt)."
   ${Else}
-    StrCpy $WelcomeText "Trình hướng dẫn này sẽ cài đặt ${APP_NAME} — Karaoke Video Workstation lên máy tính của bạn.$\r$\n$\r$\nGói cài đặt siêu nhẹ (~83 MB). Khi mở lần đầu, ${APP_NAME} sẽ hỗ trợ tải 1 lần gói tách nhạc nền Local phù hợp với CPU hoặc GPU NVIDIA RTX của máy.$\r$\n$\r$\nNhấn Tiếp để bắt đầu."
+    StrCpy $WelcomeText "Trình hướng dẫn này sẽ cài đặt ${APP_NAME} — Karaoke Video Workstation lên máy tính của bạn.$\r$\n$\r$\nKhi mở lần đầu, ${APP_NAME} sẽ hỗ trợ tải 1 lần gói tách nhạc nền Local phù hợp với CPU hoặc GPU NVIDIA RTX của máy.$\r$\n$\r$\nNhấn Tiếp để bắt đầu."
   ${EndIf}
 
   ${IfNot} ${RunningX64}
@@ -261,6 +261,18 @@ Section "Karamax Core" SecMain
           FileClose $R9
         ${EndIf}
     ${EndIf}
+    ; Stop only our bundled Premiere frame_server node.exe if it is currently locked from an earlier run
+    ${If} ${FileExists} "$INSTDIR\resources\app.asar.unpacked\nle_bridge\frame_server\node.exe"
+      ClearErrors
+      FileOpen $R9 "$INSTDIR\resources\app.asar.unpacked\nle_bridge\frame_server\node.exe" a
+      ${If} ${Errors}
+        System::Call 'kernel32::SetEnvironmentVariable(t "KM_FS_NODE", t "$INSTDIR\resources\app.asar.unpacked\nle_bridge\frame_server\node.exe")'
+        nsExec::Exec 'powershell -NoProfile -WindowStyle Hidden -Command "Get-Process node -ErrorAction SilentlyContinue | Where-Object { $$_.Path -eq $$env:KM_FS_NODE } | Stop-Process -Force"'
+        Sleep 500
+      ${Else}
+        FileClose $R9
+      ${EndIf}
+    ${EndIf}
   ${EndIf}
 
   DetailPrint "Đang sao chép tệp ứng dụng ${APP_NAME}..."
@@ -273,8 +285,9 @@ Section "Karamax Core" SecMain
   IntFmt $0 "0x%08X" $0
 
   WriteRegStr HKCU "${REG_APP_KEY}" "InstallDir" "$INSTDIR"
-  ; Keep Adobe Premiere/AE KaramaxImporter.prm pointing to the exact unpacked frame_server directory
+  ; Keep Adobe Premiere/AE KaramaxImporter.prm pointing to the exact unpacked frame_server & bundled node.exe
   WriteRegStr HKCU "Software\KaramaxStudio" "InstallDir" "$INSTDIR\resources\app.asar.unpacked"
+  WriteRegStr HKCU "Software\KaramaxStudio" "NodeExe" "$INSTDIR\resources\app.asar.unpacked\nle_bridge\frame_server\node.exe"
   ; If Adobe MediaCore plugin was previously installed, silently refresh KaramaxImporter.prm when unlocked
   IfFileExists "$PROGRAMFILES64\Adobe\Common\Plug-ins\7.0\MediaCore\KaramaxImporter.prm" 0 skip_adobe_prm_refresh
     CopyFiles /SILENT "$INSTDIR\resources\app.asar.unpacked\nle_bridge\adobe_prm\build\KaramaxImporter.prm" "$PROGRAMFILES64\Adobe\Common\Plug-ins\7.0\MediaCore\KaramaxImporter.prm"

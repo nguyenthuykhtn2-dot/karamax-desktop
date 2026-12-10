@@ -448,6 +448,21 @@ async function run() {
     if (!fs.existsSync(srcFile)) throw new Error(`Missing NLE frame_server runtime file: ${srcFile}`);
     writeUtf8NoBom(path.join(frameServerRuntimeDir, dstName), fs.readFileSync(srcFile, "utf8"));
   }
+  // Bundle portable standalone node.exe inside unpacked nle_bridge/frame_server so Adobe Premiere Pro /
+  // After Effects can auto-spawn server.mjs on clean customer PCs without Node.js installed
+  // (Karamax.exe keeps Electron Fuse RunAsNode=false locked; this node.exe is SHA-256 signed in integrity.json).
+  const nodeExeCandidates = [
+    process.env.KARAMAX_FRAME_NODE_EXE || "",
+    process.execPath.toLowerCase().endsWith("node.exe") ? process.execPath : "",
+    "C:\\Program Files\\nodejs\\node.exe"
+  ].filter(Boolean);
+  const srcNodeExe = nodeExeCandidates.find((p) => fs.existsSync(p));
+  if (!srcNodeExe) {
+    throw new Error(`Missing standalone node.exe required for Adobe NLE frame_server. Checked: ${nodeExeCandidates.join(" ; ")}`);
+  }
+  const dstNodeExe = path.join(appStagingDir, "nle_bridge", "frame_server", "node.exe");
+  fs.copyFileSync(srcNodeExe, dstNodeExe);
+  console.log(`[build_release] Bundled standalone NLE node.exe (${(fs.statSync(dstNodeExe).size / (1024 * 1024)).toFixed(1)} MB) from ${srcNodeExe}.`);
 
   copyDirFiltered(path.join(APP_ROOT, "public", "fonts"), path.join(appStagingDir, "public", "fonts"));
   if (fs.existsSync(path.join(APP_ROOT, "THIRD_PARTY_LICENSES.txt"))) {

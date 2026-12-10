@@ -5,6 +5,7 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { createStreamExportRouter } from "#runtime/webcodecsMuxer.mjs";
+import { ensureAdobeBridgeRegistry } from "#runtime/nle/adobeBridge.mjs";
 import { createServerContext } from "./local/routes/context.mjs";
 import { verifyUnpackedIntegrity } from "./local/licenseGuard.mjs";
 import { streamLocalMedia } from "./local/media.mjs";
@@ -219,6 +220,7 @@ function createServerApp(options) {
   return {
     app,
     projectRoot: ctx.projectRoot,
+    unpackedRoot: ctx.unpackedRoot,
     dataRoot: ctx.dataRoot,
     tempDir: ctx.tempDir,
     outputDir: ctx.outputDir,
@@ -246,6 +248,13 @@ function startBackendServerFromUtility() {
   const instance = createServerApp();
   const server = instance.app.listen(PORT, "127.0.0.1", () => {
     console.log(`[Karamax] Backend listening on http://127.0.0.1:${PORT}`);
+    setImmediate(() => {
+      try {
+        ensureAdobeBridgeRegistry(instance.unpackedRoot || instance.projectRoot);
+      } catch {
+        // non-fatal
+      }
+    });
     try {
       process.parentPort?.postMessage({ type: "ready", port: PORT });
     } catch {

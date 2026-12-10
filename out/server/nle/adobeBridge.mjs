@@ -24,21 +24,33 @@ function detectAdobeApps() {
   return apps;
 }
 
-function readRegistryInstallDir() {
+function readRegistryValue(valName) {
   try {
-    const res = spawnSync("reg", ["query", "HKCU\\Software\\KaramaxStudio", "/v", "InstallDir"], {
+    const res = spawnSync("reg", ["query", "HKCU\\Software\\KaramaxStudio", "/v", valName], {
       encoding: "utf8",
       windowsHide: true,
       timeout: 3000
     });
     if (res.status === 0 && res.stdout) {
-      const m = res.stdout.match(/InstallDir\s+REG_SZ\s+(.+)/i);
+      const rx = new RegExp(`${valName}\\s+REG_SZ\\s+(.+)`, "i");
+      const m = res.stdout.match(rx);
       if (m) return m[1].trim();
     }
   } catch {
     // ignore
   }
   return null;
+}
+
+function writeRegistryValue(valName, value) {
+  spawnSync("reg", ["add", "HKCU\\Software\\KaramaxStudio", "/v", valName, "/t", "REG_SZ", "/d", String(value), "/f"], {
+    windowsHide: true,
+    timeout: 3000
+  });
+}
+
+function readRegistryInstallDir() {
+  return readRegistryValue("InstallDir");
 }
 
 function resolveBridgeRoot(projectRoot) {
@@ -49,11 +61,95 @@ function resolveBridgeRoot(projectRoot) {
   return raw;
 }
 
+function resolveFrameServerNodeExe(root) {
+  const bundled = root ? path.join(root, "nle_bridge", "frame_server", "node.exe") : "";
+  if (bundled && fs.existsSync(bundled)) return bundled;
+  if (process.execPath.toLowerCase().endsWith("node.exe") && fs.existsSync(process.execPath)) {
+    return process.execPath;
+  }
+  if (fs.existsSync("C:\\Program Files\\nodejs\\node.exe")) {
+    return "C:\\Program Files\\nodejs\\node.exe";
+  }
+  return "node.exe";
+}
+
+function notifyFrameServerShutdown() {
+  try {
+    const req = Buffer.allocUnsafe(36);
+    req.writeUInt32LE(0x51524d4b, 0); // 'KMRQ'
+    req.writeUInt32LE(4, 4);          // CMD_SHUTDOWN
+    req.writeUInt32LE(0, 8);
+    req.writeUInt32LE(0, 12);
+    req.writeDoubleLE(0, 16);
+    req.writeBigUInt64LE(0n, 24);
+    req.writeUInt32LE(0, 32);
+
+    const sock = net.createConnection(PIPE_NAME, () => {
+      sock.write(req);
+      setTimeout(() => sock.end(), 120);
+    });
+    sock.setTimeout(500, () => sock.destroy());
+    sock.on("error", () => {});
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Keeps HKCU\Software\KaramaxStudio\{InstallDir,NodeExe} synchronized with the active
+ * Karamax installation so even a previously installed KaramaxImporter.prm immediately
+ * launches the self-contained bundled node.exe without requiring Node.js or UAC.
+ */
+export function ensureAdobeBridgeRegistry(projectRoot) {
+  if (process.platform !== "win32" || process.env.KARASTUDIO_HEADLESS_SMOKE === "1") {
+    return { updated: false };
+  }
+  const root = resolveBridgeRoot(projectRoot);
+  if (!root) return { updated: false };
+  const frameServerPath = path.join(root, "nle_bridge", "frame_server", "server.mjs");
+  if (!fs.existsSync(frameServerPath)) return { updated: false };
+
+  const nodeExe = resolveFrameServerNodeExe(root);
+  const curInstallDir = readRegistryValue("InstallDir") || "";
+  const curNodeExe = readRegistryValue("NodeExe") || "";
+  let updated = false;
+
+  if (curInstallDir.toLowerCase() !== root.toLowerCase()) {
+    writeRegistryValue("InstallDir", root);
+    updated = true;
+  }
+  if (curNodeExe.toLowerCase() !== nodeExe.toLowerCase()) {
+    writeRegistryValue("NodeExe", nodeExe);
+    updated = true;
+  }
+
+  // Best-effort refresh of already-installed MediaCore plugin when unlocked and writable
+  const builtPrmPath = path.join(root, "nle_bridge", "adobe_prm", "build", PRM_FILENAME);
+  const destPath = path.join(MEDIACORE_DIR, PRM_FILENAME);
+  try {
+    if (fs.existsSync(builtPrmPath) && fs.existsSync(destPath)) {
+      const srcStat = fs.statSync(builtPrmPath);
+      const dstStat = fs.statSync(destPath);
+      if (srcStat.size !== dstStat.size || Math.floor(srcStat.mtimeMs) > Math.floor(dstStat.mtimeMs)) {
+        fs.copyFileSync(builtPrmPath, destPath);
+      }
+    }
+  } catch {
+    // Premiere is open or Program Files requires elevation — user can still run with updated NodeExe registry
+  }
+
+  if (updated) {
+    notifyFrameServerShutdown();
+  }
+  return { updated, installDir: root, nodeExe };
+}
+
 export function getAdobePluginStatus(projectRoot) {
   const root = resolveBridgeRoot(projectRoot);
   const builtPrmPath = path.join(root, "nle_bridge", "adobe_prm", "build", PRM_FILENAME);
   const installedPrmPath = path.join(MEDIACORE_DIR, PRM_FILENAME);
   const frameServerPath = path.join(root, "nle_bridge", "frame_server", "server.mjs");
+  const bundledNodePath = path.join(root, "nle_bridge", "frame_server", "node.exe");
 
   const hasBuiltPrm = fs.existsSync(builtPrmPath);
   const isInstalled = fs.existsSync(installedPrmPath);
@@ -74,8 +170,11 @@ export function getAdobePluginStatus(projectRoot) {
     isInstalled,
     installedPrmPath,
     installedSize,
+    needsPrmUpdate: Boolean(hasBuiltPrm && isInstalled && builtSize !== installedSize),
     hasFrameServer: fs.existsSync(frameServerPath),
+    hasBundledNode: fs.existsSync(bundledNodePath),
     registryInstallDir: readRegistryInstallDir(),
+    registryNodeExe: readRegistryValue("NodeExe"),
     adobeApps: detectAdobeApps()
   };
 }
@@ -101,19 +200,10 @@ export function installAdobePlugin(projectRoot) {
   }
 
   // Register InstallDir & NodeExe in HKCU\Software\KaramaxStudio so .prm auto-spawns Frame Server even when Karamax is closed
-  const nodeExe = process.execPath.toLowerCase().endsWith("node.exe")
-    ? process.execPath
-    : fs.existsSync("C:\\Program Files\\nodejs\\node.exe")
-      ? "C:\\Program Files\\nodejs\\node.exe"
-      : "node.exe";
-  spawnSync("reg", ["add", "HKCU\\Software\\KaramaxStudio", "/v", "InstallDir", "/t", "REG_SZ", "/d", root, "/f"], {
-    windowsHide: true,
-    timeout: 3000
-  });
-  spawnSync("reg", ["add", "HKCU\\Software\\KaramaxStudio", "/v", "NodeExe", "/t", "REG_SZ", "/d", nodeExe, "/f"], {
-    windowsHide: true,
-    timeout: 3000
-  });
+  const nodeExe = resolveFrameServerNodeExe(root);
+  writeRegistryValue("InstallDir", root);
+  writeRegistryValue("NodeExe", nodeExe);
+  notifyFrameServerShutdown();
 
   return {
     success: true,

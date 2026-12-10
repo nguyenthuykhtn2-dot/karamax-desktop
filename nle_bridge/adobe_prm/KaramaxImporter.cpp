@@ -155,6 +155,25 @@ static std::wstring ReadRegString(HKEY root, const wchar_t* subKey, const wchar_
 	return std::wstring(buf);
 }
 
+static void LogPrmFailure(const std::wstring& msg) {
+	wchar_t tmpDir[MAX_PATH]{};
+	DWORD n = GetTempPathW(MAX_PATH, tmpDir);
+	if (n == 0 || n >= MAX_PATH) return;
+	std::wstring logPath = std::wstring(tmpDir) + L"karamax_prm.log";
+	HANDLE h = CreateFileW(logPath.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (h == INVALID_HANDLE_VALUE) return;
+	SYSTEMTIME st{};
+	GetLocalTime(&st);
+	wchar_t prefix[64]{};
+	swprintf_s(prefix, L"[%04u-%02u-%02u %02u:%02u:%02u] ", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+	std::string utf8 = WideToUtf8((std::wstring(prefix) + msg + L"\r\n").c_str());
+	DWORD written = 0;
+	if (!utf8.empty()) {
+		WriteFile(h, utf8.data(), static_cast<DWORD>(utf8.size()), &written, nullptr);
+	}
+	CloseHandle(h);
+}
+
 static std::wstring ResolveInstallDirWithServer() {
 	auto checkDir = [](const std::wstring& dir) -> std::wstring {
 		if (dir.empty()) return {};
@@ -175,9 +194,13 @@ static std::wstring ResolveInstallDirWithServer() {
 	d = checkDir(ReadRegString(HKEY_LOCAL_MACHINE, L"Software\\Karamax", L"InstallDir"));
 	if (!d.empty()) return d;
 
-	wchar_t localAppData[MAX_PATH]{};
-	if (GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH) > 0) {
-		d = checkDir(std::wstring(localAppData) + L"\\Programs\\Karamax");
+	wchar_t envDir[MAX_PATH]{};
+	if (GetEnvironmentVariableW(L"LOCALAPPDATA", envDir, MAX_PATH) > 0) {
+		d = checkDir(std::wstring(envDir) + L"\\Programs\\Karamax");
+		if (!d.empty()) return d;
+	}
+	if (GetEnvironmentVariableW(L"ProgramFiles", envDir, MAX_PATH) > 0) {
+		d = checkDir(std::wstring(envDir) + L"\\Karamax");
 		if (!d.empty()) return d;
 	}
 	return {};
@@ -186,27 +209,40 @@ static std::wstring ResolveInstallDirWithServer() {
 static bool TryStartFrameServerDaemon() {
 	static std::mutex spawnMtx;
 	static ULONGLONG lastSpawnAttemptMs = 0;
+	static bool lastSpawnSucceeded = false;
 	std::lock_guard<std::mutex> lock(spawnMtx);
 
 	ULONGLONG now = GetTickCount64();
-	if (now - lastSpawnAttemptMs < 6000ULL) {
-		return true; // Another thread just spawned it
+	if (lastSpawnAttemptMs != 0 && (now - lastSpawnAttemptMs) < 6000ULL) {
+		return lastSpawnSucceeded;
 	}
 	lastSpawnAttemptMs = now;
+	lastSpawnSucceeded = false;
 
 	std::wstring installDir = ResolveInstallDirWithServer();
-	if (installDir.empty()) return false;
+	if (installDir.empty()) {
+		LogPrmFailure(L"Spawn failed: could not locate Karamax installDir containing nle_bridge\\frame_server\\server.mjs");
+		return false;
+	}
 
-	std::wstring nodeExe = ReadRegString(HKEY_CURRENT_USER, L"Software\\KaramaxStudio", L"NodeExe");
-	if (nodeExe.empty() || !PathFileExistsW(nodeExe.c_str())) {
-		nodeExe = L"C:\\Program Files\\nodejs\\node.exe";
-		if (!PathFileExistsW(nodeExe.c_str())) {
-			nodeExe = L"node.exe";
+	// Prefer self-contained bundled node.exe shipped inside nle_bridge\frame_server
+	// so .kmx works out of the box on clean Windows PCs without Node.js installed.
+	std::wstring nodeExe = installDir + L"\\nle_bridge\\frame_server\\node.exe";
+	if (!PathFileExistsW(nodeExe.c_str())) {
+		nodeExe = ReadRegString(HKEY_CURRENT_USER, L"Software\\KaramaxStudio", L"NodeExe");
+		if (nodeExe.empty() || !PathFileExistsW(nodeExe.c_str())) {
+			nodeExe = L"C:\\Program Files\\nodejs\\node.exe";
+			if (!PathFileExistsW(nodeExe.c_str())) {
+				nodeExe = L"node.exe";
+			}
 		}
 	}
 
 	std::wstring serverScript = installDir + L"\\nle_bridge\\frame_server\\server.mjs";
-	if (!PathFileExistsW(serverScript.c_str())) return false;
+	if (!PathFileExistsW(serverScript.c_str())) {
+		LogPrmFailure(L"Spawn failed: missing server.mjs at " + serverScript);
+		return false;
+	}
 
 	std::wstring cmdLine = L"\"" + nodeExe + L"\" \"" + serverScript + L"\"";
 	std::vector<wchar_t> cmdBuf(cmdLine.begin(), cmdLine.end());
@@ -234,8 +270,11 @@ static bool TryStartFrameServerDaemon() {
 	if (ok) {
 		CloseHandle(pi.hThread);
 		CloseHandle(pi.hProcess);
+		lastSpawnSucceeded = true;
 		return true;
 	}
+	DWORD errCode = GetLastError();
+	LogPrmFailure(L"CreateProcessW failed (err=" + std::to_wstring(errCode) + L") nodeExe=" + nodeExe + L" script=" + serverScript);
 	return false;
 }
 
