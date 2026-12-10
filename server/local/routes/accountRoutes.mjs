@@ -318,8 +318,8 @@ export function createAccountRouter(ctx) {
       const currentLic = licenseGuard.verifyLocalLicense();
       const prevPlan = String(prevUser.plan || "free").toLowerCase();
       const nextPlan = String(nextUser.plan || "free").toLowerCase();
-      const prevExp = String(prevUser.plan_expires_at || "");
-      const nextExp = String(nextUser.plan_expires_at || "");
+      const prevExp = String(prevUser.planExpiresAt || prevUser.plan_expires_at || currentLic.planExpiresAt || "");
+      const nextExp = String(nextUser.planExpiresAt || nextUser.plan_expires_at || "");
       const remoteIsPro = nextPlan === "pro" || nextPlan === "studio";
       const planChanged = prevPlan !== nextPlan || prevExp !== nextExp || (remoteIsPro && !currentLic.isPro);
       if (!planChanged) {

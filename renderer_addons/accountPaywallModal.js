@@ -81,7 +81,12 @@ export function renderPaywallModal({ status, gateInfo, onClose, onStripFreeExpor
     priceYearVnd: 790000
   };
 
-  const { backdrop, modal, body } = makeModalBackdrop(`Mở khóa ${gateLabel}`, "PRO", onClose, true);
+  const readExpiryIso = (st) => String(st?.user?.planExpiresAt || st?.user?.plan_expires_at || st?.license?.planExpiresAt || "");
+  const isCurrentPro = Boolean(status?.isPro);
+  const currentExpIso = readExpiryIso(status);
+  const currentExpMs = currentExpIso ? new Date(currentExpIso).getTime() : 0;
+  const headerTitle = gateInfo?.modalTitle || `Mở khóa ${gateLabel}`;
+  const { backdrop, modal, body } = makeModalBackdrop(headerTitle, "PRO", onClose, true);
 
   const feedbackEl = el("div", "kmx-ap-alert");
   feedbackEl.style.display = "none";
@@ -130,6 +135,7 @@ export function renderPaywallModal({ status, gateInfo, onClose, onStripFreeExpor
     {
       id: "month",
       title: "1 Tháng",
+      days: 30,
       price: Number(proPlan.priceMonthVnd) || 99000,
       sub: "99k / tháng",
       badge: ""
@@ -137,6 +143,7 @@ export function renderPaywallModal({ status, gateInfo, onClose, onStripFreeExpor
     {
       id: "quarter",
       title: "3 Tháng",
+      days: 90,
       price: Number(proPlan.priceQuarterVnd) || 249000,
       sub: "~83k / tháng",
       badge: "-16%"
@@ -144,12 +151,13 @@ export function renderPaywallModal({ status, gateInfo, onClose, onStripFreeExpor
     {
       id: "year",
       title: "1 Năm",
+      days: 365,
       price: Number(proPlan.priceYearVnd) || 790000,
       sub: "~66k / tháng",
       badge: "PHỔ BIẾN"
     }
   ];
-  let selectedPlan = planOptions[2];
+  let selectedPlan = planOptions.find((p) => p.id === gateInfo?.defaultPlanId) || planOptions[2];
 
   const grid = el("div", "kmx-ap-plans is-three");
   const cardNodes = new Map();
@@ -238,6 +246,11 @@ export function renderPaywallModal({ status, gateInfo, onClose, onStripFreeExpor
     const amountVal = el("span", "kmx-qr-v kmx-qr-amount kmx-ap-mono", "");
     infoCol.appendChild(makeKv("Số tiền", amountVal));
 
+    const nextExpVal = isCurrentPro ? el("span", "kmx-qr-v kmx-ap-mono", "") : null;
+    if (nextExpVal) {
+      infoCol.appendChild(makeKv("Hạn mới dự kiến", nextExpVal));
+    }
+
     const codeWrap = el("div", "kmx-qr-val-row");
     codeWrap.appendChild(el("span", "kmx-acc-plan is-pro", orderCode));
     codeWrap.appendChild(makeCopyBtn(orderCode, "Sao chép"));
@@ -258,6 +271,11 @@ export function renderPaywallModal({ status, gateInfo, onClose, onStripFreeExpor
 
     updatePaymentView = () => {
       amountVal.textContent = `${formatVnd(selectedPlan.price)} (${selectedPlan.title})`;
+      if (nextExpVal) {
+        const baseMs = currentExpMs > Date.now() ? currentExpMs : Date.now();
+        const estDate = new Date(baseMs + selectedPlan.days * 86400000).toLocaleDateString("vi-VN");
+        nextExpVal.textContent = `${estDate} (+${selectedPlan.days} ngày)`;
+      }
       if (qrImg && qrStateEl) {
         const qrUrl = buildVietQrUrl(payment, { amount: selectedPlan.price, orderCode });
         qrStateEl.textContent = "Đang tạo mã VietQR...";
@@ -280,8 +298,8 @@ export function renderPaywallModal({ status, gateInfo, onClose, onStripFreeExpor
   let backBtn = null;
 
   if (authed) {
-    const initialIsPro = Boolean(status?.isPro);
-    const initialExpiresAt = String(status?.user?.plan_expires_at || "");
+    const initialIsPro = isCurrentPro;
+    const initialExpiresAt = currentExpIso;
 
     const liveBar = el("div", "kmx-qr-live-bar");
     const liveDot = el("span", "kmx-qr-live-dot");
@@ -304,9 +322,8 @@ export function renderPaywallModal({ status, gateInfo, onClose, onStripFreeExpor
     const handleUpgraded = (nextStatus) => {
       stopAutoPoll();
       liveBar.classList.add("is-success");
-      const expStr = nextStatus?.user?.plan_expires_at
-        ? new Date(nextStatus.user.plan_expires_at).toLocaleDateString("vi-VN")
-        : "";
+      const nextIso = readExpiryIso(nextStatus);
+      const expStr = nextIso ? new Date(nextIso).toLocaleDateString("vi-VN") : "";
       liveText.textContent = initialIsPro
         ? `✓ Đã nhận thanh toán VietQR — Gia hạn Karamax Pro thành công${expStr ? ` (đến ${expStr})` : ""}!`
         : `✓ Đã nhận thanh toán VietQR — Kích hoạt Karamax Pro thành công${expStr ? ` (đến ${expStr})` : ""}!`;
@@ -326,11 +343,12 @@ export function renderPaywallModal({ status, gateInfo, onClose, onStripFreeExpor
         const r = await actions.refreshAccount({ silent: true });
         if (stopped || !backdrop.isConnected) return;
         const upgradedFromFree = !initialIsPro && Boolean(r?.isPro);
+        const polledExp = readExpiryIso(r);
         const renewedExpiry =
           initialIsPro &&
           Boolean(r?.isPro) &&
-          String(r?.user?.plan_expires_at || "") !== "" &&
-          String(r?.user?.plan_expires_at || "") !== initialExpiresAt;
+          polledExp !== "" &&
+          polledExp !== initialExpiresAt;
         if (upgradedFromFree || renewedExpiry) {
           handleUpgraded(r);
         }

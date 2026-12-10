@@ -125,22 +125,33 @@ function stopPostQrUpgradeWatcher() {
   postQrInFlight = false;
 }
 
-function startPostQrUpgradeWatcher() {
+function getPlanExpiryIso(st) {
+  return String(st?.user?.planExpiresAt || st?.user?.plan_expires_at || st?.license?.planExpiresAt || "");
+}
+
+function startPostQrUpgradeWatcher(baselineIsPro = Boolean(accountStatus?.isPro), baselineExp = getPlanExpiryIso(accountStatus)) {
   stopPostQrUpgradeWatcher();
-  if (!accountStatus?.authenticated || accountStatus?.isPro) return;
+  if (!accountStatus?.authenticated) return;
   const startedAt = Date.now();
   const MAX_WATCH_MS = 3 * 60 * 1000;
 
+  const isCompleted = (st) => {
+    if (!st?.isPro) return false;
+    if (!baselineIsPro) return true;
+    const nextExp = getPlanExpiryIso(st);
+    return Boolean(nextExp && nextExp !== baselineExp);
+  };
+
   const tick = async () => {
     if (postQrInFlight) return;
-    if (!accountStatus?.authenticated || accountStatus?.isPro || Date.now() - startedAt > MAX_WATCH_MS) {
+    if (!accountStatus?.authenticated || isCompleted(accountStatus) || Date.now() - startedAt > MAX_WATCH_MS) {
       stopPostQrUpgradeWatcher();
       return;
     }
     postQrInFlight = true;
     try {
       const r = await accountActions.refreshAccount({ silent: true });
-      if (r?.isPro) {
+      if (isCompleted(r)) {
         stopPostQrUpgradeWatcher();
       }
     } catch {
@@ -181,8 +192,8 @@ function closeActiveModal() {
   } catch {
     // ignore
   }
-  if (h.watchPostQrOnClose && accountStatus?.authenticated && !accountStatus?.isPro) {
-    startPostQrUpgradeWatcher();
+  if (h.watchPostQrOnClose && accountStatus?.authenticated) {
+    startPostQrUpgradeWatcher(Boolean(h.watchBaselineIsPro), String(h.watchBaselineExp || ""));
   }
 }
 
@@ -268,13 +279,13 @@ const accountActions = {
 
   async refreshAccount({ silent = false } = {}) {
     const wasPro = Boolean(accountStatus?.isPro);
-    const prevExpiresAt = String(accountStatus?.user?.plan_expires_at || "");
+    const prevExpiresAt = getPlanExpiryIso(accountStatus);
     const res = await apiJson("/api/account/refresh", { method: "POST", body: { silent: Boolean(silent) } });
     if (res.ok && res.data) {
       accountStatus = res.data;
       titlebarWidget?.update(accountStatus);
       const nowPro = Boolean(accountStatus.isPro);
-      const nextExpiresAt = String(accountStatus?.user?.plan_expires_at || "");
+      const nextExpiresAt = getPlanExpiryIso(accountStatus);
       const justUpgraded = !wasPro && nowPro;
       const justRenewed = wasPro && nowPro && nextExpiresAt && prevExpiresAt && nextExpiresAt !== prevExpiresAt;
       if (justUpgraded) {
@@ -335,20 +346,37 @@ const accountActions = {
 
   openUpgradeModal() {
     stopPostQrUpgradeWatcher();
+    const isCurrentPro = Boolean(accountStatus?.isPro);
+    const curExpIso = getPlanExpiryIso(accountStatus);
+    const curExpMs = curExpIso ? new Date(curExpIso).getTime() : 0;
+    const daysLeft = curExpMs > Date.now() ? Math.ceil((curExpMs - Date.now()) / 86400000) : 0;
+    const expLabel = curExpMs > Date.now() ? new Date(curExpMs).toLocaleDateString("vi-VN") : "";
+    const isShortTier = daysLeft <= 120;
+    const defaultPlanId = !isCurrentPro ? "year" : daysLeft <= 45 ? "quarter" : "year";
     const handle = renderPaywallModal({
       status: accountStatus,
       gateInfo: {
         action: "export_video",
         gateLabel: "Karamax Pro",
+        modalTitle: !isCurrentPro
+          ? "Mở khóa Karamax Pro"
+          : isShortTier
+            ? "Nâng cấp gói Karamax Pro"
+            : "Gia hạn gói Karamax Pro",
+        defaultPlanId,
         features: [],
         canStripToFreeExport: false,
-        customMessage: "Nâng cấp Karamax Pro để mở khóa xuất 4K 60fps sạch, xuất Adobe Premiere / CapCut PC, lưu dự án Pro và chạy hàng loạt."
+        customMessage: isCurrentPro
+          ? `Bạn đang dùng Karamax Pro${expLabel ? ` (hạn đến ${expLabel}, còn ${daysLeft} ngày)` : ""}. Chọn gói bên dưới — số ngày mới sẽ được cộng dồn trực tiếp vào hạn hiện tại, không mất ngày cũ.`
+          : "Nâng cấp Karamax Pro để mở khóa xuất 4K 60fps sạch, xuất Adobe Premiere / CapCut PC và lưu dự án .ksproj không giới hạn."
       },
       onClose: closeActiveModal,
       onStripFreeExport: null,
       actions: accountActions
     });
     handle.watchPostQrOnClose = true;
+    handle.watchBaselineIsPro = isCurrentPro;
+    handle.watchBaselineExp = curExpIso;
     mountModal(handle);
   }
 };

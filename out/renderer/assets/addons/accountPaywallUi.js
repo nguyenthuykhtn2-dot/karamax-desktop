@@ -610,9 +610,16 @@ export function renderAccountModal({ status, onClose, actions }) {
   footLeft.appendChild(rtBtn);
   footLeft.appendChild(updBtn);
 
-  if (!isPro) {
-    const upBtn = el("button", "kmx-ap-btn kmx-ap-btn-primary", "Nâng cấp Pro");
+  const expIso = String(status?.license?.planExpiresAt || status?.user?.planExpiresAt || status?.user?.plan_expires_at || "");
+  const expMs = expIso ? new Date(expIso).getTime() : 0;
+  const daysLeft = expMs > Date.now() ? Math.ceil((expMs - Date.now()) / 86400000) : 0;
+  if (!isPro || expMs > 0) {
+    const upLabel = !isPro ? "Nâng cấp Pro" : daysLeft <= 120 ? "Nâng cấp gói" : "Gia hạn gói";
+    const upBtn = el("button", "kmx-ap-btn kmx-ap-btn-primary", upLabel);
     upBtn.type = "button";
+    if (isPro) {
+      upBtn.title = "Chọn gói lớn hơn hoặc gia hạn thêm — cộng dồn trực tiếp vào hạn Pro hiện tại";
+    }
     upBtn.addEventListener("click", () => {
       onClose();
       actions.openUpgradeModal();
