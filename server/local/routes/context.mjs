@@ -554,7 +554,40 @@ data: ${JSON.stringify(event)}
     proc.once("error", cleanup);
     return proc;
   }
+  const cancelledJobs = /* @__PURE__ */ new Map();
+  let globalCancelEpoch = 0;
+  let onJobsCancelledHook = null;
+  const CANCEL_TTL_MS = 5 * 60 * 1e3;
+  function pruneCancelledJobs() {
+    const now = Date.now();
+    for (const [id, exp] of cancelledJobs.entries()) {
+      if (now > exp) cancelledJobs.delete(id);
+    }
+  }
+  function markJobCancelled(jobId) {
+    pruneCancelledJobs();
+    if (jobId) {
+      cancelledJobs.set(String(jobId), Date.now() + CANCEL_TTL_MS);
+    } else {
+      globalCancelEpoch += 1;
+    }
+  }
+  function clearJobCancelled(jobId) {
+    if (jobId) cancelledJobs.delete(String(jobId));
+  }
+  function getCancelEpoch() {
+    return globalCancelEpoch;
+  }
+  function isJobCancelled(jobId, startEpoch = globalCancelEpoch) {
+    pruneCancelledJobs();
+    if (globalCancelEpoch > startEpoch) return true;
+    return Boolean(jobId && cancelledJobs.has(String(jobId)));
+  }
+  function setOnJobsCancelled(fn) {
+    onJobsCancelledHook = typeof fn === "function" ? fn : null;
+  }
   function terminateJobSubprocesses(jobId) {
+    markJobCancelled(jobId);
     pythonDaemon.cancelJob(jobId);
     for (const entry of [...activeProcs]) {
       if (!jobId || entry.jobId === jobId) {
@@ -562,8 +595,13 @@ data: ${JSON.stringify(event)}
         activeProcs.delete(entry);
       }
     }
+    try {
+      onJobsCancelledHook?.(jobId);
+    } catch {
+    }
   }
   function terminateAllSubprocesses() {
+    markJobCancelled();
     clearTimeout(gcTimer);
     pythonDaemon.terminate();
     for (const timer of [...sseTimers]) {
@@ -676,6 +714,11 @@ data: ${JSON.stringify(event)}
     collectActiveSessionIds,
     collectActiveRootFiles,
     registerSubprocess,
+    markJobCancelled,
+    clearJobCancelled,
+    getCancelEpoch,
+    isJobCancelled,
+    setOnJobsCancelled,
     terminateJobSubprocesses,
     terminateAllSubprocesses,
     runPythonStageWithFallback

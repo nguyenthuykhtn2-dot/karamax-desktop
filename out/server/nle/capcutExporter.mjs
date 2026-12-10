@@ -83,19 +83,76 @@ function resolveUniqueDraftName(draftRoot, desiredName) {
   return `${base}_${Date.now()}`;
 }
 
+function readCapCutRegistryValue(valueName) {
+  if (process.platform !== "win32") return "";
+  for (const key of ["HKCU\\Software\\Bytedance\\CapCut", "HKCU\\Software\\CapCut"]) {
+    try {
+      const res = spawnSync("reg", ["query", key, "/v", valueName], {
+        encoding: "utf8",
+        windowsHide: true,
+        timeout: 2000
+      });
+      if (res.status !== 0) continue;
+      const re = new RegExp(`^\\s*${valueName}\\s+REG_\\w+\\s+(.+)$`, "mi");
+      const m = String(res.stdout || "").match(re);
+      if (m && m[1]) {
+        const cleaned = m[1].trim().replace(/^"(.*)"$/, "$1");
+        if (cleaned) return cleaned;
+      }
+    } catch {
+      // ignore registry access errors
+    }
+  }
+  return "";
+}
+
+function readCapCutGlobalSettingPath(localAppData) {
+  const candidates = [
+    path.join(localAppData, "CapCut", "User Data", "Config", "globalSetting"),
+    path.join(localAppData, "CapCut", "User Data", "Config", "globalSettings")
+  ];
+  for (const cfgPath of candidates) {
+    if (!fs.existsSync(cfgPath)) continue;
+    try {
+      const raw = fs.readFileSync(cfgPath, "utf8");
+      const m = raw.match(/^\s*currentCustomDraftPath\s*=\s*(.+)$/m);
+      if (m && m[1]) {
+        const unescaped = m[1].trim().replace(/^"(.*)"$/, "$1").replace(/\\\\/g, "\\");
+        if (unescaped && path.isAbsolute(unescaped)) return path.normalize(unescaped);
+      }
+    } catch {
+      // ignore malformed settings file
+    }
+  }
+  return "";
+}
+
 export function getCapCutDraftRoot() {
   const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+  const fromConfig = readCapCutGlobalSettingPath(localAppData);
+  if (fromConfig) {
+    const parent = path.dirname(fromConfig);
+    if (fs.existsSync(fromConfig) || fs.existsSync(parent)) return fromConfig;
+  }
+  const fromReg = readCapCutRegistryValue("currentCustomDraftPath");
+  if (fromReg && path.isAbsolute(fromReg)) {
+    const norm = path.normalize(fromReg);
+    if (fs.existsSync(norm) || fs.existsSync(path.dirname(norm))) return norm;
+  }
   return path.join(localAppData, "CapCut", "User Data", "Projects", "com.lveditor.draft");
 }
 
-function findCapCutExe() {
+function getCapCutAppsDir() {
   const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
-  const appsDir = path.join(localAppData, "CapCut", "Apps");
-  const direct = path.join(appsDir, "CapCut.exe");
-  if (fs.existsSync(direct)) return direct;
-  if (!fs.existsSync(appsDir)) return null;
+  const regDir = readCapCutRegistryValue("installDir");
+  if (regDir && fs.existsSync(regDir)) return path.normalize(regDir);
+  return path.join(localAppData, "CapCut", "Apps");
+}
+
+function listCapCutVersionDirs(appsDir) {
+  if (!appsDir || !fs.existsSync(appsDir)) return [];
   try {
-    const dirs = fs
+    return fs
       .readdirSync(appsDir, { withFileTypes: true })
       .filter((d) => d.isDirectory() && /^\d+(\.\d+)+$/.test(d.name))
       .map((d) => d.name)
@@ -107,12 +164,18 @@ function findCapCutExe() {
         }
         return 0;
       });
-    for (const ver of dirs) {
-      const cand = path.join(appsDir, ver, "CapCut.exe");
-      if (fs.existsSync(cand)) return cand;
-    }
   } catch {
-    // ignore
+    return [];
+  }
+}
+
+function findCapCutExe() {
+  const appsDir = getCapCutAppsDir();
+  const direct = path.join(appsDir, "CapCut.exe");
+  if (fs.existsSync(direct)) return direct;
+  for (const ver of listCapCutVersionDirs(appsDir)) {
+    const cand = path.join(appsDir, ver, "CapCut.exe");
+    if (fs.existsSync(cand)) return cand;
   }
   return null;
 }
@@ -202,6 +265,10 @@ function detectLocalCapCutVersion(draftRoot) {
   let appVersion = "9.9.0";
   let version = 360000;
   let newVersion = "145.0.0";
+  const installedVers = listCapCutVersionDirs(getCapCutAppsDir());
+  if (installedVers.length > 0) {
+    appVersion = installedVers[0].split(".").slice(0, 3).join(".");
+  }
   if (!fs.existsSync(draftRoot)) return { appVersion, version, newVersion };
   try {
     const dirs = fs
@@ -1707,6 +1774,11 @@ export async function exportProjectToCapCut(req = {}, ctx = {}) {
 
       try {
         for (const seg of sparseSegs) {
+          if (ctx.isJobCancelled?.()) {
+            const cErr = new Error("Export CapCut đã bị hủy.");
+            cErr.code = "EXPORT_CANCELLED";
+            throw cErr;
+          }
           const fname = `karaoke_seg${String(seg.index).padStart(2, "0")}_${fmtMmSs(seg.startSec)}_${fmtMmSs(seg.endSec)}.mov`;
           const outMov = path.join(resDir, fname);
           const segLines = shiftLyricsForSegment(timedLyrics, seg.startSec, seg.endSec, leadPad);
@@ -2065,7 +2137,8 @@ export async function exportProjectToCapCut(req = {}, ctx = {}) {
       }
     }
     if (!Array.isArray(rootMeta.all_draft_store)) rootMeta.all_draft_store = [];
-    rootMeta.all_draft_store.unshift({
+    const normSlashLower = (p) => toSlash(p).replace(/\/+$/, "").toLowerCase();
+    const buildRootStoreEntry = ({ foldSlash, metaId, name, sizeBytes, createUs, modUs, durUs }) => ({
       cloud_draft_cover: false,
       cloud_draft_sync: false,
       draft_cloud_last_action_download: false,
@@ -2073,20 +2146,20 @@ export async function exportProjectToCapCut(req = {}, ctx = {}) {
       draft_cloud_template_id: "",
       draft_cloud_tutorial_info: "",
       draft_cloud_videocut_purchase_info: "",
-      draft_cover: `${foldPathSlash}\\draft_cover.jpg`,
-      draft_fold_path: foldPathSlash,
-      draft_id: draftMetaId,
+      draft_cover: `${foldSlash}\\draft_cover.jpg`,
+      draft_fold_path: foldSlash,
+      draft_id: metaId,
       draft_is_ai_shorts: false,
       draft_is_cloud_temp_draft: false,
       draft_is_infinite_canvas_draft: false,
       draft_is_invisible: false,
       draft_is_pippit_draft: false,
       draft_is_web_article_video: false,
-      draft_json_file: `${foldPathSlash}\\draft_content.json`,
-      draft_name: draftName,
+      draft_json_file: `${foldSlash}\\draft_content.json`,
+      draft_name: name,
       draft_new_version: "",
       draft_root_path: toSlash(draftRoot),
-      draft_timeline_materials_size: totalSizeBytes,
+      draft_timeline_materials_size: sizeBytes,
       draft_type: "",
       draft_web_article_video_enter_from: "",
       pippit_avatar_url: "",
@@ -2100,22 +2173,80 @@ export async function exportProjectToCapCut(req = {}, ctx = {}) {
       tm_draft_cloud_parent_entry_id: -1,
       tm_draft_cloud_space_id: -1,
       tm_draft_cloud_user_id: -1,
-      tm_draft_create: nowUs,
-      tm_draft_modified: nowUs,
+      tm_draft_create: createUs,
+      tm_draft_modified: modUs,
       tm_draft_removed: 0,
-      tm_duration: fullDurUs
+      tm_duration: durUs
     });
+    const curFoldKey = normSlashLower(foldPathSlash);
+    rootMeta.all_draft_store = rootMeta.all_draft_store.filter(
+      (item) => item && normSlashLower(item.draft_fold_path) !== curFoldKey
+    );
+    rootMeta.all_draft_store.unshift(
+      buildRootStoreEntry({
+        foldSlash: foldPathSlash,
+        metaId: draftMetaId,
+        name: draftName,
+        sizeBytes: totalSizeBytes,
+        createUs: nowUs,
+        modUs: nowUs,
+        durUs: fullDurUs
+      })
+    );
+    // Re-register any orphaned draft folders (e.g. exported before CapCut's first-run reset of root_meta_info.json)
+    try {
+      const knownPaths = new Set(rootMeta.all_draft_store.map((item) => normSlashLower(item?.draft_fold_path)));
+      for (const ent of fs.readdirSync(draftRoot, { withFileTypes: true })) {
+        if (!ent.isDirectory()) continue;
+        const sibDir = path.join(draftRoot, ent.name);
+        const sibKey = normSlashLower(sibDir);
+        if (knownPaths.has(sibKey)) continue;
+        const sibContent = path.join(sibDir, "draft_content.json");
+        const sibMeta = path.join(sibDir, "draft_meta_info.json");
+        if (!fs.existsSync(sibContent) || !fs.existsSync(sibMeta)) continue;
+        try {
+          const m = JSON.parse(fs.readFileSync(sibMeta, "utf8"));
+          const st = fs.statSync(sibMeta);
+          const fallbackUs = Math.round(st.mtimeMs * 1000);
+          rootMeta.all_draft_store.push(
+            buildRootStoreEntry({
+              foldSlash: toSlash(sibDir),
+              metaId: String(m?.draft_id || uuidUpper()),
+              name: String(m?.draft_name || ent.name),
+              sizeBytes: Number(m?.draft_timeline_materials_size) || 0,
+              createUs: Number(m?.tm_draft_create) || fallbackUs,
+              modUs: Number(m?.tm_draft_modified) || fallbackUs,
+              durUs: Number(m?.tm_duration) || 0
+            })
+          );
+          knownPaths.add(sibKey);
+        } catch {
+          // skip unreadable orphan draft
+        }
+      }
+    } catch {
+      // non-fatal scan failure
+    }
+    rootMeta.root_path = toSlash(draftRoot);
+    rootMeta.draft_ids = Math.max(Number(rootMeta.draft_ids) || 0, rootMeta.all_draft_store.length - 1) + 1;
     writeJsonAtomic(rootMetaPath, rootMeta);
 
     completedOk = true;
     const elapsedSec = Number(((Date.now() - tStart) / 1000).toFixed(1));
     const alphaBytes = renderedSegs.reduce((a, s) => a + (s.sizeBytes || 0), 0);
     const totalSizeMB = Number((alphaBytes / (1024 * 1024)).toFixed(1));
-    ctx.onProgress?.(100, `Đã xuất sang CapCut: "${draftName}"!`);
+    const capcutRunning = isCapCutProcessRunning();
+    ctx.onProgress?.(
+      100,
+      capcutRunning
+        ? `Đã xuất sang CapCut: "${draftName}"! Nếu chưa thấy bản nháp, hãy tắt hẳn CapCut PC rồi mở lại.`
+        : `Đã xuất sang CapCut: "${draftName}"!`
+    );
     return {
       success: true,
       draftName,
       draftDir,
+      draftRoot,
       mode,
       width: targetW,
       height: targetH,
@@ -2125,7 +2256,7 @@ export async function exportProjectToCapCut(req = {}, ctx = {}) {
       skippedSec: Number(skippedSecTotal.toFixed(1)),
       totalSizeMB,
       elapsedSec,
-      capcutRunning: isCapCutProcessRunning()
+      capcutRunning
     };
   } finally {
     if (!completedOk) {

@@ -4,6 +4,14 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.5.39] - 2026-12-11 (Sửa kẹt khóa "Đang xuất video", tự nhận & khôi phục bản nháp CapCut, kéo-thả file toàn cửa sổ)
+
+- **Dứt điểm lỗi báo kẹt `Đang xuất video` khi bấm tách nhạc / khớp lời AI:** bổ sung theo dõi `cancelledJobs` + `globalCancelEpoch`, dừng ngay vòng retry trong `renderer.mjs` và giữa các đoạn `capcutExporter.mjs` khi bấm **Hủy xuất** (xóa luôn tệp xuất dở, không còn `ffmpeg` chạy ngầm giữ slot), tự hủy tiến trình khi client ngắt kết nối sớm (`!res.writableEnded`), xóa sạch `activeStreamLocks` khi hủy, đặt `server.requestTimeout = 0` và nâng timeout tuyến xuất lên 60 phút.
+- **Sửa lỗi cài CapCut PC *sau* Karamax không hiện bản nháp:** `getCapCutDraftRoot()` và `findCapCutExe()` tự đọc `currentCustomDraftPath` / `installDir` từ tệp `globalSetting` và Windows Registry của CapCut; `detectLocalCapCutVersion()` lấy phiên bản từ thư mục `CapCut\Apps\<ver>` khi máy chưa có dự án mẫu; tự tăng `rootMeta.draft_ids`, tự quét đăng ký bù mọi thư mục nháp cũ nằm trong thư mục dự án nhưng bị CapCut reset mất khỏi `root_meta_info.json`, và hiện nhắc tắt/mở lại CapCut nếu CapCut đang chạy lúc xuất.
+- **Kéo-thả tệp ổn định hơn (`globalFileDropAddon.js` & `electron/main.js`):** hỗ trợ kéo-thả tệp video/âm thanh vào **bất kỳ vùng nào** trên cửa sổ Karamax (chuyển tiếp thẳng sự kiện gốc tới `VideoPreviewPlayer` giữ nguyên đường dẫn tệp) và chặn điều hướng `file://` ngoài `renderer/index.html` khi thả trượt khỏi khung xem trước.
+
+---
+
 ## [1.5.38] - 2026-12-11 (Tăng tốc xuất video MP4 2K/4K NVENC & xuất Alpha CapCut PC)
 
 - Sửa triệt để lỗi đóng băng thông tin phần cứng (`hwProfile`) sau khi tải FFmpeg qua Setup Wizard và lỗi timeout probe ngắn trên máy mới (nâng `schemaVersion: 3`, timeout `12s`, kiểm tra encode H.264 thật và tự cập nhật trực tiếp trước khi xuất).

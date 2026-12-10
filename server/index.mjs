@@ -135,6 +135,9 @@ function createServerApp(options) {
   const activeExportJobs = new Map();
   const activeStreamLocks = new Map();
   let lockSeq = 0;
+  ctx.setOnJobsCancelled?.(() => {
+    activeStreamLocks.clear();
+  });
 
   const pruneExpiredStreams = () => {
     const now = Date.now();
@@ -148,14 +151,15 @@ function createServerApp(options) {
     if (runningSem > 0 || (ctx.aiSemaphore?.pending || 0) > 0) return "tách nhạc nền / xử lý AI";
     return "";
   };
-  const describeExportBusy = () => {
+  const describeExportBusyDetail = () => {
     pruneExpiredStreams();
-    if (activeExportJobs.size > 0) return [...activeExportJobs.values()][0];
-    if (activeStreamLocks.size > 0) return "xuất video";
+    if (activeExportJobs.size > 0) return { label: [...activeExportJobs.values()][0], source: "activeExportJobs" };
+    if (activeStreamLocks.size > 0) return { label: "xuất video", source: "activeStreamLocks" };
     const runningSem = Math.max(0, (ctx.renderSemaphore?.active || 0) - (ctx.renderSemaphore?.reservedCount || 0));
-    if (runningSem > 0 || (ctx.renderSemaphore?.pending || 0) > 0) return "xuất video";
-    return "";
+    if (runningSem > 0 || (ctx.renderSemaphore?.pending || 0) > 0) return { label: "xuất video", source: "renderSemaphore" };
+    return { label: "", source: null };
   };
+  const describeExportBusy = () => describeExportBusyDetail().label;
   const trackUntilResponseEnds = (map, label, res) => {
     const token = ++lockSeq;
     map.set(token, label);
@@ -171,13 +175,14 @@ function createServerApp(options) {
 
   app.get("/api/system/busy-state", (_req, res) => {
     const aiLabel = describeAiBusy();
-    const exportLabel = describeExportBusy();
+    const exp = describeExportBusyDetail();
     return res.json({
       ok: true,
       aiActive: Boolean(aiLabel),
       aiLabel: aiLabel || null,
-      exportActive: Boolean(exportLabel),
-      exportLabel: exportLabel || null
+      exportActive: Boolean(exp.label),
+      exportLabel: exp.label || null,
+      exportSource: exp.source
     });
   });
 
@@ -404,6 +409,7 @@ function startBackendServerFromUtility() {
     }
   });
   server.timeout = 0;
+  server.requestTimeout = 0;
   server.keepAliveTimeout = 6e5;
   server.headersTimeout = 605e3;
 

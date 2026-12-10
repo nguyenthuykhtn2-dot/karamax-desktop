@@ -1084,8 +1084,14 @@ export async function prepareSkiaVideoPlan({
     onProgress,
     jobId,
     graphSpec = primarySpec,
-    encoderLabel = ""
+    encoderLabel = "",
+    isCancelled = null
   }) {
+    if (typeof isCancelled === "function" && isCancelled()) {
+      const err = new Error("Xuất video đã bị hủy bởi người dùng.");
+      err.code = "EXPORT_CANCELLED";
+      throw err;
+    }
     const totalFrames = Math.max(1, Math.ceil(dur * outFps));
     const outputFormat = graphSpec.outputFormat;
     const emptyBuf =

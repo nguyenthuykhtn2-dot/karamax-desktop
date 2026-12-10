@@ -585,7 +585,9 @@ function createWindow() {
         isAllowedDev = false;
       }
     }
-    const isAllowedLocalFile = targetUrl.startsWith("file://");
+    const isAllowedLocalFile =
+      targetUrl.startsWith("file://") &&
+      /\/renderer\/index\.html(?:[?#]|$)/i.test(targetUrl);
     if (!isAllowedDev && !isAllowedLocalFile) {
       event.preventDefault();
     }

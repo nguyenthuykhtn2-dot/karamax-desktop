@@ -7064,7 +7064,40 @@ data: ${JSON.stringify(event)}
     proc.once("error", cleanup);
     return proc;
   }
+  const cancelledJobs = /* @__PURE__ */ new Map();
+  let globalCancelEpoch = 0;
+  let onJobsCancelledHook = null;
+  const CANCEL_TTL_MS = 5 * 60 * 1e3;
+  function pruneCancelledJobs() {
+    const now = Date.now();
+    for (const [id, exp] of cancelledJobs.entries()) {
+      if (now > exp) cancelledJobs.delete(id);
+    }
+  }
+  function markJobCancelled(jobId) {
+    pruneCancelledJobs();
+    if (jobId) {
+      cancelledJobs.set(String(jobId), Date.now() + CANCEL_TTL_MS);
+    } else {
+      globalCancelEpoch += 1;
+    }
+  }
+  function clearJobCancelled(jobId) {
+    if (jobId) cancelledJobs.delete(String(jobId));
+  }
+  function getCancelEpoch() {
+    return globalCancelEpoch;
+  }
+  function isJobCancelled(jobId, startEpoch = globalCancelEpoch) {
+    pruneCancelledJobs();
+    if (globalCancelEpoch > startEpoch) return true;
+    return Boolean(jobId && cancelledJobs.has(String(jobId)));
+  }
+  function setOnJobsCancelled(fn) {
+    onJobsCancelledHook = typeof fn === "function" ? fn : null;
+  }
   function terminateJobSubprocesses(jobId) {
+    markJobCancelled(jobId);
     pythonDaemon.cancelJob(jobId);
     for (const entry of [...activeProcs]) {
       if (!jobId || entry.jobId === jobId) {
@@ -7072,8 +7105,13 @@ data: ${JSON.stringify(event)}
         activeProcs.delete(entry);
       }
     }
+    try {
+      onJobsCancelledHook?.(jobId);
+    } catch {
+    }
   }
   function terminateAllSubprocesses() {
+    markJobCancelled();
     clearTimeout(gcTimer);
     pythonDaemon.terminate();
     for (const timer of [...sseTimers]) {
@@ -7186,6 +7224,11 @@ data: ${JSON.stringify(event)}
     collectActiveSessionIds,
     collectActiveRootFiles,
     registerSubprocess,
+    markJobCancelled,
+    clearJobCancelled,
+    getCancelEpoch,
+    isJobCancelled,
+    setOnJobsCancelled,
     terminateJobSubprocesses,
     terminateAllSubprocesses,
     runPythonStageWithFallback
@@ -13567,7 +13610,17 @@ async function renderKaraokeVideo(req, ctx) {
   let assPath = null;
   let stagedFontsDir = null;
   const freeWmTempFiles = [];
+  let outFilePath = "";
+  const isCancelled = () => Boolean(ctx.isJobCancelled?.());
+  const throwIfCancelled = () => {
+    if (isCancelled()) {
+      const err = new Error("Xuất video đã bị hủy bởi người dùng.");
+      err.code = "EXPORT_CANCELLED";
+      throw err;
+    }
+  };
   try {
+    throwIfCancelled();
     let targetW = isVertical ? 1080 : 1920;
     let targetH = isVertical ? 1920 : 1080;
     let targetBv = "8M";
@@ -13761,7 +13814,7 @@ async function renderKaraokeVideo(req, ctx) {
     const outExt = videoSpec.ext || ".mp4";
     const safeOut = buildSafeOutputFilePath2(exportDir, baseName, suffix, outExt, Boolean(req.cleanFileName), "Karamax_Track");
     const fileName = safeOut.fileName;
-    const outFilePath = safeOut.outputPath;
+    outFilePath = safeOut.outputPath;
     const pitch = Number(req.pitchShift) || 0;
     const pitchFactor = Math.pow(2, pitch / 12);
     const invTempo = Math.max(0.5, Math.min(2, 1 / pitchFactor));
@@ -13925,7 +13978,8 @@ async function renderKaraokeVideo(req, ctx) {
       onProgress: ctx.onProgress,
       jobId: req.jobId,
       graphSpec: overrideSpec || skiaPlan.primarySpec,
-      encoderLabel: encLabel
+      encoderLabel: encLabel,
+      isCancelled
     }) : runFfmpegEncode(
       buildFullArgs(videoCodecArgs),
       safeCwd,
@@ -14013,6 +14067,7 @@ async function renderKaraokeVideo(req, ctx) {
     }
     let lastEncodeErr = null;
     for (let i = 0; i < attempts.length; i++) {
+      throwIfCancelled();
       const att = attempts[i];
       if (att.msg) ctx.onProgress(10, att.msg);
       encoderUsed = att.encName;
@@ -14022,12 +14077,21 @@ async function renderKaraokeVideo(req, ctx) {
         lastEncodeErr = null;
         break;
       } catch (err) {
+        if (isCancelled() || err?.code === "EXPORT_CANCELLED") {
+          try {
+            if (outFilePath && fs142.existsSync(outFilePath)) fs142.unlinkSync(outFilePath);
+          } catch {
+          }
+          throwIfCancelled();
+          throw err;
+        }
         lastEncodeErr = err;
         if (i + 1 < attempts.length) {
           console.warn(`[Export] Attempt ${i + 1} (${att.encName} / ${att.rendName}) failed: ${err?.message || err}`);
         }
       }
     }
+    throwIfCancelled();
     if (lastEncodeErr) throw lastEncodeErr;
     ctx.onProgress(100, "Render complete!");
     return {
@@ -14354,8 +14418,8 @@ function createExportRouter(ctx) {
     return res.json(ctx.getGlobalRender());
   });
   router.post("/api/export/render", async (req, res) => {
-    req.setTimeout(9e5);
-    res.setTimeout(9e5);
+    req.setTimeout(36e5);
+    res.setTimeout(36e5);
     const rawBody = req.body || {};
     let renderBody = rawBody;
     if (ctx.licenseGuard) {
@@ -14404,35 +14468,61 @@ function createExportRouter(ctx) {
         };
       }
     }
-    const jobId = renderBody?.jobId ? String(renderBody.jobId) : void 0;
+    const jobId = renderBody?.jobId ? String(renderBody.jobId) : `exp_${Date.now()}_${Math.floor(Math.random() * 1e4)}`;
+    const cancelEpoch = ctx.getCancelEpoch?.() ?? 0;
+    ctx.clearJobCancelled?.(jobId);
+    let clientAborted = false;
+    const isJobCancelled = () => clientAborted || Boolean(ctx.isJobCancelled?.(jobId, cancelEpoch));
+    const onResClose = () => {
+      if (!res.writableEnded) {
+        clientAborted = true;
+        ctx.markJobCancelled?.(jobId);
+        ctx.terminateJobSubprocesses?.(jobId);
+      }
+    };
+    res.once("close", onResClose);
     ctx.updateJobProgress(jobId, { renderProgress: 3, renderMsg: "Waiting for render slot..." });
-    await ctx.renderSemaphore.acquire(jobId || null, 5);
+    await ctx.renderSemaphore.acquire(jobId, 5);
     try {
+      if (isJobCancelled()) {
+        if (!res.writableEnded) {
+          return res.status(499).json({ success: false, cancelled: true, error: "Xuất video đã bị hủy." });
+        }
+        return;
+      }
       const cfg = ctx.loadConfig();
       if (typeof ctx.refreshHardwareProfile === "function" && (!ctx.hwProfile?.ffmpegAvailable || ctx.hwProfile?.hasNvidiaGpu && !ctx.hwProfile?.hasNvenc)) {
         ctx.refreshHardwareProfile(true);
       }
-      const result = await renderKaraokeVideo(renderBody, {
+      const result = await renderKaraokeVideo({ ...renderBody, jobId }, {
         projectRoot: ctx.unpackedRoot || ctx.projectRoot,
         tempDir: ctx.tempDir,
         defaultExportDir: cfg.exportDir || ctx.defaultExportDir,
         hwProfile: ctx.hwProfile,
         resolveFontFiles: (family) => ctx.fontLibrary.resolveFontFilesForFamily(family),
         registerProcess: ctx.registerSubprocess,
+        isJobCancelled,
         onProgress: (percent, message) => {
           ctx.updateJobProgress(jobId, { renderProgress: percent, renderMsg: message });
         }
       });
-      return res.json({
-        ...result,
-        videoUrl: `/api/media/stream?path=${encodeURIComponent(result.outputPath)}`
-      });
+      if (!res.writableEnded) {
+        return res.json({
+          ...result,
+          videoUrl: `/api/media/stream?path=${encodeURIComponent(result.outputPath)}`
+        });
+      }
     } catch (err) {
-      return res.status(500).json({
-        success: false,
-        error: err instanceof Error ? err.message : String(err)
-      });
+      if (!res.writableEnded) {
+        const cancelled = Boolean(err?.code === "EXPORT_CANCELLED" || isJobCancelled());
+        return res.status(cancelled ? 499 : 500).json({
+          success: false,
+          ...cancelled ? { cancelled: true } : {},
+          error: err instanceof Error ? err.message : String(err)
+        });
+      }
     } finally {
+      res.off("close", onResClose);
       ctx.renderSemaphore.release();
     }
   });
@@ -14484,8 +14574,8 @@ function createExportRouter(ctx) {
     }
   });
   router.post("/api/nle/export-capcut", async (req, res) => {
-    req.setTimeout(9e5);
-    res.setTimeout(9e5);
+    req.setTimeout(36e5);
+    res.setTimeout(36e5);
     if (ctx.licenseGuard) {
       const b = req.body || {};
       const gate = ctx.licenseGuard.evaluateOutputGate({
@@ -14500,13 +14590,32 @@ function createExportRouter(ctx) {
       });
       if (!ctx.licenseGuard.enforceOutputGate(res, gate)) return;
     }
-    const jobId = req.body?.jobId ? String(req.body.jobId) : void 0;
+    const jobId = req.body?.jobId ? String(req.body.jobId) : `cc_${Date.now()}_${Math.floor(Math.random() * 1e4)}`;
+    const cancelEpoch = ctx.getCancelEpoch?.() ?? 0;
+    ctx.clearJobCancelled?.(jobId);
+    let clientAborted = false;
+    const isJobCancelled = () => clientAborted || Boolean(ctx.isJobCancelled?.(jobId, cancelEpoch));
+    const onResClose = () => {
+      if (!res.writableEnded) {
+        clientAborted = true;
+        ctx.markJobCancelled?.(jobId);
+        ctx.terminateJobSubprocesses?.(jobId);
+      }
+    };
+    res.once("close", onResClose);
     ctx.updateJobProgress(jobId, { renderProgress: 3, renderMsg: "Đang chờ hàng đợi xuất CapCut..." });
-    await ctx.renderSemaphore.acquire(jobId || null, 5);
+    await ctx.renderSemaphore.acquire(jobId, 5);
     try {
+      if (isJobCancelled()) {
+        if (!res.writableEnded) {
+          return res.status(499).json({ success: false, cancelled: true, error: "Export CapCut đã bị hủy." });
+        }
+        return;
+      }
       const rawCapCutBody = req.body || {};
       const result = await exportProjectToCapCut({
         ...rawCapCutBody,
+        jobId,
         resolvedStyle: rawCapCutBody.resolvedStyle || resolveEffectiveKaramaxStyle(rawCapCutBody.subtitleStyle || {})
       }, {
         projectRoot: ctx.unpackedRoot || ctx.projectRoot,
@@ -14514,17 +14623,25 @@ function createExportRouter(ctx) {
         hwProfile: ctx.hwProfile,
         resolveFontFiles: (family) => ctx.fontLibrary.resolveFontFilesForFamily(family),
         registerProcess: ctx.registerSubprocess,
+        isJobCancelled,
         onProgress: (percent, message) => {
           ctx.updateJobProgress(jobId, { renderProgress: percent, renderMsg: message });
         }
       });
-      return res.json(result);
+      if (!res.writableEnded) {
+        return res.json(result);
+      }
     } catch (err) {
-      return res.status(500).json({
-        success: false,
-        error: err instanceof Error ? err.message : String(err)
-      });
+      if (!res.writableEnded) {
+        const cancelled = Boolean(err?.code === "EXPORT_CANCELLED" || isJobCancelled());
+        return res.status(cancelled ? 499 : 500).json({
+          success: false,
+          ...cancelled ? { cancelled: true } : {},
+          error: err instanceof Error ? err.message : String(err)
+        });
+      }
     } finally {
+      res.off("close", onResClose);
       ctx.renderSemaphore.release();
     }
   });
@@ -26023,6 +26140,9 @@ function createServerApp(options) {
   const activeExportJobs = /* @__PURE__ */ new Map();
   const activeStreamLocks = /* @__PURE__ */ new Map();
   let lockSeq = 0;
+  ctx.setOnJobsCancelled?.(() => {
+    activeStreamLocks.clear();
+  });
   const pruneExpiredStreams = () => {
     const now = Date.now();
     for (const [sid, exp] of activeStreamLocks.entries()) {
@@ -26035,14 +26155,15 @@ function createServerApp(options) {
     if (runningSem > 0 || (ctx.aiSemaphore?.pending || 0) > 0) return "tách nhạc nền / xử lý AI";
     return "";
   };
-  const describeExportBusy = () => {
+  const describeExportBusyDetail = () => {
     pruneExpiredStreams();
-    if (activeExportJobs.size > 0) return [...activeExportJobs.values()][0];
-    if (activeStreamLocks.size > 0) return "xuất video";
+    if (activeExportJobs.size > 0) return { label: [...activeExportJobs.values()][0], source: "activeExportJobs" };
+    if (activeStreamLocks.size > 0) return { label: "xuất video", source: "activeStreamLocks" };
     const runningSem = Math.max(0, (ctx.renderSemaphore?.active || 0) - (ctx.renderSemaphore?.reservedCount || 0));
-    if (runningSem > 0 || (ctx.renderSemaphore?.pending || 0) > 0) return "xuất video";
-    return "";
+    if (runningSem > 0 || (ctx.renderSemaphore?.pending || 0) > 0) return { label: "xuất video", source: "renderSemaphore" };
+    return { label: "", source: null };
   };
+  const describeExportBusy = () => describeExportBusyDetail().label;
   const trackUntilResponseEnds = (map, label, res) => {
     const token = ++lockSeq;
     map.set(token, label);
@@ -26057,13 +26178,14 @@ function createServerApp(options) {
   };
   app.get("/api/system/busy-state", (_req, res) => {
     const aiLabel = describeAiBusy();
-    const exportLabel = describeExportBusy();
+    const exp = describeExportBusyDetail();
     return res.json({
       ok: true,
       aiActive: Boolean(aiLabel),
       aiLabel: aiLabel || null,
-      exportActive: Boolean(exportLabel),
-      exportLabel: exportLabel || null
+      exportActive: Boolean(exp.label),
+      exportLabel: exp.label || null,
+      exportSource: exp.source
     });
   });
   app.use((req, res, next) => {
@@ -26259,6 +26381,7 @@ function startBackendServerFromUtility() {
     }
   });
   server.timeout = 0;
+  server.requestTimeout = 0;
   server.keepAliveTimeout = 6e5;
   server.headersTimeout = 605e3;
   const gracefulExit = () => {

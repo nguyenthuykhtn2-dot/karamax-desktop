@@ -313,8 +313,8 @@ function createExportRouter(ctx) {
     return res.json(ctx.getGlobalRender());
   });
   router.post("/api/export/render", async (req, res) => {
-    req.setTimeout(9e5);
-    res.setTimeout(9e5);
+    req.setTimeout(36e5);
+    res.setTimeout(36e5);
     const rawBody = req.body || {};
     let renderBody = rawBody;
     if (ctx.licenseGuard) {
@@ -363,10 +363,28 @@ function createExportRouter(ctx) {
         };
       }
     }
-    const jobId = renderBody?.jobId ? String(renderBody.jobId) : void 0;
+    const jobId = renderBody?.jobId ? String(renderBody.jobId) : `exp_${Date.now()}_${Math.floor(Math.random() * 1e4)}`;
+    const cancelEpoch = ctx.getCancelEpoch?.() ?? 0;
+    ctx.clearJobCancelled?.(jobId);
+    let clientAborted = false;
+    const isJobCancelled = () => clientAborted || Boolean(ctx.isJobCancelled?.(jobId, cancelEpoch));
+    const onResClose = () => {
+      if (!res.writableEnded) {
+        clientAborted = true;
+        ctx.markJobCancelled?.(jobId);
+        ctx.terminateJobSubprocesses?.(jobId);
+      }
+    };
+    res.once("close", onResClose);
     ctx.updateJobProgress(jobId, { renderProgress: 3, renderMsg: "Waiting for render slot..." });
-    await ctx.renderSemaphore.acquire(jobId || null, 5);
+    await ctx.renderSemaphore.acquire(jobId, 5);
     try {
+      if (isJobCancelled()) {
+        if (!res.writableEnded) {
+          return res.status(499).json({ success: false, cancelled: true, error: "Xuất video đã bị hủy." });
+        }
+        return;
+      }
       const cfg = ctx.loadConfig();
       if (
         typeof ctx.refreshHardwareProfile === "function" &&
@@ -374,27 +392,35 @@ function createExportRouter(ctx) {
       ) {
         ctx.refreshHardwareProfile(true);
       }
-      const result = await renderKaraokeVideo(renderBody, {
+      const result = await renderKaraokeVideo({ ...renderBody, jobId }, {
         projectRoot: ctx.unpackedRoot || ctx.projectRoot,
         tempDir: ctx.tempDir,
         defaultExportDir: cfg.exportDir || ctx.defaultExportDir,
         hwProfile: ctx.hwProfile,
         resolveFontFiles: (family) => ctx.fontLibrary.resolveFontFilesForFamily(family),
         registerProcess: ctx.registerSubprocess,
+        isJobCancelled,
         onProgress: (percent, message) => {
           ctx.updateJobProgress(jobId, { renderProgress: percent, renderMsg: message });
         }
       });
-      return res.json({
-        ...result,
-        videoUrl: `/api/media/stream?path=${encodeURIComponent(result.outputPath)}`
-      });
+      if (!res.writableEnded) {
+        return res.json({
+          ...result,
+          videoUrl: `/api/media/stream?path=${encodeURIComponent(result.outputPath)}`
+        });
+      }
     } catch (err) {
-      return res.status(500).json({
-        success: false,
-        error: err instanceof Error ? err.message : String(err)
-      });
+      if (!res.writableEnded) {
+        const cancelled = Boolean(err?.code === "EXPORT_CANCELLED" || isJobCancelled());
+        return res.status(cancelled ? 499 : 500).json({
+          success: false,
+          ...(cancelled ? { cancelled: true } : {}),
+          error: err instanceof Error ? err.message : String(err)
+        });
+      }
     } finally {
+      res.off("close", onResClose);
       ctx.renderSemaphore.release();
     }
   });
@@ -446,8 +472,8 @@ function createExportRouter(ctx) {
     }
   });
   router.post("/api/nle/export-capcut", async (req, res) => {
-    req.setTimeout(9e5);
-    res.setTimeout(9e5);
+    req.setTimeout(36e5);
+    res.setTimeout(36e5);
     if (ctx.licenseGuard) {
       const b = req.body || {};
       const gate = ctx.licenseGuard.evaluateOutputGate({
@@ -462,13 +488,32 @@ function createExportRouter(ctx) {
       });
       if (!ctx.licenseGuard.enforceOutputGate(res, gate)) return;
     }
-    const jobId = req.body?.jobId ? String(req.body.jobId) : void 0;
+    const jobId = req.body?.jobId ? String(req.body.jobId) : `cc_${Date.now()}_${Math.floor(Math.random() * 1e4)}`;
+    const cancelEpoch = ctx.getCancelEpoch?.() ?? 0;
+    ctx.clearJobCancelled?.(jobId);
+    let clientAborted = false;
+    const isJobCancelled = () => clientAborted || Boolean(ctx.isJobCancelled?.(jobId, cancelEpoch));
+    const onResClose = () => {
+      if (!res.writableEnded) {
+        clientAborted = true;
+        ctx.markJobCancelled?.(jobId);
+        ctx.terminateJobSubprocesses?.(jobId);
+      }
+    };
+    res.once("close", onResClose);
     ctx.updateJobProgress(jobId, { renderProgress: 3, renderMsg: "Đang chờ hàng đợi xuất CapCut..." });
-    await ctx.renderSemaphore.acquire(jobId || null, 5);
+    await ctx.renderSemaphore.acquire(jobId, 5);
     try {
+      if (isJobCancelled()) {
+        if (!res.writableEnded) {
+          return res.status(499).json({ success: false, cancelled: true, error: "Export CapCut đã bị hủy." });
+        }
+        return;
+      }
       const rawCapCutBody = req.body || {};
       const result = await exportProjectToCapCut({
         ...rawCapCutBody,
+        jobId,
         resolvedStyle: rawCapCutBody.resolvedStyle || resolveEffectiveKaramaxStyle(rawCapCutBody.subtitleStyle || {})
       }, {
         projectRoot: ctx.unpackedRoot || ctx.projectRoot,
@@ -476,17 +521,25 @@ function createExportRouter(ctx) {
         hwProfile: ctx.hwProfile,
         resolveFontFiles: (family) => ctx.fontLibrary.resolveFontFilesForFamily(family),
         registerProcess: ctx.registerSubprocess,
+        isJobCancelled,
         onProgress: (percent, message) => {
           ctx.updateJobProgress(jobId, { renderProgress: percent, renderMsg: message });
         }
       });
-      return res.json(result);
+      if (!res.writableEnded) {
+        return res.json(result);
+      }
     } catch (err) {
-      return res.status(500).json({
-        success: false,
-        error: err instanceof Error ? err.message : String(err)
-      });
+      if (!res.writableEnded) {
+        const cancelled = Boolean(err?.code === "EXPORT_CANCELLED" || isJobCancelled());
+        return res.status(cancelled ? 499 : 500).json({
+          success: false,
+          ...(cancelled ? { cancelled: true } : {}),
+          error: err instanceof Error ? err.message : String(err)
+        });
+      }
     } finally {
+      res.off("close", onResClose);
       ctx.renderSemaphore.release();
     }
   });

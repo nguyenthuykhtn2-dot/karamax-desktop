@@ -232,7 +232,17 @@ async function renderKaraokeVideo(req, ctx) {
   let assPath = null;
   let stagedFontsDir = null;
   const freeWmTempFiles = [];
+  let outFilePath = "";
+  const isCancelled = () => Boolean(ctx.isJobCancelled?.());
+  const throwIfCancelled = () => {
+    if (isCancelled()) {
+      const err = new Error("Xuất video đã bị hủy bởi người dùng.");
+      err.code = "EXPORT_CANCELLED";
+      throw err;
+    }
+  };
   try {
+    throwIfCancelled();
     let targetW = isVertical ? 1080 : 1920;
     let targetH = isVertical ? 1920 : 1080;
     let targetBv = "8M";
@@ -432,7 +442,7 @@ async function renderKaraokeVideo(req, ctx) {
     const outExt = videoSpec.ext || ".mp4";
     const safeOut = buildSafeOutputFilePath(exportDir, baseName, suffix, outExt, Boolean(req.cleanFileName), "Karamax_Track");
     const fileName = safeOut.fileName;
-    const outFilePath = safeOut.outputPath;
+    outFilePath = safeOut.outputPath;
     const pitch = Number(req.pitchShift) || 0;
     const pitchFactor = Math.pow(2, pitch / 12);
     const invTempo = Math.max(0.5, Math.min(2, 1 / pitchFactor));
@@ -596,7 +606,8 @@ async function renderKaraokeVideo(req, ctx) {
       onProgress: ctx.onProgress,
       jobId: req.jobId,
       graphSpec: overrideSpec || skiaPlan.primarySpec,
-      encoderLabel: encLabel
+      encoderLabel: encLabel,
+      isCancelled
     }) : runFfmpegEncode(
       buildFullArgs(videoCodecArgs),
       safeCwd,
@@ -684,6 +695,7 @@ async function renderKaraokeVideo(req, ctx) {
     }
     let lastEncodeErr = null;
     for (let i = 0; i < attempts.length; i++) {
+      throwIfCancelled();
       const att = attempts[i];
       if (att.msg) ctx.onProgress(10, att.msg);
       encoderUsed = att.encName;
@@ -693,12 +705,21 @@ async function renderKaraokeVideo(req, ctx) {
         lastEncodeErr = null;
         break;
       } catch (err) {
+        if (isCancelled() || err?.code === "EXPORT_CANCELLED") {
+          try {
+            if (outFilePath && fs14.existsSync(outFilePath)) fs14.unlinkSync(outFilePath);
+          } catch {
+          }
+          throwIfCancelled();
+          throw err;
+        }
         lastEncodeErr = err;
         if (i + 1 < attempts.length) {
           console.warn(`[Export] Attempt ${i + 1} (${att.encName} / ${att.rendName}) failed: ${err?.message || err}`);
         }
       }
     }
+    throwIfCancelled();
     if (lastEncodeErr) throw lastEncodeErr;
     ctx.onProgress(100, "Render complete!");
     return {
