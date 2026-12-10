@@ -122,6 +122,142 @@ function createServerApp(options) {
   app.use(createUpdateRouter(ctx));
   app.use(createProjectsRouter(ctx));
   app.use(createMediaRouter(ctx));
+
+  // Strict mutual-exclusion guard between heavy AI tasks and Export jobs:
+  // never allow exporting video/audio/CapCut mid-separation or mid-align (and vice versa),
+  // and run BEFORE Free export quota consumption so rejected 409 calls never consume daily quota.
+  const AI_JOB_ROUTE_RE = /^\/api\/ai\/(separate|lyrics-align|gemini-lyrics|realign-region|transcribe-region|forced-align|dereverb)(?:\?|$)/i;
+  const EXPORT_JOB_ROUTE_RE = /^\/api\/(export\/render|export\/audio|export\/stream\/start|nle\/export-capcut)(?:\?|$)/i;
+  const STREAM_CHUNK_RE = /^\/api\/export\/stream\/chunk\/([^/?#]+)/i;
+  const STREAM_END_RE = /^\/api\/export\/stream\/(?:finish|abort)\/([^/?#]+)/i;
+  const STREAM_LOCK_TTL_MS = 120_000;
+  const activeAiJobs = new Map();
+  const activeExportJobs = new Map();
+  const activeStreamLocks = new Map();
+  let lockSeq = 0;
+
+  const pruneExpiredStreams = () => {
+    const now = Date.now();
+    for (const [sid, exp] of activeStreamLocks.entries()) {
+      if (now > exp) activeStreamLocks.delete(sid);
+    }
+  };
+  const describeAiBusy = () => {
+    if (activeAiJobs.size > 0) return [...activeAiJobs.values()][0];
+    const runningSem = Math.max(0, (ctx.aiSemaphore?.active || 0) - (ctx.aiSemaphore?.reservedCount || 0));
+    if (runningSem > 0 || (ctx.aiSemaphore?.pending || 0) > 0) return "tách nhạc nền / xử lý AI";
+    return "";
+  };
+  const describeExportBusy = () => {
+    pruneExpiredStreams();
+    if (activeExportJobs.size > 0) return [...activeExportJobs.values()][0];
+    if (activeStreamLocks.size > 0) return "xuất video";
+    const runningSem = Math.max(0, (ctx.renderSemaphore?.active || 0) - (ctx.renderSemaphore?.reservedCount || 0));
+    if (runningSem > 0 || (ctx.renderSemaphore?.pending || 0) > 0) return "xuất video";
+    return "";
+  };
+  const trackUntilResponseEnds = (map, label, res) => {
+    const token = ++lockSeq;
+    map.set(token, label);
+    let freed = false;
+    const free = () => {
+      if (freed) return;
+      freed = true;
+      map.delete(token);
+    };
+    res.once("finish", free);
+    res.once("close", free);
+  };
+
+  app.get("/api/system/busy-state", (_req, res) => {
+    const aiLabel = describeAiBusy();
+    const exportLabel = describeExportBusy();
+    return res.json({
+      ok: true,
+      aiActive: Boolean(aiLabel),
+      aiLabel: aiLabel || null,
+      exportActive: Boolean(exportLabel),
+      exportLabel: exportLabel || null
+    });
+  });
+
+  app.use((req, res, next) => {
+    if (req.method !== "POST") return next();
+    const reqPath = String(req.path || "");
+
+    const chunkMatch = reqPath.match(STREAM_CHUNK_RE);
+    if (chunkMatch) {
+      const sid = decodeURIComponent(chunkMatch[1]);
+      if (activeStreamLocks.has(sid)) {
+        activeStreamLocks.set(sid, Date.now() + STREAM_LOCK_TTL_MS);
+      }
+      return next();
+    }
+
+    const endMatch = reqPath.match(STREAM_END_RE);
+    if (endMatch) {
+      const sid = decodeURIComponent(endMatch[1]);
+      const clearStream = () => activeStreamLocks.delete(sid);
+      res.once("finish", clearStream);
+      res.once("close", clearStream);
+      return next();
+    }
+
+    const aiMatch = reqPath.match(AI_JOB_ROUTE_RE);
+    if (aiMatch) {
+      const exportBusy = describeExportBusy();
+      if (exportBusy) {
+        return res.status(409).json({
+          ok: false,
+          success: false,
+          code: "EXPORT_IN_PROGRESS",
+          error: `Đang ${exportBusy}. Vui lòng chờ hoàn tất (hoặc bấm Hủy xuất) trước khi chạy tách nhạc / khớp lời AI.`
+        });
+      }
+      const kind = String(aiMatch[1] || "").toLowerCase();
+      const label = kind === "separate" ? "tách nhạc nền" : kind === "dereverb" ? "khử vang giọng hát" : "khớp phụ đề AI";
+      trackUntilResponseEnds(activeAiJobs, label, res);
+      return next();
+    }
+
+    const expMatch = reqPath.match(EXPORT_JOB_ROUTE_RE);
+    if (expMatch) {
+      const aiBusy = describeAiBusy();
+      if (aiBusy) {
+        return res.status(409).json({
+          ok: false,
+          success: false,
+          code: "AI_JOB_IN_PROGRESS",
+          error: `Đang ${aiBusy}. Vui lòng chờ hoàn tất mọi tiến trình (hoặc bấm Dừng) trước khi xuất.`
+        });
+      }
+      const exportBusy = describeExportBusy();
+      if (exportBusy) {
+        return res.status(409).json({
+          ok: false,
+          success: false,
+          code: "EXPORT_IN_PROGRESS",
+          error: `Đang có tiến trình ${exportBusy} chưa hoàn tất. Vui lòng chờ xong (hoặc bấm Hủy xuất) rồi thử lại.`
+        });
+      }
+      const kind = String(expMatch[1] || "").toLowerCase();
+      const label = kind === "export/audio" ? "xuất âm thanh" : kind === "nle/export-capcut" ? "xuất sang CapCut" : "xuất video";
+      trackUntilResponseEnds(activeExportJobs, label, res);
+      if (kind === "export/stream/start") {
+        const origJson = res.json.bind(res);
+        res.json = (payload) => {
+          if (res.statusCode < 400 && payload?.sessionId) {
+            activeStreamLocks.set(String(payload.sessionId), Date.now() + STREAM_LOCK_TTL_MS);
+          }
+          return origJson(payload);
+        };
+      }
+      return next();
+    }
+
+    return next();
+  });
+
   app.use(createAiLocalRouter(ctx));
 
   // Record AI Sync usage on backend for Free/Pro 5-gate output accuracy

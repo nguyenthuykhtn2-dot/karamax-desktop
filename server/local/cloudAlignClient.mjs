@@ -22,6 +22,34 @@ import { normalizeLyricsTimestamps, sanitizeHomoglyphsAndUnicode, splitLongLyric
 import { inferCloudAsrLanguageCode, resolveElevenLabsModel, transcribeWithElevenLabsScribe } from "#runtime/parallelPipeline.mjs";
 
 const MAX_CLOUD_REGION_SEC = 45;
+const MIN_DRY_VOCAL_BYTES = 10 * 1024;
+
+export function resolvePreferredAiAudioPath(body = {}, cfg = {}) {
+  const rawAudio = String(body.vocalsPath || body.audioPath || "").trim();
+  const preferDry =
+    body.useRawVocals !== true &&
+    (body.enableDryVocal !== void 0 ? Boolean(body.enableDryVocal) : cfg.enableDryVocal !== false);
+  if (preferDry) {
+    const explicitDry = String(body.vocalsDryPath || "").trim();
+    if (explicitDry && fs.existsSync(explicitDry)) {
+      try {
+        if (fs.statSync(explicitDry).size >= MIN_DRY_VOCAL_BYTES) return explicitDry;
+      } catch {}
+    }
+    if (rawAudio && /^vocals\.(flac|wav|mp3|m4a)$/i.test(path.basename(rawAudio))) {
+      const dir = path.dirname(rawAudio);
+      for (const name of ["vocals_dry.flac", "vocals_dry.wav"]) {
+        const candidate = path.join(dir, name);
+        if (fs.existsSync(candidate)) {
+          try {
+            if (fs.statSync(candidate).size >= MIN_DRY_VOCAL_BYTES) return candidate;
+          } catch {}
+        }
+      }
+    }
+  }
+  return rawAudio;
+}
 
 function enforceLocalFreeTrialGuard(ctx, res) {
   const lic = ctx.licenseGuard?.verifyLocalLicense?.();
@@ -57,15 +85,15 @@ export function createCloudAlignRouter(ctx) {
     res.setTimeout(9e5);
     const body = req.body || {};
     const jobId = body.jobId ? String(body.jobId) : void 0;
-    const targetAudio = String(body.vocalsPath || body.audioPath || "").trim();
+    const cfg = ctx.loadConfig();
+    const rawAudio = String(body.vocalsPath || body.audioPath || "").trim();
+    const targetAudio = resolvePreferredAiAudioPath(body, cfg);
     if (!targetAudio || !fs.existsSync(targetAudio)) {
       return res.status(400).json({ success: false, error: `Không tìm thấy file vocal: ${targetAudio}` });
     }
-
-    const cfg = ctx.loadConfig();
     const customLyricsText = sanitizeHomoglyphsAndUnicode(String(body.customLyricsText || ""));
     const normLyricsKey = customLyricsText.toLowerCase().replace(/\s+/g, " ").trim();
-    const songHint = String(body.videoTitle || body.fileName || body.songTitle || path.basename(targetAudio))
+    const songHint = String(body.videoTitle || body.fileName || body.songTitle || path.basename(rawAudio || targetAudio))
       .normalize("NFC")
       .replace(/\.(mp4|wav|flac|mp3|m4a|aac|ogg|mkv|flv|webm)$/i, "")
       .trim();
@@ -295,9 +323,10 @@ export function createCloudAlignRouter(ctx) {
         options: {
           songTitle: songHint,
           videoTitle: body.videoTitle || songHint,
-          fileName: body.fileName || path.basename(targetAudio),
+          fileName: body.fileName || path.basename(rawAudio || targetAudio),
           lyricSource: body.lyricSource || (customLyricsText ? "custom" : "auto"),
           mashupTitlesText: String(body.mashupTitlesText || ""),
+          enableDryVocal: false,
           enableForcedAlign: body.enableForcedAlign !== false,
           ktvLeadMs: effectiveKtvLeadMs,
           ctcEngine: requestedCtcEngine,
@@ -318,7 +347,7 @@ export function createCloudAlignRouter(ctx) {
       if (ctx.accountStore && lines.length > 0) {
         ctx.accountStore.recordAiUsage({
           projectId: body.projectId || "",
-          vocalsPath: targetAudio,
+          vocalsPath: rawAudio || targetAudio,
           videoPath: body.videoPath || "",
           songTitle: songHint,
           aiReceipt: d.aiReceipt || "",
@@ -361,8 +390,9 @@ export function createCloudAlignRouter(ctx) {
       req.setTimeout(3e5);
       res.setTimeout(3e5);
       const body = req.body || {};
-      const targetAudio = String(body.vocalsPath || body.audioPath || "").trim();
       const cfg = ctx.loadConfig();
+      const rawAudio = String(body.vocalsPath || body.audioPath || "").trim();
+      const targetAudio = resolvePreferredAiAudioPath(body, cfg);
       const rStart = Number(body.startTime);
       const rEnd = Number(body.endTime);
       const hasBoundedWindow = Number.isFinite(rStart) && Number.isFinite(rEnd) && rEnd > rStart + 0.1;
@@ -389,7 +419,7 @@ export function createCloudAlignRouter(ctx) {
       }
 
       const reqSecrets = [elevenKey, geminiKey].filter(Boolean);
-      const sessionRef = targetAudio ? ctx.acquireActiveSession(targetAudio) : null;
+      const sessionRef = (rawAudio || targetAudio) ? ctx.acquireActiveSession(rawAudio || targetAudio) : null;
       ctx.acquireExtraSecrets(reqSecrets.length > 0 ? reqSecrets : void 0);
       const t0 = Date.now();
 
@@ -397,7 +427,7 @@ export function createCloudAlignRouter(ctx) {
         // Branch R1: BYOK Self-Verify & Auto-Retry on transcribe-region (+ optional 40KB CTC ±20ms snap!)
         if (actionName === "transcribe-region" && hasBoundedWindow && hasActiveByok && targetAudio && fs.existsSync(targetAudio)) {
           try {
-            const songHint = String(body.videoTitle || body.fileName || body.songTitle || path.basename(targetAudio)).replace(/\.[^.]+$/, "");
+            const songHint = String(body.videoTitle || body.fileName || body.songTitle || path.basename(rawAudio || targetAudio)).replace(/\.[^.]+$/, "");
             const byokOut = await runByokRegionWithSelfVerify(ctx, {
               targetAudio,
               startTime: rStart,
@@ -525,9 +555,11 @@ export function createCloudAlignRouter(ctx) {
         const safeOpts = {
           ...body,
           action: actionName,
+          enableDryVocal: false,
           ...(compressed.clipOffsetSec > 0 ? { clipOffsetSec: compressed.clipOffsetSec } : {})
         };
         delete safeOpts.vocalsPath;
+        delete safeOpts.vocalsDryPath;
         delete safeOpts.audioPath;
         delete safeOpts.geminiApiKey;
         delete safeOpts.elevenLabsApiKey;

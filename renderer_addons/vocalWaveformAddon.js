@@ -59,14 +59,14 @@ function loadPrefs() {
     const raw = typeof localStorage !== "undefined" ? localStorage.getItem(PREFS_STORAGE_KEY) : null;
     if (raw) {
       const parsed = JSON.parse(raw);
-      const mode = ["vocal", "rgb", "pitch", "default"].includes(parsed?.mode) ? parsed.mode : "vocal";
-      const onsetSnap = parsed?.onsetSnap !== false;
+      const mode = ["vocal", "rgb", "pitch", "default"].includes(parsed?.mode) ? parsed.mode : "default";
+      const onsetSnap = parsed?.onsetSnap === true;
       return { mode, onsetSnap };
     }
   } catch {
     // ignore
   }
-  return { mode: "vocal", onsetSnap: true };
+  return { mode: "default", onsetSnap: false };
 }
 
 function savePrefs(prefs) {

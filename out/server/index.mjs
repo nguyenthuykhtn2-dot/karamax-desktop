@@ -6,6 +6,7 @@ import fs25 from "fs";
 import path26 from "path";
 import { fileURLToPath as fileURLToPath2 } from "url";
 import { createStreamExportRouter } from "./webcodecsMuxer.mjs";
+import { ensureAdobeBridgeRegistry as ensureAdobeBridgeRegistry2 } from "./nle/adobeBridge.mjs";
 
 // server/local/accountStore.mjs
 import crypto3 from "crypto";
@@ -4039,11 +4040,16 @@ function buildPythonWorkerEnv(projectRoot) {
       return false;
     }
   });
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.PYTHONPATH;
+  delete cleanEnv.PYTHONHOME;
+  delete cleanEnv.PYTHONSTARTUP;
   return {
-    ...process.env,
+    ...cleanEnv,
     KARASTUDIO_MODELS_DIR: sharedRoot,
     KARASTUDIO_PROJECT_ROOT: projectRoot,
     KARASTUDIO_EXTRA_SITE_PACKAGES: extraSitePackages.join(path22.delimiter),
+    PYTHONNOUSERSITE: "1",
     PYTHONIOENCODING: "utf-8",
     PYTHONUTF8: "1"
   };
@@ -5669,6 +5675,7 @@ function killChildProcessSync(proc) {
 var PythonDaemonManager = class {
   projectRoot;
   scriptPath;
+  extraArgs;
   resolvePythonBin;
   buildEnv;
   redactSecret;
@@ -5688,6 +5695,7 @@ var PythonDaemonManager = class {
   constructor(options) {
     this.projectRoot = options.projectRoot;
     this.scriptPath = options.scriptPath || path7.join(options.projectRoot, "python_worker", "ai_daemon.py");
+    this.extraArgs = Array.isArray(options.extraArgs) ? options.extraArgs.map(String) : [];
     this.resolvePythonBin = options.resolvePythonBin;
     this.buildEnv = options.buildEnv;
     this.redactSecret = options.redactSecret || ((text) => text);
@@ -5840,7 +5848,7 @@ var PythonDaemonManager = class {
     if (this.proc) {
       this.resetProcess("Restarting daemon due to Python binary change or dead pipe");
     }
-    const args = [this.scriptPath];
+    const args = [this.scriptPath, ...this.extraArgs];
     if (typeof this.idleTimeoutSec === "number" && Number.isFinite(this.idleTimeoutSec) && this.idleTimeoutSec > 0) {
       args.push("--idle-timeout", String(this.idleTimeoutSec));
     }
@@ -6879,8 +6887,14 @@ data: ${JSON.stringify(event)}
   const activeProcs = /* @__PURE__ */ new Set();
   const activeDaemonArgs = /* @__PURE__ */ new Set();
   const activeSessionRefs = /* @__PURE__ */ new Map();
+  const fullDaemonScript = path13.join(unpackedRoot, "python_worker", "ai_daemon.py");
+  const sepDaemonScript = path13.join(unpackedRoot, "python_worker", "separate.py");
+  const useSeparateOnlyDaemon = !fs12.existsSync(fullDaemonScript) && fs12.existsSync(sepDaemonScript);
   const pythonDaemon = new PythonDaemonManager({
     projectRoot: unpackedRoot,
+    scriptPath: useSeparateOnlyDaemon ? sepDaemonScript : fullDaemonScript,
+    extraArgs: useSeparateOnlyDaemon ? ["--daemon"] : [],
+    idleTimeoutSec: useSeparateOnlyDaemon ? 300 : void 0,
     resolvePythonBin: () => resolvePythonBinary(unpackedRoot, loadConfig().pythonBinOverride),
     buildEnv: () => buildPythonWorkerEnv(unpackedRoot),
     redactSecret: (text) => redactSecretText(text)
@@ -7030,7 +7044,8 @@ data: ${JSON.stringify(event)}
     activeDaemonArgs.add(opts.cliArgs);
     acquireExtraSecrets(opts.extraSecrets);
     try {
-      const useDaemon = process.env.KARASTUDIO_DISABLE_DAEMON !== "1" && fs12.existsSync(pythonDaemon.getScriptPath());
+      const methodSupportedByDaemon = !useSeparateOnlyDaemon || opts.method === "separate" || opts.method === "dereverb";
+      const useDaemon = methodSupportedByDaemon && process.env.KARASTUDIO_DISABLE_DAEMON !== "1" && fs12.existsSync(pythonDaemon.getScriptPath());
       if (useDaemon) {
         try {
           const envTimeout = Number(process.env.KARASTUDIO_DAEMON_CALL_TIMEOUT_MS || "");
@@ -8481,8 +8496,8 @@ function createAccountRouter(ctx) {
 import { Router as Router2 } from "express";
 
 // server/local/runtimeBootstrap.mjs
-import fs13 from "fs";
-import path14 from "path";
+import fs14 from "fs";
+import path15 from "path";
 
 // server/local/runtimeProbe.mjs
 import crypto4 from "crypto";
@@ -8560,6 +8575,17 @@ function getFallbackRuntimeManifest() {
             sizeBytes: 66780123,
             minBytes: 5e7,
             sha256: "233bb5c6aaa365e568659a0a81211746fa881f8f47f82d9e864fce1f7692db80"
+          },
+          {
+            id: "spleeter_2stems_fp16",
+            label: "Spleeter 2-stems FP16 (Chế độ Siêu nhanh CPU, MIT)",
+            kind: "zip",
+            targetSubdir: "spleeter_2stems",
+            checkRelPath: "spleeter_2stems/vocals.fp16.onnx",
+            url: `${DEFAULT_CDN_BASE}/spleeter-2stems-fp16.zip`,
+            sizeBytes: 36366482,
+            minBytes: 25e6,
+            sha256: "0cda719fa38966e967c214c52f6dd1fb2e48731bc1563074036b398dccb88bc4"
           }
         ]
       },
@@ -8801,6 +8827,377 @@ function probeInstalledRuntime(ctx, { forceRefresh = false, modelsRootOverride =
   };
 }
 
+// server/local/updateManifest.mjs
+import fs13 from "fs";
+import http from "http";
+import https from "https";
+import path14 from "path";
+var SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
+function parseSemver(raw) {
+  const m = String(raw || "").trim().replace(/^v/i, "").match(/^(\d+)\.(\d+)\.(\d+)/);
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+function compareSemver(a, b) {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  if (!pa || !pb) return 0;
+  for (let i = 0; i < 3; i++) {
+    if (pa[i] !== pb[i]) return pa[i] > pb[i] ? 1 : -1;
+  }
+  return 0;
+}
+function sanitizeInstallerFileName(raw, fallback = "Karamax_Setup.exe") {
+  const base = path14.basename(String(raw || fallback)).replace(/[^a-zA-Z0-9._-]/g, "_");
+  return base.toLowerCase().endsWith(".exe") ? base : `${base}.exe`;
+}
+function verifySignedReleaseManifest(signedManifest, publicKeyPem) {
+  if (!signedManifest || typeof signedManifest !== "string") {
+    return { valid: false, code: "MANIFEST_UNSIGNED", message: "Release manifest thiếu chữ ký Ed25519." };
+  }
+  if (!publicKeyPem || typeof publicKeyPem !== "string") {
+    return { valid: false, code: "NO_PUBLIC_KEY", message: "Chưa có khóa công khai Ed25519 để xác thực bản cập nhật." };
+  }
+  const verified = verifyEd25519SignedToken(signedManifest, publicKeyPem);
+  if (!verified.valid || !verified.payload) {
+    return {
+      valid: false,
+      code: "MANIFEST_SIGNATURE_INVALID",
+      message: `Chữ ký Ed25519 của bản cập nhật không hợp lệ (${verified.reason || "INVALID_SIGNATURE"}).`
+    };
+  }
+  const m = verified.payload;
+  if (m.typ !== "kmx_release_manifest" || !parseSemver(m.latestVersion)) {
+    return {
+      valid: false,
+      code: "MANIFEST_MALFORMED",
+      message: "Cấu trúc release_manifest không hợp lệ."
+    };
+  }
+  return { valid: true, manifest: m };
+}
+function createAbortError() {
+  const err = new Error("Download aborted");
+  err.name = "AbortError";
+  err.code = "ABORT_ERR";
+  return err;
+}
+function sleepAbortable(ms, signal) {
+  if (signal?.aborted) return Promise.reject(createAbortError());
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener?.("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createAbortError());
+    };
+    signal?.addEventListener?.("abort", onAbort, { once: true });
+  });
+}
+function openNativeHttpStream(targetUrl, { headers, signal, forceIpv4 = false, timeoutMs = 25e3, maxRedirects = 8 }) {
+  return new Promise((resolve, reject) => {
+    let redirects = 0;
+    const requestUrl = (urlStr) => {
+      if (signal?.aborted) return reject(createAbortError());
+      let parsed;
+      try {
+        parsed = new URL(urlStr);
+      } catch (err) {
+        return reject(new Error(`URL không hợp lệ: ${urlStr}`));
+      }
+      const mod = parsed.protocol === "http:" ? http : https;
+      const reqOpts = {
+        method: "GET",
+        headers: { ...headers, Connection: "close" },
+        timeout: timeoutMs
+      };
+      if (forceIpv4) reqOpts.family = 4;
+      const req = mod.request(parsed, reqOpts, (res) => {
+        const status = Number(res.statusCode || 0);
+        const loc = res.headers?.location;
+        if ([301, 302, 303, 307, 308].includes(status) && loc) {
+          res.resume();
+          cleanupAbort();
+          if (redirects >= maxRedirects) {
+            return reject(new Error("Quá nhiều chuyển hướng HTTP khi tải tệp."));
+          }
+          redirects++;
+          const nextUrl = new URL(loc, parsed).toString();
+          return requestUrl(nextUrl);
+        }
+        cleanupAbort();
+        resolve({ req, res, status });
+      });
+      const onAbort = () => {
+        req.destroy(createAbortError());
+      };
+      const cleanupAbort = () => {
+        signal?.removeEventListener?.("abort", onAbort);
+      };
+      signal?.addEventListener?.("abort", onAbort, { once: true });
+      req.on("timeout", () => {
+        const err = new Error("Quá thời gian chờ phản hồi từ máy chủ (timeout)");
+        err.code = "ETIMEDOUT";
+        req.destroy(err);
+      });
+      req.on("error", (err) => {
+        cleanupAbort();
+        reject(err);
+      });
+      req.end();
+    };
+    requestUrl(targetUrl);
+  });
+}
+function isRetryableDownloadError(err) {
+  if (!err) return false;
+  if (err.name === "AbortError" || err.code === "ABORT_ERR") return false;
+  if (err.nonRetryable) return false;
+  const status = Number(err.httpStatus || 0);
+  if (status >= 400 && status < 500 && status !== 408 && status !== 429) return false;
+  return true;
+}
+async function downloadResumableToPart({
+  url,
+  partPath,
+  fallbackSize = 0,
+  label = "tệp tải về",
+  userAgent = "KaramaxDesktop/1.5",
+  signal,
+  maxZeroProgressRetries = 10,
+  maxTotalAttempts = 40,
+  stallTimeoutMs = 25e3,
+  onProgress,
+  onRetry
+}) {
+  fs13.mkdirSync(path14.dirname(partPath), { recursive: true });
+  let consecutiveZeroProgress = 0;
+  let totalAttempts = 0;
+  let forceIpv4 = false;
+  let knownTotalBytes = Number(fallbackSize) || 0;
+  while (true) {
+    if (signal?.aborted) throw createAbortError();
+    totalAttempts++;
+    let existingBytes = 0;
+    if (fs13.existsSync(partPath)) {
+      try {
+        existingBytes = fs13.statSync(partPath).size;
+      } catch {
+        existingBytes = 0;
+      }
+    }
+    if (knownTotalBytes > 0 && existingBytes === knownTotalBytes) {
+      return { bytes: existingBytes, totalBytes: knownTotalBytes };
+    }
+    if (knownTotalBytes > 0 && existingBytes > knownTotalBytes) {
+      try {
+        fs13.unlinkSync(partPath);
+      } catch {
+      }
+      existingBytes = 0;
+    }
+    const headers = { "User-Agent": userAgent };
+    if (existingBytes > 0) headers.Range = `bytes=${existingBytes}-`;
+    let bytesBeforeAttempt = existingBytes;
+    try {
+      const { req, res, status } = await openNativeHttpStream(url, {
+        headers,
+        signal,
+        forceIpv4,
+        timeoutMs: stallTimeoutMs
+      });
+      if (status === 416 && existingBytes > 0) {
+        res.resume();
+        if (knownTotalBytes > 0 && existingBytes < knownTotalBytes) {
+          try {
+            fs13.unlinkSync(partPath);
+          } catch {
+          }
+          continue;
+        }
+        return { bytes: existingBytes, totalBytes: knownTotalBytes || existingBytes };
+      }
+      if (status < 200 || status >= 300 && status !== 206) {
+        res.resume();
+        const httpErr = new Error(`HTTP ${status} khi tải ${label}`);
+        httpErr.httpStatus = status;
+        throw httpErr;
+      }
+      const crHeader = String(res.headers["content-range"] || "");
+      const crMatch = crHeader.match(/^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i);
+      const crStart = crMatch ? Number(crMatch[1]) : -1;
+      const crTotal = crMatch && crMatch[3] !== "*" ? Number(crMatch[3]) : 0;
+      const isPartial = status === 206 && existingBytes > 0 && (crStart === existingBytes || !crMatch);
+      if (status === 206 && existingBytes > 0 && crMatch && crStart !== existingBytes) {
+        res.resume();
+        try {
+          fs13.unlinkSync(partPath);
+        } catch {
+        }
+        continue;
+      }
+      const startOffset = isPartial ? existingBytes : 0;
+      const contentLen = Number(res.headers["content-length"] || "0") || 0;
+      const totalBytes = crTotal > 0 ? crTotal : contentLen > 0 ? startOffset + contentLen : knownTotalBytes;
+      if (totalBytes > 0) knownTotalBytes = totalBytes;
+      const out = fs13.createWriteStream(partPath, {
+        flags: isPartial ? "a" : "w",
+        highWaterMark: 256 * 1024
+      });
+      let written = startOffset;
+      let anchorAt = Date.now();
+      let anchorBytes = written;
+      let smoothSpeed = 0;
+      await new Promise((resolve, reject) => {
+        let settled = false;
+        let stallTimer = null;
+        const armStallWatchdog = () => {
+          if (stallTimer) clearTimeout(stallTimer);
+          stallTimer = setTimeout(() => {
+            const stErr = new Error("Đường truyền tạm ngưng quá 25 giây — đang tự nối tiếp...");
+            stErr.code = "STALL_TIMEOUT";
+            res.destroy(stErr);
+            req.destroy(stErr);
+          }, stallTimeoutMs);
+        };
+        const cleanup = () => {
+          if (stallTimer) {
+            clearTimeout(stallTimer);
+            stallTimer = null;
+          }
+          signal?.removeEventListener?.("abort", onAbort);
+        };
+        const closeOutThen = (cb) => {
+          if (out.closed || out.destroyed) return cb();
+          let doneClose = false;
+          const finish = () => {
+            if (doneClose) return;
+            doneClose = true;
+            cb();
+          };
+          out.once("close", finish);
+          try {
+            out.end();
+          } catch {
+            finish();
+          }
+        };
+        const finishErr = (err) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          try {
+            res.destroy();
+          } catch {
+          }
+          try {
+            req.destroy();
+          } catch {
+          }
+          closeOutThen(() => reject(err));
+        };
+        const finishOk = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          closeOutThen(() => resolve());
+        };
+        const onAbort = () => finishErr(createAbortError());
+        signal?.addEventListener?.("abort", onAbort, { once: true });
+        armStallWatchdog();
+        out.on("error", finishErr);
+        res.on("error", finishErr);
+        res.on("aborted", () => {
+          const e = new Error("Kết nối tải tệp bị ngắt giữa chừng");
+          e.code = "ECONNRESET";
+          finishErr(e);
+        });
+        res.on("close", () => {
+          if (!settled && !res.complete) {
+            const e = new Error("Kết nối tải tệp bị đóng đột ngột");
+            e.code = "ECONNRESET";
+            finishErr(e);
+          }
+        });
+        res.on("data", (chunk) => {
+          if (settled) return;
+          armStallWatchdog();
+          written += chunk.length;
+          if (!out.write(chunk)) {
+            res.pause();
+            out.once("drain", () => {
+              if (!settled) res.resume();
+            });
+          }
+          const now = Date.now();
+          const dt = (now - anchorAt) / 1e3;
+          if (dt >= 0.2) {
+            const instSpd = (written - anchorBytes) / dt;
+            smoothSpeed = smoothSpeed > 0 ? smoothSpeed * 0.65 + instSpd * 0.35 : instSpd;
+            anchorAt = now;
+            anchorBytes = written;
+            const rem = Math.max(0, totalBytes - written);
+            const pct = totalBytes > 0 ? Math.min(99, Math.round(written / totalBytes * 100)) : 0;
+            onProgress?.({
+              downloadedBytes: written,
+              totalBytes,
+              percent: pct,
+              speedBytesPerSec: Math.round(smoothSpeed),
+              etaSec: smoothSpeed > 1024 ? Math.ceil(rem / smoothSpeed) : null
+            });
+          }
+        });
+        res.on("end", () => {
+          if (res.complete === false || totalBytes > 0 && written < totalBytes) {
+            const e = new Error(`Đường truyền dừng sớm ở ${(written / 1048576).toFixed(1)} MB / ${(totalBytes / 1048576).toFixed(1)} MB`);
+            e.code = "ERR_PREMATURE_EOF";
+            return finishErr(e);
+          }
+          finishOk();
+        });
+      });
+      const finalOnDisk = fs13.existsSync(partPath) ? fs13.statSync(partPath).size : written;
+      onProgress?.({
+        downloadedBytes: finalOnDisk,
+        totalBytes: knownTotalBytes || finalOnDisk,
+        percent: knownTotalBytes > 0 ? Math.min(99, Math.round(finalOnDisk / knownTotalBytes * 100)) : 99,
+        speedBytesPerSec: Math.round(smoothSpeed),
+        etaSec: 0
+      });
+      return { bytes: finalOnDisk, totalBytes: knownTotalBytes || finalOnDisk };
+    } catch (err) {
+      if (signal?.aborted || !isRetryableDownloadError(err)) {
+        throw err;
+      }
+      const bytesAfterAttempt = fs13.existsSync(partPath) ? fs13.statSync(partPath).size : 0;
+      if (bytesAfterAttempt > bytesBeforeAttempt) {
+        consecutiveZeroProgress = 0;
+      } else {
+        consecutiveZeroProgress++;
+      }
+      forceIpv4 = true;
+      if (consecutiveZeroProgress > maxZeroProgressRetries || totalAttempts >= maxTotalAttempts) {
+        throw new Error(
+          `Mất kết nối khi tải ${label} sau ${totalAttempts} lần thử (${err.code || err.message}). Đã lưu ${(bytesAfterAttempt / 1048576).toFixed(1)} MB — nhấn Tải lại để tiếp tục.`
+        );
+      }
+      const delayMs = Math.min(8e3, 1200 * Math.max(1, consecutiveZeroProgress || 1));
+      onRetry?.({
+        attempt: totalAttempts,
+        consecutiveZeroProgress,
+        downloadedBytes: bytesAfterAttempt,
+        totalBytes: knownTotalBytes,
+        forceIpv4,
+        delayMs,
+        reason: err.code || err.message
+      });
+      await sleepAbortable(delayMs, signal);
+    }
+  }
+}
+
 // server/local/runtimeBootstrap.mjs
 function createRuntimeBootstrapManager(ctx) {
   let activeController = null;
@@ -8840,7 +9237,7 @@ function createRuntimeBootstrapManager(ctx) {
     const baseUrl = ctx.accountStore?.getCloudApiUrl?.() || "";
     if (baseUrl) {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3500);
+      const timer = setTimeout(() => controller.abort(), 8e3);
       try {
         const res = await fetch(`${baseUrl.replace(/\/+$/, "")}/v1/runtime/manifest`, {
           headers: { Accept: "application/json" },
@@ -8892,97 +9289,58 @@ function createRuntimeBootstrapManager(ctx) {
     }
   }
   async function downloadSingleFileResumable({ file, downloadsDir, baseDoneBytes, totalPackBytes, signal }) {
-    const partPath = path14.join(downloadsDir, `${file.id}.part`);
-    fs13.mkdirSync(downloadsDir, { recursive: true });
-    let existingBytes = 0;
-    if (fs13.existsSync(partPath)) {
-      try {
-        existingBytes = fs13.statSync(partPath).size;
-      } catch {
-        existingBytes = 0;
+    const partPath = path15.join(downloadsDir, `${file.id}.part`);
+    fs14.mkdirSync(downloadsDir, { recursive: true });
+    const result = await downloadResumableToPart({
+      url: file.url,
+      partPath,
+      fallbackSize: Number(file.sizeBytes) || 0,
+      label: file.label,
+      userAgent: `KaramaxDesktop/${ctx.appVersion || "1.5"}`,
+      signal,
+      onProgress: (p) => {
+        const fileTotal2 = p.totalBytes || Number(file.sizeBytes) || 0;
+        const effectivePackTotal2 = Math.max(totalPackBytes, baseDoneBytes + fileTotal2);
+        const totalDone = baseDoneBytes + p.downloadedBytes;
+        const remaining = Math.max(0, effectivePackTotal2 - totalDone);
+        const pct = effectivePackTotal2 > 0 ? Math.min(99, Math.round(totalDone / effectivePackTotal2 * 100)) : p.percent;
+        patchState({
+          downloadedBytes: totalDone,
+          totalBytes: effectivePackTotal2,
+          currentFileDownloaded: p.downloadedBytes,
+          currentFileTotal: fileTotal2,
+          percent: pct,
+          speedBytesPerSec: p.speedBytesPerSec,
+          etaSec: p.speedBytesPerSec > 1024 ? Math.ceil(remaining / p.speedBytesPerSec) : null,
+          message: `Đang tải ${file.label}...`
+        });
+      },
+      onRetry: (info) => {
+        const savedMb = (info.downloadedBytes / 1048576).toFixed(1);
+        patchState({
+          speedBytesPerSec: 0,
+          etaSec: null,
+          message: `Kết nối mạng chập chờn — tự động nối tiếp ${file.label} từ ${savedMb} MB (IPv4, lần ${info.attempt})...`
+        });
       }
-    }
-    const headers = { "User-Agent": "KaramaxDesktop/1.3" };
-    if (existingBytes > 0) headers.Range = `bytes=${existingBytes}-`;
-    const res = await fetch(file.url, { headers, signal, redirect: "follow" });
-    if (res.status === 416 && existingBytes > 0) return partPath;
-    if (!res.ok && res.status !== 206) {
-      throw new Error(`HTTP ${res.status} khi tải ${file.label}`);
-    }
-    const isPartial = res.status === 206 && existingBytes > 0;
-    const startOffset = isPartial ? existingBytes : 0;
-    const contentLen = Number(res.headers.get("content-length") || "0") || 0;
-    const contentRange = String(res.headers.get("content-range") || "");
-    const rangeMatch = contentRange.match(/\/(\d+)$/);
-    const fileTotal = rangeMatch ? Number(rangeMatch[1]) : contentLen > 0 ? startOffset + contentLen : Number(file.sizeBytes) || 0;
+    });
+    const fileTotal = result.totalBytes || Number(file.sizeBytes) || result.bytes;
     const effectivePackTotal = Math.max(totalPackBytes, baseDoneBytes + fileTotal);
-    const outStream = fs13.createWriteStream(partPath, { flags: isPartial ? "a" : "w" });
-    let written = startOffset;
-    let speedAnchorTime = Date.now();
-    let speedAnchorBytes = written;
-    let smoothedSpeed = 0;
-    const reader = res.body?.getReader?.();
-    if (!reader) {
-      outStream.close();
-      throw new Error(`Response body stream unavailable for ${file.label}`);
-    }
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        const buf = Buffer.from(value);
-        if (!outStream.write(buf)) {
-          await new Promise((resolve) => outStream.once("drain", resolve));
-        }
-        written += buf.length;
-        const now = Date.now();
-        const dt = (now - speedAnchorTime) / 1e3;
-        if (dt >= 0.2) {
-          const instSpeed = (written - speedAnchorBytes) / dt;
-          smoothedSpeed = smoothedSpeed > 0 ? smoothedSpeed * 0.65 + instSpeed * 0.35 : instSpeed;
-          speedAnchorTime = now;
-          speedAnchorBytes = written;
-          const totalDone = baseDoneBytes + written;
-          const remaining = Math.max(0, effectivePackTotal - totalDone);
-          const pct = effectivePackTotal > 0 ? Math.min(99, Math.round(totalDone / effectivePackTotal * 100)) : 0;
-          patchState({
-            downloadedBytes: totalDone,
-            totalBytes: effectivePackTotal,
-            currentFileDownloaded: written,
-            currentFileTotal: fileTotal,
-            percent: pct,
-            speedBytesPerSec: Math.round(smoothedSpeed),
-            etaSec: smoothedSpeed > 1024 ? Math.ceil(remaining / smoothedSpeed) : null,
-            message: `Đang tải ${file.label}...`
-          });
-        }
-      }
-      await new Promise((resolve, reject) => {
-        outStream.end((err) => err ? reject(err) : resolve());
-      });
-    } catch (err) {
-      try {
-        await reader.cancel();
-      } catch {
-      }
-      await new Promise((resolve) => outStream.end(() => resolve()));
-      throw err;
-    }
-    const finalDone = baseDoneBytes + written;
+    const finalDone = baseDoneBytes + result.bytes;
     patchState({
       downloadedBytes: finalDone,
       totalBytes: effectivePackTotal,
-      currentFileDownloaded: written,
-      currentFileTotal: fileTotal || written,
+      currentFileDownloaded: result.bytes,
+      currentFileTotal: fileTotal,
       percent: effectivePackTotal > 0 ? Math.min(99, Math.round(finalDone / effectivePackTotal * 100)) : 99
     });
     return partPath;
   }
   async function installVerifiedFile(modelsRoot, file, partPath) {
-    const stat = fs13.statSync(partPath);
+    const stat = fs14.statSync(partPath);
     const minBytes = Number(file.minBytes) || 1;
     if (stat.size < minBytes) {
-      fs13.unlinkSync(partPath);
+      fs14.unlinkSync(partPath);
       throw new Error(`Tệp ${file.label} quá nhỏ (${stat.size} bytes < ${minBytes} bytes). Đã xóa bản lỗi.`);
     }
     if (file.sha256) {
@@ -8990,7 +9348,7 @@ function createRuntimeBootstrapManager(ctx) {
       const actualHash = (await computeFileSha256(partPath)).toLowerCase();
       const expectedHash = String(file.sha256).trim().toLowerCase();
       if (actualHash !== expectedHash) {
-        fs13.unlinkSync(partPath);
+        fs14.unlinkSync(partPath);
         const err = new Error(
           `SHA256_MISMATCH cho ${file.label} (kỳ vọng ${expectedHash.slice(0, 12)}..., nhận được ${actualHash.slice(0, 12)}...).`
         );
@@ -9001,14 +9359,14 @@ function createRuntimeBootstrapManager(ctx) {
     if (file.kind === "zip") {
       patchState({ state: "extracting", message: `Đang giải nén ${file.label}...` });
       const targetDir = safeResolveUnder(modelsRoot, file.targetSubdir || "");
-      const stageDir = path14.join(modelsRoot, `_extract_${file.id}_${Date.now()}`);
+      const stageDir = path15.join(modelsRoot, `_extract_${file.id}_${Date.now()}`);
       try {
         await extractZipArchive(partPath, stageDir);
         copyTreeMerge(stageDir, targetDir);
       } finally {
-        fs13.rmSync(stageDir, { recursive: true, force: true });
+        fs14.rmSync(stageDir, { recursive: true, force: true });
       }
-      if (fs13.existsSync(partPath)) fs13.unlinkSync(partPath);
+      if (fs14.existsSync(partPath)) fs14.unlinkSync(partPath);
     } else {
       const targetPath = safeResolveUnder(modelsRoot, file.targetRelPath || file.checkRelPath);
       moveFileReplacing(partPath, targetPath);
@@ -9018,10 +9376,10 @@ function createRuntimeBootstrapManager(ctx) {
     if (activeRunPromise && ["downloading", "verifying", "extracting"].includes(downloadState.state)) {
       return { ok: true, alreadyRunning: true, download: { ...downloadState } };
     }
-    const modelsRoot = modelsRootOverride ? path14.resolve(modelsRootOverride) : getSharedModelsRoot();
-    fs13.mkdirSync(modelsRoot, { recursive: true });
-    const downloadsDir = path14.join(modelsRoot, "_downloads");
-    const manifest = await fetchManifest({ manifestOverride });
+    const modelsRoot = modelsRootOverride ? path15.resolve(modelsRootOverride) : getSharedModelsRoot();
+    fs14.mkdirSync(modelsRoot, { recursive: true });
+    const downloadsDir = path15.join(modelsRoot, "_downloads");
+    const manifest = await fetchManifest({ force: !manifestOverride, manifestOverride });
     const { files } = resolvePackFiles(manifest, packId);
     const pendingFiles = files.filter((f) => !isFileAlreadyInstalled(modelsRoot, f));
     if (pendingFiles.length === 0) {
@@ -9075,14 +9433,32 @@ function createRuntimeBootstrapManager(ctx) {
             currentFileTotal: Number(file.sizeBytes) || 0,
             message: `Đang tải (${idx + 1}/${pendingFiles.length}): ${file.label}`
           });
-          const partPath = await downloadSingleFileResumable({
-            file,
-            downloadsDir,
-            baseDoneBytes: completedBytes,
-            totalPackBytes,
-            signal: activeController.signal
-          });
-          await installVerifiedFile(modelsRoot, file, partPath);
+          let shaRetries = 0;
+          while (true) {
+            const partPath = await downloadSingleFileResumable({
+              file,
+              downloadsDir,
+              baseDoneBytes: completedBytes,
+              totalPackBytes,
+              signal: activeController.signal
+            });
+            try {
+              await installVerifiedFile(modelsRoot, file, partPath);
+              break;
+            } catch (verErr) {
+              if (verErr?.code === "SHA256_MISMATCH" && shaRetries < 1 && !stopIntent) {
+                shaRetries++;
+                patchState({
+                  state: "downloading",
+                  speedBytesPerSec: 0,
+                  etaSec: null,
+                  message: `Tệp ${file.label} bị lỗi đường truyền — đang tự tải lại sạch từ đầu...`
+                });
+                continue;
+              }
+              throw verErr;
+            }
+          }
           completedBytes += Number(file.sizeBytes) || 0;
         }
         bootstrapBinPaths();
@@ -9109,7 +9485,7 @@ function createRuntimeBootstrapManager(ctx) {
         }
         if (stopIntent === "cancel") {
           try {
-            fs13.rmSync(downloadsDir, { recursive: true, force: true });
+            fs14.rmSync(downloadsDir, { recursive: true, force: true });
           } catch {
           }
           patchState({
@@ -9145,14 +9521,14 @@ function createRuntimeBootstrapManager(ctx) {
     return { ok: true, download: { ...downloadState } };
   }
   function cancelDownload(modelsRootOverride = "") {
-    const modelsRoot = modelsRootOverride ? path14.resolve(modelsRootOverride) : getSharedModelsRoot();
-    const downloadsDir = path14.join(modelsRoot, "_downloads");
+    const modelsRoot = modelsRootOverride ? path15.resolve(modelsRootOverride) : getSharedModelsRoot();
+    const downloadsDir = path15.join(modelsRoot, "_downloads");
     stopIntent = "cancel";
     if (activeController) {
       activeController.abort();
     } else {
       try {
-        fs13.rmSync(downloadsDir, { recursive: true, force: true });
+        fs14.rmSync(downloadsDir, { recursive: true, force: true });
       } catch {
       }
       patchState({
@@ -9221,7 +9597,7 @@ function createRuntimeRouter(ctx) {
   router.post("/api/runtime/download", async (req, res) => {
     try {
       const packId = String(req.body?.packId || "default_cpu").trim();
-      if (!["default_cpu", "rtx_roformer"].includes(packId)) {
+      if (!["default_cpu", "rtx_roformer", "multilingual_turbo"].includes(packId)) {
         return res.status(400).json({ ok: false, error: `Gói runtime không hợp lệ: ${packId}` });
       }
       const result = await manager.startPackDownload(packId);
@@ -9262,120 +9638,6 @@ import { Router as Router3 } from "express";
 import fs15 from "fs";
 import path16 from "path";
 import { spawn as spawn5 } from "child_process";
-
-// server/local/updateManifest.mjs
-import fs14 from "fs";
-import path15 from "path";
-var SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
-function parseSemver(raw) {
-  const m = String(raw || "").trim().replace(/^v/i, "").match(/^(\d+)\.(\d+)\.(\d+)/);
-  if (!m) return null;
-  return [Number(m[1]), Number(m[2]), Number(m[3])];
-}
-function compareSemver(a, b) {
-  const pa = parseSemver(a);
-  const pb = parseSemver(b);
-  if (!pa || !pb) return 0;
-  for (let i = 0; i < 3; i++) {
-    if (pa[i] !== pb[i]) return pa[i] > pb[i] ? 1 : -1;
-  }
-  return 0;
-}
-function sanitizeInstallerFileName(raw, fallback = "Karamax_Setup.exe") {
-  const base = path15.basename(String(raw || fallback)).replace(/[^a-zA-Z0-9._-]/g, "_");
-  return base.toLowerCase().endsWith(".exe") ? base : `${base}.exe`;
-}
-function verifySignedReleaseManifest(signedManifest, publicKeyPem) {
-  if (!signedManifest || typeof signedManifest !== "string") {
-    return { valid: false, code: "MANIFEST_UNSIGNED", message: "Release manifest thiếu chữ ký Ed25519." };
-  }
-  if (!publicKeyPem || typeof publicKeyPem !== "string") {
-    return { valid: false, code: "NO_PUBLIC_KEY", message: "Chưa có khóa công khai Ed25519 để xác thực bản cập nhật." };
-  }
-  const verified = verifyEd25519SignedToken(signedManifest, publicKeyPem);
-  if (!verified.valid || !verified.payload) {
-    return {
-      valid: false,
-      code: "MANIFEST_SIGNATURE_INVALID",
-      message: `Chữ ký Ed25519 của bản cập nhật không hợp lệ (${verified.reason || "INVALID_SIGNATURE"}).`
-    };
-  }
-  const m = verified.payload;
-  if (m.typ !== "kmx_release_manifest" || !parseSemver(m.latestVersion)) {
-    return {
-      valid: false,
-      code: "MANIFEST_MALFORMED",
-      message: "Cấu trúc release_manifest không hợp lệ."
-    };
-  }
-  return { valid: true, manifest: m };
-}
-async function downloadResumableToPart({ url, partPath, fallbackSize = 0, userAgent = "KaramaxDesktop/1.4", signal, onProgress }) {
-  const existingBytes = fs14.existsSync(partPath) ? fs14.statSync(partPath).size : 0;
-  const headers = { "User-Agent": userAgent };
-  if (existingBytes > 0) headers.Range = `bytes=${existingBytes}-`;
-  const res = await fetch(url, { headers, signal, redirect: "follow" });
-  if (res.status === 416 && existingBytes > 0) {
-    return { bytes: existingBytes };
-  }
-  if (!res.ok && res.status !== 206) {
-    throw new Error(`HTTP ${res.status} khi tải bộ cài đặt.`);
-  }
-  const isPartial = res.status === 206 && existingBytes > 0;
-  const startOffset = isPartial ? existingBytes : 0;
-  const contentLen = Number(res.headers.get("content-length") || "0") || 0;
-  const cr = String(res.headers.get("content-range") || "").match(/\/(\d+)$/);
-  const totalBytes = cr ? Number(cr[1]) : contentLen > 0 ? startOffset + contentLen : Number(fallbackSize) || 0;
-  const out = fs14.createWriteStream(partPath, { flags: isPartial ? "a" : "w" });
-  const reader = res.body?.getReader?.();
-  if (!reader) {
-    out.close();
-    throw new Error("Download stream unavailable.");
-  }
-  let written = startOffset;
-  let anchorAt = Date.now();
-  let anchorBytes = written;
-  let smoothSpeed = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      const buf = Buffer.from(value);
-      if (!out.write(buf)) {
-        await new Promise((r) => out.once("drain", r));
-      }
-      written += buf.length;
-      const now = Date.now();
-      const dt = (now - anchorAt) / 1e3;
-      if (dt >= 0.2) {
-        const instSpd = (written - anchorBytes) / dt;
-        smoothSpeed = smoothSpeed > 0 ? smoothSpeed * 0.65 + instSpd * 0.35 : instSpd;
-        anchorAt = now;
-        anchorBytes = written;
-        const rem = Math.max(0, totalBytes - written);
-        const pct = totalBytes > 0 ? Math.min(99, Math.round(written / totalBytes * 100)) : 0;
-        onProgress?.({
-          downloadedBytes: written,
-          totalBytes,
-          percent: pct,
-          speedBytesPerSec: Math.round(smoothSpeed),
-          etaSec: smoothSpeed > 1024 ? Math.ceil(rem / smoothSpeed) : null
-        });
-      }
-    }
-    await new Promise((resolve, reject) => out.end((e) => e ? reject(e) : resolve()));
-  } catch (streamErr) {
-    try {
-      await reader.cancel();
-    } catch {
-    }
-    await new Promise((resolve) => out.end(() => resolve()));
-    throw streamErr;
-  }
-  return { bytes: written, totalBytes };
-}
-
-// server/local/autoUpdater.mjs
 function createAutoUpdater(ctx) {
   const defaultUpdatesDir = path16.join(ctx.dataRoot, "updates");
   let activeController = null;
@@ -9425,7 +9687,7 @@ function createAutoUpdater(ctx) {
     if (cached) return cached;
     if (!baseUrl) return "";
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 3500);
+    const timer = setTimeout(() => ctrl.abort(), 8e3);
     try {
       const res = await fetch(`${baseUrl.replace(/\/+$/, "")}/v1/meta`, {
         headers: { Accept: "application/json" },
@@ -9461,7 +9723,7 @@ function createAutoUpdater(ctx) {
     }
     const trustedPubKey = await resolveTrustedPublicKey(baseUrl, opts.publicKeyOverride || "");
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), Number(opts.timeoutMs) || 5e3);
+    const timer = setTimeout(() => ctrl.abort(), Number(opts.timeoutMs) || 1e4);
     try {
       const res = await fetch(manifestUrl, {
         headers: { Accept: "application/json", "X-Karamax-Version": currentVersion },
@@ -9602,9 +9864,18 @@ function createAutoUpdater(ctx) {
           url: inst.url,
           partPath,
           fallbackSize: inst.sizeBytes,
-          userAgent: `KaramaxDesktop/${ctx.appVersion || "1.4.0"}`,
+          label: fileName,
+          userAgent: `KaramaxDesktop/${ctx.appVersion || "1.5.0"}`,
           signal: activeController.signal,
-          onProgress: (p) => patchDownload({ ...p, message: `Đang tải ${fileName}...` })
+          onProgress: (p) => patchDownload({ ...p, message: `Đang tải ${fileName}...` }),
+          onRetry: (info) => {
+            const savedMb = (info.downloadedBytes / 1048576).toFixed(1);
+            patchDownload({
+              speedBytesPerSec: 0,
+              etaSec: null,
+              message: `Mạng chập chờn — tự động nối tiếp ${fileName} từ ${savedMb} MB (IPv4, lần ${info.attempt})...`
+            });
+          }
         });
         patchDownload({
           state: "verifying",
@@ -13664,7 +13935,7 @@ async function renderKaraokeVideo(req, ctx) {
 }
 
 // server/local/routes/export.mjs
-import { getAdobePluginStatus, installAdobePlugin, notifyFrameServerInvalidate } from "./nle/adobeBridge.mjs";
+import { ensureAdobeBridgeRegistry, getAdobePluginStatus, installAdobePlugin, notifyFrameServerInvalidate } from "./nle/adobeBridge.mjs";
 import { exportProjectToCapCut, getCapCutStatus, openCapCutDesktop } from "./nle/capcutExporter.mjs";
 import { readKmxFile, writeKmxFile } from "./nle/kmxFormat.mjs";
 import { Router as Router22 } from "express";
@@ -13918,6 +14189,10 @@ function createExportRouter(ctx) {
             ...mediaFilePath ? { videoPath: String(mediaFilePath) } : {}
           }
         });
+        try {
+          ensureAdobeBridgeRegistry(ctx.unpackedRoot || ctx.projectRoot);
+        } catch {
+        }
         notifyFrameServerInvalidate(kmxResult.kmxPath);
         return res.json({
           success: true,
@@ -14187,7 +14462,7 @@ function createAiLocalRouter(ctx) {
       const effectiveStemFormat = ctx.normalizeStemFormat(req.body?.stemFormat ?? cfg.stemFormat);
       ctx.updateJobProgress(jobId, {
         separateProgress: 6,
-        separateMsg: effectiveVocalEngine === "mdx" ? "Initializing UVR-MDX-NET ONNX..." : "Initializing Mel-Band RoFormer / UVR..."
+        separateMsg: effectiveVocalEngine === "spleeter" ? "Initializing Karamax Stem Siêu nhanh (Spleeter FP16)..." : effectiveVocalEngine === "mdx" ? "Initializing UVR-MDX-NET ONNX..." : "Initializing Mel-Band RoFormer / UVR..."
       });
       const sepCliArgs = [targetAudio, sessionDir, "--vocal-engine", effectiveVocalEngine];
       if (!enableDryVocal) sepCliArgs.push("--no-dry-vocal");
@@ -15297,6 +15572,33 @@ function runLocalMultilingualScript(ctx, {
 // server/local/cloudAlignClient.mjs
 import { inferCloudAsrLanguageCode as inferCloudAsrLanguageCode2, resolveElevenLabsModel as resolveElevenLabsModel3, transcribeWithElevenLabsScribe as transcribeWithElevenLabsScribe2 } from "./parallelPipeline.mjs";
 var MAX_CLOUD_REGION_SEC = 45;
+var MIN_DRY_VOCAL_BYTES = 10 * 1024;
+function resolvePreferredAiAudioPath(body = {}, cfg = {}) {
+  const rawAudio = String(body.vocalsPath || body.audioPath || "").trim();
+  const preferDry = body.useRawVocals !== true && (body.enableDryVocal !== void 0 ? Boolean(body.enableDryVocal) : cfg.enableDryVocal !== false);
+  if (preferDry) {
+    const explicitDry = String(body.vocalsDryPath || "").trim();
+    if (explicitDry && fs24.existsSync(explicitDry)) {
+      try {
+        if (fs24.statSync(explicitDry).size >= MIN_DRY_VOCAL_BYTES) return explicitDry;
+      } catch {
+      }
+    }
+    if (rawAudio && /^vocals\.(flac|wav|mp3|m4a)$/i.test(path25.basename(rawAudio))) {
+      const dir = path25.dirname(rawAudio);
+      for (const name of ["vocals_dry.flac", "vocals_dry.wav"]) {
+        const candidate = path25.join(dir, name);
+        if (fs24.existsSync(candidate)) {
+          try {
+            if (fs24.statSync(candidate).size >= MIN_DRY_VOCAL_BYTES) return candidate;
+          } catch {
+          }
+        }
+      }
+    }
+  }
+  return rawAudio;
+}
 function enforceLocalFreeTrialGuard(ctx, res) {
   const lic = ctx.licenseGuard?.verifyLocalLicense?.();
   if (lic && !lic.isPro && lic.freeTrialExpired) {
@@ -15327,14 +15629,15 @@ function createCloudAlignRouter(ctx) {
     res.setTimeout(9e5);
     const body = req.body || {};
     const jobId = body.jobId ? String(body.jobId) : void 0;
-    const targetAudio = String(body.vocalsPath || body.audioPath || "").trim();
+    const cfg = ctx.loadConfig();
+    const rawAudio = String(body.vocalsPath || body.audioPath || "").trim();
+    const targetAudio = resolvePreferredAiAudioPath(body, cfg);
     if (!targetAudio || !fs24.existsSync(targetAudio)) {
       return res.status(400).json({ success: false, error: `Không tìm thấy file vocal: ${targetAudio}` });
     }
-    const cfg = ctx.loadConfig();
     const customLyricsText = sanitizeHomoglyphsAndUnicode(String(body.customLyricsText || ""));
     const normLyricsKey = customLyricsText.toLowerCase().replace(/\s+/g, " ").trim();
-    const songHint = String(body.videoTitle || body.fileName || body.songTitle || path25.basename(targetAudio)).normalize("NFC").replace(/\.(mp4|wav|flac|mp3|m4a|aac|ogg|mkv|flv|webm)$/i, "").trim();
+    const songHint = String(body.videoTitle || body.fileName || body.songTitle || path25.basename(rawAudio || targetAudio)).normalize("NFC").replace(/\.(mp4|wav|flac|mp3|m4a|aac|ogg|mkv|flv|webm)$/i, "").trim();
     const effectiveKtvLeadMs = body.ktvLeadMs !== void 0 && Number.isFinite(Number(body.ktvLeadMs)) ? Number(body.ktvLeadMs) : cfg.ktvLeadMs ?? 15;
     const useEleven = body.useElevenLabsScribe !== void 0 ? Boolean(body.useElevenLabsScribe) : Boolean(cfg.useElevenLabsScribe);
     const useGemini = useEleven ? false : body.useGeminiAudio !== void 0 ? Boolean(body.useGeminiAudio) : Boolean(cfg.useGeminiAudio);
@@ -15536,9 +15839,10 @@ function createCloudAlignRouter(ctx) {
         options: {
           songTitle: songHint,
           videoTitle: body.videoTitle || songHint,
-          fileName: body.fileName || path25.basename(targetAudio),
+          fileName: body.fileName || path25.basename(rawAudio || targetAudio),
           lyricSource: body.lyricSource || (customLyricsText ? "custom" : "auto"),
           mashupTitlesText: String(body.mashupTitlesText || ""),
+          enableDryVocal: false,
           enableForcedAlign: body.enableForcedAlign !== false,
           ktvLeadMs: effectiveKtvLeadMs,
           ctcEngine: requestedCtcEngine,
@@ -15557,7 +15861,7 @@ function createCloudAlignRouter(ctx) {
       if (ctx.accountStore && lines.length > 0) {
         ctx.accountStore.recordAiUsage({
           projectId: body.projectId || "",
-          vocalsPath: targetAudio,
+          vocalsPath: rawAudio || targetAudio,
           videoPath: body.videoPath || "",
           songTitle: songHint,
           aiReceipt: d.aiReceipt || "",
@@ -15598,8 +15902,9 @@ function createCloudAlignRouter(ctx) {
       req.setTimeout(3e5);
       res.setTimeout(3e5);
       const body = req.body || {};
-      const targetAudio = String(body.vocalsPath || body.audioPath || "").trim();
       const cfg = ctx.loadConfig();
+      const rawAudio = String(body.vocalsPath || body.audioPath || "").trim();
+      const targetAudio = resolvePreferredAiAudioPath(body, cfg);
       const rStart = Number(body.startTime);
       const rEnd = Number(body.endTime);
       const hasBoundedWindow = Number.isFinite(rStart) && Number.isFinite(rEnd) && rEnd > rStart + 0.1;
@@ -15618,13 +15923,13 @@ function createCloudAlignRouter(ctx) {
         });
       }
       const reqSecrets = [elevenKey, geminiKey].filter(Boolean);
-      const sessionRef = targetAudio ? ctx.acquireActiveSession(targetAudio) : null;
+      const sessionRef = rawAudio || targetAudio ? ctx.acquireActiveSession(rawAudio || targetAudio) : null;
       ctx.acquireExtraSecrets(reqSecrets.length > 0 ? reqSecrets : void 0);
       const t0 = Date.now();
       try {
         if (actionName === "transcribe-region" && hasBoundedWindow && hasActiveByok && targetAudio && fs24.existsSync(targetAudio)) {
           try {
-            const songHint = String(body.videoTitle || body.fileName || body.songTitle || path25.basename(targetAudio)).replace(/\.[^.]+$/, "");
+            const songHint = String(body.videoTitle || body.fileName || body.songTitle || path25.basename(rawAudio || targetAudio)).replace(/\.[^.]+$/, "");
             const byokOut = await runByokRegionWithSelfVerify(ctx, {
               targetAudio,
               startTime: rStart,
@@ -15736,9 +16041,11 @@ function createCloudAlignRouter(ctx) {
         const safeOpts = {
           ...body,
           action: actionName,
+          enableDryVocal: false,
           ...compressed.clipOffsetSec > 0 ? { clipOffsetSec: compressed.clipOffsetSec } : {}
         };
         delete safeOpts.vocalsPath;
+        delete safeOpts.vocalsDryPath;
         delete safeOpts.audioPath;
         delete safeOpts.geminiApiKey;
         delete safeOpts.elevenLabsApiKey;
@@ -25576,6 +25883,129 @@ function createServerApp(options) {
   app.use(createUpdateRouter(ctx));
   app.use(createProjectsRouter(ctx));
   app.use(createMediaRouter(ctx));
+  const AI_JOB_ROUTE_RE = /^\/api\/ai\/(separate|lyrics-align|gemini-lyrics|realign-region|transcribe-region|forced-align|dereverb)(?:\?|$)/i;
+  const EXPORT_JOB_ROUTE_RE = /^\/api\/(export\/render|export\/audio|export\/stream\/start|nle\/export-capcut)(?:\?|$)/i;
+  const STREAM_CHUNK_RE = /^\/api\/export\/stream\/chunk\/([^/?#]+)/i;
+  const STREAM_END_RE = /^\/api\/export\/stream\/(?:finish|abort)\/([^/?#]+)/i;
+  const STREAM_LOCK_TTL_MS = 12e4;
+  const activeAiJobs = /* @__PURE__ */ new Map();
+  const activeExportJobs = /* @__PURE__ */ new Map();
+  const activeStreamLocks = /* @__PURE__ */ new Map();
+  let lockSeq = 0;
+  const pruneExpiredStreams = () => {
+    const now = Date.now();
+    for (const [sid, exp] of activeStreamLocks.entries()) {
+      if (now > exp) activeStreamLocks.delete(sid);
+    }
+  };
+  const describeAiBusy = () => {
+    if (activeAiJobs.size > 0) return [...activeAiJobs.values()][0];
+    const runningSem = Math.max(0, (ctx.aiSemaphore?.active || 0) - (ctx.aiSemaphore?.reservedCount || 0));
+    if (runningSem > 0 || (ctx.aiSemaphore?.pending || 0) > 0) return "tách nhạc nền / xử lý AI";
+    return "";
+  };
+  const describeExportBusy = () => {
+    pruneExpiredStreams();
+    if (activeExportJobs.size > 0) return [...activeExportJobs.values()][0];
+    if (activeStreamLocks.size > 0) return "xuất video";
+    const runningSem = Math.max(0, (ctx.renderSemaphore?.active || 0) - (ctx.renderSemaphore?.reservedCount || 0));
+    if (runningSem > 0 || (ctx.renderSemaphore?.pending || 0) > 0) return "xuất video";
+    return "";
+  };
+  const trackUntilResponseEnds = (map, label, res) => {
+    const token = ++lockSeq;
+    map.set(token, label);
+    let freed = false;
+    const free = () => {
+      if (freed) return;
+      freed = true;
+      map.delete(token);
+    };
+    res.once("finish", free);
+    res.once("close", free);
+  };
+  app.get("/api/system/busy-state", (_req, res) => {
+    const aiLabel = describeAiBusy();
+    const exportLabel = describeExportBusy();
+    return res.json({
+      ok: true,
+      aiActive: Boolean(aiLabel),
+      aiLabel: aiLabel || null,
+      exportActive: Boolean(exportLabel),
+      exportLabel: exportLabel || null
+    });
+  });
+  app.use((req, res, next) => {
+    if (req.method !== "POST") return next();
+    const reqPath = String(req.path || "");
+    const chunkMatch = reqPath.match(STREAM_CHUNK_RE);
+    if (chunkMatch) {
+      const sid = decodeURIComponent(chunkMatch[1]);
+      if (activeStreamLocks.has(sid)) {
+        activeStreamLocks.set(sid, Date.now() + STREAM_LOCK_TTL_MS);
+      }
+      return next();
+    }
+    const endMatch = reqPath.match(STREAM_END_RE);
+    if (endMatch) {
+      const sid = decodeURIComponent(endMatch[1]);
+      const clearStream = () => activeStreamLocks.delete(sid);
+      res.once("finish", clearStream);
+      res.once("close", clearStream);
+      return next();
+    }
+    const aiMatch = reqPath.match(AI_JOB_ROUTE_RE);
+    if (aiMatch) {
+      const exportBusy = describeExportBusy();
+      if (exportBusy) {
+        return res.status(409).json({
+          ok: false,
+          success: false,
+          code: "EXPORT_IN_PROGRESS",
+          error: `Đang ${exportBusy}. Vui lòng chờ hoàn tất (hoặc bấm Hủy xuất) trước khi chạy tách nhạc / khớp lời AI.`
+        });
+      }
+      const kind = String(aiMatch[1] || "").toLowerCase();
+      const label = kind === "separate" ? "tách nhạc nền" : kind === "dereverb" ? "khử vang giọng hát" : "khớp phụ đề AI";
+      trackUntilResponseEnds(activeAiJobs, label, res);
+      return next();
+    }
+    const expMatch = reqPath.match(EXPORT_JOB_ROUTE_RE);
+    if (expMatch) {
+      const aiBusy = describeAiBusy();
+      if (aiBusy) {
+        return res.status(409).json({
+          ok: false,
+          success: false,
+          code: "AI_JOB_IN_PROGRESS",
+          error: `Đang ${aiBusy}. Vui lòng chờ hoàn tất mọi tiến trình (hoặc bấm Dừng) trước khi xuất.`
+        });
+      }
+      const exportBusy = describeExportBusy();
+      if (exportBusy) {
+        return res.status(409).json({
+          ok: false,
+          success: false,
+          code: "EXPORT_IN_PROGRESS",
+          error: `Đang có tiến trình ${exportBusy} chưa hoàn tất. Vui lòng chờ xong (hoặc bấm Hủy xuất) rồi thử lại.`
+        });
+      }
+      const kind = String(expMatch[1] || "").toLowerCase();
+      const label = kind === "export/audio" ? "xuất âm thanh" : kind === "nle/export-capcut" ? "xuất sang CapCut" : "xuất video";
+      trackUntilResponseEnds(activeExportJobs, label, res);
+      if (kind === "export/stream/start") {
+        const origJson = res.json.bind(res);
+        res.json = (payload) => {
+          if (res.statusCode < 400 && payload?.sessionId) {
+            activeStreamLocks.set(String(payload.sessionId), Date.now() + STREAM_LOCK_TTL_MS);
+          }
+          return origJson(payload);
+        };
+      }
+      return next();
+    }
+    return next();
+  });
   app.use(createAiLocalRouter(ctx));
   app.use((req, res, next) => {
     if (req.method === "POST" && /^\/api\/ai\/(lyrics-align|gemini-lyrics|realign-region|transcribe-region|forced-align)(?:\?|$)/i.test(req.path)) {
@@ -25658,6 +26088,7 @@ function createServerApp(options) {
   return {
     app,
     projectRoot: ctx.projectRoot,
+    unpackedRoot: ctx.unpackedRoot,
     dataRoot: ctx.dataRoot,
     tempDir: ctx.tempDir,
     outputDir: ctx.outputDir,
@@ -25682,6 +26113,12 @@ function startBackendServerFromUtility() {
   const instance = createServerApp();
   const server = instance.app.listen(PORT, "127.0.0.1", () => {
     console.log(`[Karamax] Backend listening on http://127.0.0.1:${PORT}`);
+    setImmediate(() => {
+      try {
+        ensureAdobeBridgeRegistry2(instance.unpackedRoot || instance.projectRoot);
+      } catch {
+      }
+    });
     try {
       process.parentPort?.postMessage({ type: "ready", port: PORT });
     } catch {

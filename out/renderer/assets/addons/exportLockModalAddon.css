@@ -193,3 +193,47 @@ button[data-capcut-quick-open-btn="true"],
 button[data-capcut-open-draft-btn="true"] {
   display: none !important;
 }
+
+/* AI / Export mutual-exclusion inline lock state */
+button.kmx-busy-blocked {
+  opacity: 0.48 !important;
+  cursor: not-allowed !important;
+  filter: grayscale(0.35);
+}
+
+.kmx-busy-lock-note {
+  margin-bottom: 6px;
+  padding: 6px 9px;
+  border-radius: 5px;
+  border: 1px solid rgba(217, 119, 6, 0.45);
+  background-color: rgba(217, 119, 6, 0.12);
+  color: #f6c478;
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+#kmx-busy-lock-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 26px;
+  transform: translate(-50%, 10px);
+  z-index: 2147483000;
+  max-width: min(460px, calc(100vw - 32px));
+  padding: 9px 14px;
+  border-radius: 6px;
+  border: 1px solid rgba(217, 119, 6, 0.55);
+  background-color: #1f1f22;
+  color: #f3f4f6;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+
+#kmx-busy-lock-toast.is-visible {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}

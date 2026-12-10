@@ -404,13 +404,183 @@ function initExportLockModal() {
     { passive: false }
   );
 
-  // Pause immediately on clicking the native "Xuất MP4 / MOV" button (1 frame ahead!)
+  // ---------------------------------------------------------------------------
+  // Mutual-Exclusion UI Guard: prevent starting Export while ANY AI task
+  // (tách nhạc nền / khớp phụ đề / khử vang) is still running in the active tab
+  // or any background project tab, and vice versa.
+  // ---------------------------------------------------------------------------
+  let busyToastEl = null;
+  let busyToastTimer = null;
+
+  function showBusyLockToast(message) {
+    if (!busyToastEl) {
+      busyToastEl = document.createElement("div");
+      busyToastEl.id = "kmx-busy-lock-toast";
+      busyToastEl.setAttribute("role", "alert");
+      document.body.appendChild(busyToastEl);
+    }
+    busyToastEl.textContent = String(message || "");
+    busyToastEl.classList.add("is-visible");
+    if (busyToastTimer) clearTimeout(busyToastTimer);
+    busyToastTimer = setTimeout(() => {
+      if (busyToastEl) busyToastEl.classList.remove("is-visible");
+      busyToastTimer = null;
+    }, 3400);
+  }
+
+  function getActiveAiSummary(st) {
+    if (!st || typeof st !== "object") return "";
+    const scopes = [st, ...Object.values(st.projectRuntimes || {})];
+    for (const s of scopes) {
+      if (!s || typeof s !== "object") continue;
+      if (s.isSeparating) {
+        const pct = Math.max(0, Math.min(100, Math.round(Number(s.separationProgress) || 0)));
+        return pct > 0 ? `tách nhạc nền (${pct}%)` : "tách nhạc nền";
+      }
+      if (s.isGeneratingLyrics) {
+        const pct = Math.max(0, Math.min(100, Math.round(Number(s.lyricsProgress) || 0)));
+        return pct > 0 ? `khớp phụ đề AI (${pct}%)` : "khớp phụ đề AI";
+      }
+      if (s.isRegionAiBusy || s.isCtcBusy) return "căn chỉnh lời AI";
+      if (s.isSyncingTwoAudio) return "đồng bộ âm thanh";
+    }
+    return "";
+  }
+
+  function getActiveExportSummary(st) {
+    if (!st || typeof st !== "object") return "";
+    const scopes = [st, ...Object.values(st.projectRuntimes || {})];
+    for (const s of scopes) {
+      if (!s || typeof s !== "object") continue;
+      if (s.isRendering || s.isBatchExporting) {
+        const pct = Math.max(0, Math.min(100, Math.round(Number(s.renderProgress) || 0)));
+        return pct > 0 ? `xuất video (${pct}%)` : "xuất video";
+      }
+      if (s.isExportingAudio) return "xuất âm thanh";
+    }
+    return "";
+  }
+
+  function isExportActionButton(btn) {
+    if (!btn || btn.tagName !== "BUTTON") return false;
+    if (btn.closest("#kmx-export-modal-backdrop")) return false;
+    if (btn.classList.contains("ks-tab") || btn.classList.contains("ks-btn-danger")) return false;
+    if (btn.getAttribute("data-export-submit-btn") === "true") return true;
+    if (btn.getAttribute("data-capcut-export-btn") === "true") return true;
+    const txt = (btn.textContent || "").replace(/\s+/g, " ").trim();
+    if (!txt || /^Hủy|Mở\s|Đóng|Chọn/i.test(txt)) return false;
+    if (btn.closest('[data-capcut-export-section="true"]') && /Xuất/i.test(txt)) return true;
+    if (btn.classList.contains("ks-btn-primary") && /^Xuất\s+(Video|MP4|MOV|Alpha|Chroma|Âm thanh|Audio|Beat|Vocal|CapCut|sang CapCut|tất cả)/i.test(txt)) {
+      return true;
+    }
+    return false;
+  }
+
+  function isAiActionButton(btn) {
+    if (!btn || btn.tagName !== "BUTTON") return false;
+    if (btn.closest("#kmx-export-modal-backdrop")) return false;
+    if (btn.classList.contains("ks-tab") || btn.classList.contains("ks-btn-danger")) return false;
+    const txt = (btn.textContent || "").replace(/\s+/g, " ").trim();
+    return /^(Bắt đầu xử lý|1\.\s*(Chỉ\s*)?Tách nhạc nền|2\.\s*Khớp phụ đề|Khớp lại đoạn)/i.test(txt);
+  }
+
+  let busyObserver = null;
+  let busySyncRaf = 0;
+  let lastBusyKey = "";
+
+  function syncBusyActionLocks() {
+    busySyncRaf = 0;
+    const st = useStudioStore.getState();
+    const aiSummary = getActiveAiSummary(st);
+    const exportSummary = getActiveExportSummary(st);
+    lastBusyKey = `${aiSummary}|${exportSummary}`;
+
+    const exportBtns = Array.from(document.querySelectorAll("button")).filter(isExportActionButton);
+    for (const btn of exportBtns) {
+      const parent = btn.parentElement;
+      const existingNote = parent ? parent.querySelector(':scope > .kmx-busy-lock-note[data-for="export"]') : null;
+      if (aiSummary) {
+        if (!btn.classList.contains("kmx-busy-blocked")) btn.classList.add("kmx-busy-blocked");
+        if (btn.getAttribute("aria-disabled") !== "true") btn.setAttribute("aria-disabled", "true");
+        if (btn.getAttribute("data-kmx-busy-reason") !== aiSummary) btn.setAttribute("data-kmx-busy-reason", aiSummary);
+        if (parent) {
+          const desiredText = `Đang ${aiSummary} — chờ hoàn tất (hoặc bấm Dừng) trước khi xuất.`;
+          const note = existingNote || document.createElement("div");
+          if (!existingNote) {
+            note.className = "kmx-busy-lock-note";
+            note.setAttribute("data-for", "export");
+          }
+          if (note.textContent !== desiredText) note.textContent = desiredText;
+          if (!existingNote) parent.insertBefore(note, btn);
+        }
+      } else {
+        if (btn.classList.contains("kmx-busy-blocked")) {
+          btn.classList.remove("kmx-busy-blocked");
+          btn.removeAttribute("aria-disabled");
+          btn.removeAttribute("data-kmx-busy-reason");
+        }
+        if (existingNote) existingNote.remove();
+      }
+    }
+
+    if (!aiSummary) {
+      for (const stale of document.querySelectorAll('.kmx-busy-lock-note[data-for="export"]')) {
+        stale.remove();
+      }
+      for (const staleBtn of document.querySelectorAll("button.kmx-busy-blocked[data-kmx-busy-reason]")) {
+        staleBtn.classList.remove("kmx-busy-blocked");
+        staleBtn.removeAttribute("aria-disabled");
+        staleBtn.removeAttribute("data-kmx-busy-reason");
+      }
+    }
+
+    // Attach DOM observer ONLY while an AI/export task is active (0 idle overhead)
+    const anyBusy = Boolean(aiSummary || exportSummary);
+    if (anyBusy && !busyObserver && document.body) {
+      busyObserver = new MutationObserver(() => {
+        if (!busySyncRaf) busySyncRaf = window.requestAnimationFrame(syncBusyActionLocks);
+      });
+      busyObserver.observe(document.body, { childList: true, subtree: true });
+    } else if (!anyBusy && busyObserver) {
+      busyObserver.disconnect();
+      busyObserver = null;
+    }
+  }
+
+  // Intercept clicks in capture phase so Export cannot start mid-AI job (and AI cannot start mid-Export)
   document.addEventListener(
     "click",
     (ev) => {
-      const btn = ev.target && ev.target.closest ? ev.target.closest('[data-export-submit-btn="true"]') : null;
-      if (btn && !btn.disabled) {
-        forceStopAllPlayback();
+      const btn = ev.target && ev.target.closest ? ev.target.closest("button") : null;
+      if (!btn) return;
+      const st = useStudioStore.getState();
+      if (isExportActionButton(btn)) {
+        const aiSummary = getActiveAiSummary(st);
+        if (aiSummary) {
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
+          showBusyLockToast(`Chưa thể xuất: đang ${aiSummary}. Vui lòng chờ hoàn tất hoặc bấm Dừng.`);
+          return;
+        }
+        const expSummary = getActiveExportSummary(st);
+        if (expSummary) {
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
+          showBusyLockToast(`Đang ${expSummary}. Vui lòng chờ hoàn tất trước khi xuất tiếp.`);
+          return;
+        }
+        if (!btn.disabled && btn.getAttribute("data-export-submit-btn") === "true") {
+          forceStopAllPlayback();
+        }
+        return;
+      }
+      if (isAiActionButton(btn)) {
+        const expSummary = getActiveExportSummary(st);
+        if (expSummary) {
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
+          showBusyLockToast(`Đang ${expSummary}. Vui lòng chờ xuất xong hoặc bấm Hủy xuất trước.`);
+        }
       }
     },
     true
@@ -436,9 +606,14 @@ function initExportLockModal() {
     true
   );
 
-  // Sync modal lifecycle with Zustand render state
+  // Sync modal lifecycle & AI/export mutual-exclusion locks with Zustand state (O(1) idle skip)
   useStudioStore.subscribe((st, prev) => {
     if (!st || !prev) return;
+    const curBusyKey = `${getActiveAiSummary(st)}|${getActiveExportSummary(st)}`;
+    if (curBusyKey !== lastBusyKey && !busySyncRaf) {
+      lastBusyKey = curBusyKey;
+      busySyncRaf = window.requestAnimationFrame(syncBusyActionLocks);
+    }
     if (st.studioMode !== "single" && mode === "closed") return;
 
     if (st.isRendering && !prev.isRendering) {
@@ -467,8 +642,9 @@ function initExportLockModal() {
     }
   });
 
-  // Handle reload/hot-attach if already rendering
+  // Handle reload/hot-attach if already rendering or running AI
   const cur0 = useStudioStore.getState();
+  syncBusyActionLocks();
   if (cur0 && cur0.isRendering && cur0.studioMode === "single") {
     openForRender(cur0);
   }
