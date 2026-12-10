@@ -24,7 +24,8 @@
   const STEM_OPTION_LABELS = {
     "auto": "Karamax Stem Auto (Tự chọn GPU/CPU)",
     "roformer": "Karamax Stem Studio HD (GPU)",
-    "mdx": "Karamax Stem Lite (CPU)"
+    "mdx": "Karamax Stem Lite (GPU / CPU)",
+    "spleeter": "Karamax Stem Siêu nhanh (CPU)"
   };
   const ASR_OPTION_LABELS = {
     "large-v3-turbo": "Karamax Voice VN Pro (Chuyên Tiếng Việt)",
@@ -167,6 +168,20 @@
     const isStemSelect = Boolean(sel.querySelector('option[value="roformer"]'));
     const isAsrSelect = Boolean(sel.querySelector('option[value="large-v3-turbo"]'));
     const isCtcSelect = Boolean(sel.querySelector('option[value="wav2vec2_vi"]'));
+    if (isStemSelect && !sel.querySelector('option[value="spleeter"]')) {
+      const fastOpt = document.createElement("option");
+      fastOpt.value = "spleeter";
+      fastOpt.textContent = STEM_OPTION_LABELS.spleeter;
+      sel.appendChild(fastOpt);
+      try {
+        const rpKey = Object.keys(sel).find((k) => k.startsWith("__reactProps$"));
+        if (rpKey && String(sel[rpKey]?.value || "").trim().toLowerCase() === "spleeter") {
+          sel.value = "spleeter";
+        }
+      } catch {
+        // ignore
+      }
+    }
     if (isCtcSelect && !sel.querySelector('option[value="qwen3_global"]')) {
       const globalOpt = document.createElement("option");
       globalOpt.value = "qwen3_global";

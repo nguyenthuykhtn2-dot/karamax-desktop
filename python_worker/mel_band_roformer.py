@@ -625,6 +625,13 @@ def run_mel_band_roformer_inference(
     use_cuda = (device_override == "cuda") or (device_override is None and torch.cuda.is_available())
     device = torch.device("cuda" if use_cuda else "cpu")
     device_tag = "cuda" if use_cuda else "cpu"
+    if use_cuda:
+        try:
+            torch.backends.cuda.matmul.allow_tf32 = True
+            torch.backends.cudnn.allow_tf32 = True
+            torch.backends.cudnn.benchmark = True
+        except Exception:
+            pass
 
     cache_key = f"{model_key}:{device_tag}:{str(ckpt_path)}"
     model: Optional[MelBandRoformer] = None
@@ -640,7 +647,10 @@ def run_mel_band_roformer_inference(
             progress_cb(pct_start, f"Đang nạp {stage_label} ({device_tag.upper()})...")
 
         model = MelBandRoformer(**model_cfg)
-        raw_state = torch.load(str(ckpt_path), map_location="cpu", weights_only=True)
+        try:
+            raw_state = torch.load(str(ckpt_path), map_location="cpu", weights_only=True, mmap=True)
+        except TypeError:
+            raw_state = torch.load(str(ckpt_path), map_location="cpu", weights_only=True)
         if isinstance(raw_state, dict):
             if "state_dict" in raw_state:
                 state_dict = raw_state["state_dict"]
@@ -699,8 +709,6 @@ def run_mel_band_roformer_inference(
             padded = audio
 
         pad_len = padded.shape[1]
-        result = np.zeros((2, pad_len), dtype=np.float32)
-        counter = np.zeros((1, pad_len), dtype=np.float32)
         window = _build_fade_window(chunk_size, fade_size)
 
         starts = list(range(0, max(1, pad_len), step))
@@ -713,42 +721,88 @@ def run_mel_band_roformer_inference(
         n_chunks = max(1, len(filtered_starts))
         amp_dtype = torch.bfloat16 if (use_cuda and torch.cuda.is_bf16_supported()) else torch.float16
 
+        # Choose safe CUDA batch size from GPU VRAM (eliminates per-chunk kernel launch & sync stalls)
+        batch_size = 1
+        if use_cuda:
+            env_bs = os.environ.get("KARAMAX_ROFORMER_BATCH", "").strip()
+            if env_bs.isdigit() and int(env_bs) >= 1:
+                batch_size = min(8, int(env_bs))
+            else:
+                try:
+                    vram_gb = torch.cuda.get_device_properties(device).total_memory / (1024 ** 3)
+                    batch_size = 2 if vram_gb >= 6.0 else 1
+                except Exception:
+                    batch_size = 2
+
+        # Keep overlap-add accumulator on GPU so we only copy CPU->GPU inputs & 1 final GPU->CPU result
+        acc_device = device if (use_cuda and pad_len <= 44100 * 1800) else torch.device("cpu")
+        result_t = torch.zeros((2, pad_len), dtype=torch.float32, device=acc_device)
+        counter_t = torch.zeros((1, pad_len), dtype=torch.float32, device=acc_device)
+        win_full_t = torch.from_numpy(window).to(acc_device)
+
+        def _make_seg(st_idx: int) -> Tuple[np.ndarray, int, int]:
+            en_idx = min(st_idx + chunk_size, pad_len)
+            s = padded[:, st_idx:en_idx]
+            s_len = s.shape[1]
+            if s_len < chunk_size:
+                s = np.pad(s, ((0, 0), (0, chunk_size - s_len)), mode="reflect" if s_len > 32 else "constant")
+            return s, en_idx, s_len
+
+        def _accumulate(st_idx: int, en_idx: int, s_len: int, pred_2ch: Tensor) -> None:
+            p = pred_2ch[:, :s_len].float()
+            if p.device != acc_device:
+                p = p.to(acc_device)
+            if st_idx == 0 or en_idx >= pad_len or s_len != chunk_size:
+                w = win_full_t[:s_len].clone()
+                if st_idx == 0:
+                    w[: min(fade_size, s_len)] = 1.0
+                if en_idx >= pad_len:
+                    w[max(0, s_len - fade_size) :] = 1.0
+            else:
+                w = win_full_t
+            result_t[:, st_idx:en_idx].add_(p * w.unsqueeze(0))
+            counter_t[:, st_idx:en_idx].add_(w.unsqueeze(0))
+
         with torch.inference_mode():
-            for idx, st in enumerate(filtered_starts):
-                en = min(st + chunk_size, pad_len)
-                seg = padded[:, st:en]
-                seg_len = seg.shape[1]
-                if seg_len < chunk_size:
-                    seg = np.pad(seg, ((0, 0), (0, chunk_size - seg_len)), mode="reflect" if seg_len > 32 else "constant")
-
-                inp = torch.from_numpy(seg).unsqueeze(0).to(device, non_blocking=True)
+            pos_i = 0
+            while pos_i < n_chunks:
+                cur_starts = filtered_starts[pos_i : pos_i + batch_size]
+                items = [_make_seg(s) for s in cur_starts]
+                batch_np = np.stack([it[0] for it in items], axis=0)
+                inp = torch.from_numpy(batch_np)
                 if use_cuda:
-                    with torch.amp.autocast("cuda", dtype=amp_dtype):
-                        pred = model(inp)
-                else:
-                    pred = model(inp)
+                    inp = inp.pin_memory().to(device, non_blocking=True)
+                try:
+                    if use_cuda:
+                        with torch.amp.autocast("cuda", dtype=amp_dtype):
+                            preds = model(inp)
+                    else:
+                        preds = model(inp)
+                except RuntimeError as oom_err:
+                    if use_cuda and batch_size > 1 and "out of memory" in str(oom_err).lower():
+                        del inp
+                        torch.cuda.empty_cache()
+                        batch_size = 1
+                        continue
+                    raise
 
-                out_np = pred.squeeze(0).float().cpu().numpy()[:, :seg_len]
-                win_seg = window[:seg_len].copy()
-                if st == 0:
-                    win_seg[: min(fade_size, seg_len)] = 1.0
-                if en >= pad_len:
-                    win_seg[max(0, seg_len - fade_size) :] = 1.0
+                for b_idx, st_idx in enumerate(cur_starts):
+                    _, en_idx, s_len = items[b_idx]
+                    _accumulate(st_idx, en_idx, s_len, preds[b_idx])
 
-                result[:, st:en] += out_np * win_seg[None, :]
-                counter[:, st:en] += win_seg[None, :]
+                pos_i += len(cur_starts)
+                if progress_cb and (pos_i == len(cur_starts) or pos_i >= n_chunks or (pos_i % max(2, batch_size)) == 0):
+                    pct = pct_start + int((pos_i / n_chunks) * max(1, pct_end - pct_start))
+                    progress_cb(pct, f"{stage_label} ({device_tag.upper()}): {pos_i}/{n_chunks}...")
 
-                if progress_cb and (idx == 0 or idx == n_chunks - 1 or (idx + 1) % 3 == 0):
-                    pct = pct_start + int(((idx + 1) / n_chunks) * max(1, pct_end - pct_start))
-                    progress_cb(pct, f"{stage_label} ({device_tag.upper()}): {idx + 1}/{n_chunks}...")
-
-        out = result / np.maximum(counter, 1e-6)
+        out_t = (result_t / counter_t.clamp_min_(1e-6)).clamp_(-1.0, 1.0)
         if border > 0:
-            out = out[:, border : border + total_len]
+            out_t = out_t[:, border : border + total_len]
         else:
-            out = out[:, :total_len]
-
-        return np.clip(out, -1.0, 1.0).astype(np.float32), device_tag
+            out_t = out_t[:, :total_len]
+        out = out_t.cpu().numpy().astype(np.float32, copy=False)
+        del result_t, counter_t, win_full_t, out_t
+        return out, device_tag
     finally:
         if not from_cache and model is not None:
             del model

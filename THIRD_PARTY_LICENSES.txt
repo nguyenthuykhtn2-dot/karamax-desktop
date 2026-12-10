@@ -40,26 +40,17 @@ architectures used by Karamax (Desktop Client and Cloud Server).
 - ONNX Runtime (MIT License) — https://github.com/microsoft/onnxruntime
 - PyTorch / TorchAudio (BSD-3-Clause) — https://pytorch.org/
 - Mel-Band RoFormer Vocal Model (`model_mel_band_roformer_ep_3005_sdr_11.4360.ckpt`)
-  Architecture & weights: MIT License (KimberleyJensen / ZFTurbo Music-Source-Separation-Training).
-- UVR-MDX-Net ONNX Vocal & De-Reverb Models (`UVR-MDX-NET-Voc_FT.onnx`, `Reverb_HQ_By_FoxJoy.onnx`)
-  MIT License (Anjok07 / ultimatevocalremovergui).
+  Training framework & architecture: MIT License (KimberleyJensen / ZFTurbo Music-Source-Separation-Training).
+  Community checkpoint credit: viperx / aufr33 (downloaded on demand).
+- UVR-MDX-Net ONNX Models (`UVR-MDX-NET-Inst_HQ_3.onnx`, `UVR-MDX-NET-Voc_FT.onnx`, `Reverb_HQ_By_FoxJoy.onnx`)
+  Upstream project: Anjok07 / ultimatevocalremovergui (GUI codebase under MIT License; community ONNX weights downloaded on demand with attribution to UVR & FoxJoy).
+- Spleeter 2-stems FP16 ONNX (`vocals.fp16.onnx`, `accompaniment.fp16.onnx`)
+  Original model & weights: MIT License (Deezer Spleeter — https://github.com/deezer/spleeter).
+  ONNX FP16 export: k2-fsa / sherpa-onnx (https://github.com/k2-fsa/sherpa-onnx/releases/tag/source-separation-models, Apache-2.0).
+- OpenAI Whisper / Faster-Whisper / CTranslate2 (MIT License — optional offline multilingual pack).
 
 ------------------------------------------------------------------------
-4. CLOUD SERVER AI MODELS (#5 — SERVER-SIDE ONLY, NOT SHIPPED TO CLIENT)
-------------------------------------------------------------------------
-- OpenAI Whisper / Faster-Whisper / CTranslate2 (MIT License)
-  Base architecture for custom-trained `NT_whisper_singing_30k_ct2`.
-- Hugging Face Transformers & Wav2Vec2 XLS-R 300M (Apache License 2.0)
-  Base architecture for custom-trained `NT_wav2vec2_vn_30k_ctc`.
-- vinai/PhoWhisper (BSD-3-Clause) — optional Vietnamese ASR fallback.
-- avtanh/wav2vec2-large-xls-r-300m-vietnamese-cv11.0-colab (Apache License 2.0;
-  trained on Mozilla Common Voice 11.0 CC0) — optional Vietnamese CTC fallback.
-- facebook/wav2vec2-base-960h (Apache License 2.0) — English commercial CTC aligner.
-- Qwen/Qwen3-ASR-1.7B & Qwen/Qwen3-ForcedAligner-0.6B (Apache License 2.0)
-  — Multilingual (non-Vietnamese) commercial ASR/Forced Alignment.
-
-------------------------------------------------------------------------
-5. REMOVED NON-COMMERCIAL / COPYLEFT FRAMEWORKS
+4. REMOVED NON-COMMERCIAL / COPYLEFT FRAMEWORKS
 ------------------------------------------------------------------------
 All non-commercial and copyleft AI frameworks have been permanently REMOVED
 from the Karamax codebase and runtime:

@@ -51,6 +51,7 @@ function killChildProcessSync(proc) {
 var PythonDaemonManager = class {
   projectRoot;
   scriptPath;
+  extraArgs;
   resolvePythonBin;
   buildEnv;
   redactSecret;
@@ -70,6 +71,7 @@ var PythonDaemonManager = class {
   constructor(options) {
     this.projectRoot = options.projectRoot;
     this.scriptPath = options.scriptPath || path7.join(options.projectRoot, "python_worker", "ai_daemon.py");
+    this.extraArgs = Array.isArray(options.extraArgs) ? options.extraArgs.map(String) : [];
     this.resolvePythonBin = options.resolvePythonBin;
     this.buildEnv = options.buildEnv;
     this.redactSecret = options.redactSecret || ((text) => text);
@@ -222,7 +224,7 @@ var PythonDaemonManager = class {
     if (this.proc) {
       this.resetProcess("Restarting daemon due to Python binary change or dead pipe");
     }
-    const args = [this.scriptPath];
+    const args = [this.scriptPath, ...this.extraArgs];
     if (typeof this.idleTimeoutSec === "number" && Number.isFinite(this.idleTimeoutSec) && this.idleTimeoutSec > 0) {
       args.push("--idle-timeout", String(this.idleTimeoutSec));
     }

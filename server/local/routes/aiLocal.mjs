@@ -63,7 +63,11 @@ export function createAiLocalRouter(ctx) {
       const effectiveStemFormat = ctx.normalizeStemFormat(req.body?.stemFormat ?? cfg.stemFormat);
       ctx.updateJobProgress(jobId, {
         separateProgress: 6,
-        separateMsg: effectiveVocalEngine === "mdx" ? "Initializing UVR-MDX-NET ONNX..." : "Initializing Mel-Band RoFormer / UVR..."
+        separateMsg: effectiveVocalEngine === "spleeter"
+          ? "Initializing Karamax Stem Siêu nhanh (Spleeter FP16)..."
+          : effectiveVocalEngine === "mdx"
+            ? "Initializing UVR-MDX-NET ONNX..."
+            : "Initializing Mel-Band RoFormer / UVR..."
       });
       const sepCliArgs = [targetAudio, sessionDir, "--vocal-engine", effectiveVocalEngine];
       if (!enableDryVocal) sepCliArgs.push("--no-dry-vocal");

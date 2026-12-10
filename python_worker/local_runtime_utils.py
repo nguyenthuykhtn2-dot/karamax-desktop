@@ -34,6 +34,11 @@ def _site_package_priority(path_str: str) -> int:
     return 4
 
 
+def _has_cuda_ort_installed(shared_root: Path) -> bool:
+    capi_dir = shared_root / "python_runtime" / "site_packages" / "onnxruntime" / "capi"
+    return (capi_dir / "onnxruntime_providers_cuda.dll").is_file()
+
+
 def _has_nvidia_gpu_fast() -> bool:
     if os.environ.get("KARASTUDIO_FORCE_DIRECTML", "").strip() in ("1", "true", "yes"):
         return False
@@ -71,7 +76,7 @@ def bootstrap_runtime_paths() -> Path:
     raw_candidates = [p for p in extra_env.split(os.pathsep) if p] if extra_env else []
     default_candidates: List[str] = []
     dml_sp = shared_root / "ort_directml_site_packages"
-    if dml_sp.is_dir() and not _has_nvidia_gpu_fast():
+    if dml_sp.is_dir() and (not _has_nvidia_gpu_fast() or not _has_cuda_ort_installed(shared_root)):
         default_candidates.append(str(dml_sp))
     default_candidates.append(str(shared_root / "python_runtime" / "site_packages"))
     default_candidates.extend([

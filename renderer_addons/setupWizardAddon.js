@@ -9,7 +9,7 @@ const DISMISS_SESSION_KEY = "kmx_setup_wizard_dismissed_v1";
 const COMPACT_PACK_COPY = {
   default_cpu: {
     title: "Gói Mặc định (CPU / DirectML)",
-    subtitle: "FFmpeg, Python 3.11, DirectML (Intel/AMD) & 3 model UVR-MDX"
+    subtitle: "FFmpeg, Python 3.11, DirectML (Intel/AMD/NVIDIA), UVR-MDX & Spleeter"
   },
   rtx_roformer: {
     title: "Gói Nâng cao GPU NVIDIA",

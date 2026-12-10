@@ -84,6 +84,17 @@ export function getFallbackRuntimeManifest() {
             sizeBytes: 66780123,
             minBytes: 50000000,
             sha256: "233bb5c6aaa365e568659a0a81211746fa881f8f47f82d9e864fce1f7692db80"
+          },
+          {
+            id: "spleeter_2stems_fp16",
+            label: "Spleeter 2-stems FP16 (Chế độ Siêu nhanh CPU, MIT)",
+            kind: "zip",
+            targetSubdir: "spleeter_2stems",
+            checkRelPath: "spleeter_2stems/vocals.fp16.onnx",
+            url: `${DEFAULT_CDN_BASE}/spleeter-2stems-fp16.zip`,
+            sizeBytes: 36366482,
+            minBytes: 25000000,
+            sha256: "0cda719fa38966e967c214c52f6dd1fb2e48731bc1563074036b398dccb88bc4"
           }
         ]
       },

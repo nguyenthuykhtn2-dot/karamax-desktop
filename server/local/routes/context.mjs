@@ -423,8 +423,14 @@ data: ${JSON.stringify(event)}
   const activeProcs = /* @__PURE__ */ new Set();
   const activeDaemonArgs = /* @__PURE__ */ new Set();
   const activeSessionRefs = /* @__PURE__ */ new Map();
+  const fullDaemonScript = path13.join(unpackedRoot, "python_worker", "ai_daemon.py");
+  const sepDaemonScript = path13.join(unpackedRoot, "python_worker", "separate.py");
+  const useSeparateOnlyDaemon = !fs12.existsSync(fullDaemonScript) && fs12.existsSync(sepDaemonScript);
   const pythonDaemon = new PythonDaemonManager({
     projectRoot: unpackedRoot,
+    scriptPath: useSeparateOnlyDaemon ? sepDaemonScript : fullDaemonScript,
+    extraArgs: useSeparateOnlyDaemon ? ["--daemon"] : [],
+    idleTimeoutSec: useSeparateOnlyDaemon ? 300 : void 0,
     resolvePythonBin: () => resolvePythonBinary(unpackedRoot, loadConfig().pythonBinOverride),
     buildEnv: () => buildPythonWorkerEnv(unpackedRoot),
     redactSecret: (text) => redactSecretText(text)
@@ -574,7 +580,8 @@ data: ${JSON.stringify(event)}
     activeDaemonArgs.add(opts.cliArgs);
     acquireExtraSecrets(opts.extraSecrets);
     try {
-      const useDaemon = process.env.KARASTUDIO_DISABLE_DAEMON !== "1" && fs12.existsSync(pythonDaemon.getScriptPath());
+      const methodSupportedByDaemon = !useSeparateOnlyDaemon || opts.method === "separate" || opts.method === "dereverb";
+      const useDaemon = methodSupportedByDaemon && process.env.KARASTUDIO_DISABLE_DAEMON !== "1" && fs12.existsSync(pythonDaemon.getScriptPath());
       if (useDaemon) {
         try {
           const envTimeout = Number(process.env.KARASTUDIO_DAEMON_CALL_TIMEOUT_MS || "");
