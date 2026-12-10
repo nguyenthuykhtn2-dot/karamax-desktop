@@ -30,7 +30,12 @@ function getSearchRoots(projectRoot) {
     if (!r) return;
     const norm = path.resolve(r);
     if (!roots.includes(norm)) roots.push(norm);
+    if (/\.asar$/i.test(norm)) {
+      const unpacked = norm.replace(/\.asar$/i, ".asar.unpacked");
+      if (!roots.includes(unpacked)) roots.push(unpacked);
+    }
   };
+  add(process.env.KARASTUDIO_UNPACKED_ROOT);
   add(APP_ROOT_FALLBACK);
   add(projectRoot);
   return roots;
@@ -104,7 +109,7 @@ function registerEssentialFonts(GlobalFonts, projectRoot, extraFontFiles) {
  * - Semi-transparent pixels (`1..254`) unpremultiply via `INV_ALPHA_LUT` for zero dark edge fringes
  * - Uses alpha-weighted chroma averaging per 2x2 block for crisp 4:2:0 text edges
  */
-function writeRgbaToYuva420pSlot(rgba, isPremultiplied, width, height, out) {
+function writeRgbaToYuva420pSlot(rgba, isPremultiplied, width, height, out, emptyTemplate = null) {
   const planeSize = width * height;
   const halfW = width >> 1;
   const halfH = height >> 1;
@@ -115,9 +120,13 @@ function writeRgbaToYuva420pSlot(rgba, isPremultiplied, width, height, out) {
   const vOff = planeSize + uvSize;
   const aOff = planeSize + uvSize * 2;
 
-  out.fill(16, yOff, uOff);
-  out.fill(128, uOff, aOff);
-  out.fill(0, aOff, aOff + planeSize);
+  if (emptyTemplate) {
+    out.set(emptyTemplate);
+  } else {
+    out.fill(16, yOff, uOff);
+    out.fill(128, uOff, aOff);
+    out.fill(0, aOff, aOff + planeSize);
+  }
 
   const u32 = new Uint32Array(rgba.buffer, rgba.byteOffset, planeSize);
 
@@ -326,6 +335,14 @@ async function main() {
   const ctx2d = canvas.getContext("2d");
   const hasZeroCopyData = typeof canvas.data === "function";
   const ringUint8 = new Uint8Array(ringSab);
+  let emptyYuvaTemplate = null;
+  if (outputFormat === "yuva420p") {
+    const planeSize = width * bandH;
+    const uvSize = (width >> 1) * (bandH >> 1);
+    emptyYuvaTemplate = new Uint8Array(planeSize * 2 + uvSize * 2);
+    emptyYuvaTemplate.fill(16, 0, planeSize);
+    emptyYuvaTemplate.fill(128, planeSize, planeSize + uvSize * 2);
+  }
 
   const stateObj = {
     lyricsLines: timedLines,
@@ -364,10 +381,10 @@ async function main() {
         const slotView = ringUint8.subarray(slotIdx * slotBytes, (slotIdx + 1) * slotBytes);
         if (outputFormat === "yuva420p") {
           if (hasZeroCopyData) {
-            writeRgbaToYuva420pSlot(canvas.data(), true, width, bandH, slotView);
+            writeRgbaToYuva420pSlot(canvas.data(), true, width, bandH, slotView, emptyYuvaTemplate);
           } else {
             const img = ctx2d.getImageData(0, 0, width, bandH);
-            writeRgbaToYuva420pSlot(img.data, false, width, bandH, slotView);
+            writeRgbaToYuva420pSlot(img.data, false, width, bandH, slotView, emptyYuvaTemplate);
           }
         } else if (outputFormat === "rgba_premul") {
           if (hasZeroCopyData) {

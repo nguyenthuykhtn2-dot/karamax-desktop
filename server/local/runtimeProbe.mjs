@@ -270,10 +270,19 @@ export function copyTreeMerge(srcDir, dstDir) {
 export function probeInstalledRuntime(ctx, { forceRefresh = false, modelsRootOverride = "" } = {}) {
   const modelsRoot = modelsRootOverride ? path.resolve(modelsRootOverride) : getSharedModelsRoot();
   bootstrapBinPaths();
-  if (forceRefresh) {
-    invalidateHardwareCache(ctx.tempDir);
+  const needLiveRefresh = Boolean(forceRefresh || (ctx.hwProfile && !ctx.hwProfile.ffmpegAvailable));
+  let hw;
+  if (needLiveRefresh && typeof ctx.refreshHardwareProfile === "function") {
+    hw = ctx.refreshHardwareProfile(forceRefresh);
+  } else {
+    if (forceRefresh) {
+      invalidateHardwareCache(ctx.tempDir);
+    }
+    hw = detectHardwareProfile(ctx.projectRoot, ctx.tempDir, forceRefresh);
+    if (ctx.hwProfile && typeof ctx.hwProfile === "object" && hw?.ffmpegAvailable && !ctx.hwProfile.ffmpegAvailable) {
+      Object.assign(ctx.hwProfile, hw);
+    }
   }
-  const hw = detectHardwareProfile(ctx.projectRoot, ctx.tempDir, forceRefresh);
 
   const ffmpegLocalCandidates = [
     path.join(modelsRoot, "ffmpeg-btb", "bin", "ffmpeg.exe"),

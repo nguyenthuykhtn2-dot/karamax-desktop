@@ -1,7 +1,7 @@
 import { createAccountStore } from "../accountStore.mjs";
 import { FontLibraryManager } from "../fonts.mjs";
 import { redactSecret, resolveActiveGeminiModel } from "../geminiAudioAligner.mjs";
-import { buildPythonWorkerEnv, detectHardwareProfile, resolvePythonBinary } from "../hardware.mjs";
+import { bootstrapBinPaths, buildPythonWorkerEnv, detectHardwareProfile, invalidateHardwareCache, resolvePythonBinary } from "../hardware.mjs";
 import { createLicenseGuard } from "../licenseGuard.mjs";
 import { resolveSafeCwd, resolveUnpackedRoot } from "../../../shared/runtimePaths.mjs";
 import { ProjectWorkspaceStore } from "../projects.mjs";
@@ -297,6 +297,17 @@ function createServerContext(options) {
   const licenseGuard = createLicenseGuard({ accountStore });
   const aiSemaphore = new AsyncSemaphore(hwProfile.aiConcurrency);
   const renderSemaphore = new AsyncSemaphore(hwProfile.renderConcurrency);
+  function refreshHardwareProfile(forceRefresh = true) {
+    bootstrapBinPaths();
+    if (forceRefresh) {
+      invalidateHardwareCache(tempDir);
+    }
+    const fresh = detectHardwareProfile(unpackedRoot, tempDir, forceRefresh);
+    Object.assign(hwProfile, fresh);
+    aiSemaphore.setMaxConcurrency(hwProfile.aiConcurrency);
+    renderSemaphore.setMaxConcurrency(hwProfile.renderConcurrency);
+    return hwProfile;
+  }
   const jobProgressMap = /* @__PURE__ */ new Map();
   let globalSeparate = { progress: 0, message: "" };
   let globalLyrics = { progress: 0, message: "" };
@@ -643,6 +654,7 @@ data: ${JSON.stringify(event)}
     loadConfig,
     saveConfig,
     hwProfile,
+    refreshHardwareProfile,
     fontLibrary,
     projectStore,
     templateStore,

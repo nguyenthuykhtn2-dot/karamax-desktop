@@ -256,7 +256,7 @@ function testSingleFrameEncoder(ffmpegBin, encoderName) {
         ],
         {
           encoding: "utf8",
-          timeout: 6000,
+          timeout: 12000,
           windowsHide: true
         }
       );
@@ -277,28 +277,58 @@ function testSingleFrameEncoder(ffmpegBin, encoderName) {
   return false;
 }
 
+function readListedEncoders(ffmpegBin, preloadedList = "") {
+  if (typeof preloadedList === "string" && preloadedList.length > 0) {
+    return preloadedList;
+  }
+  try {
+    const listed = spawnSync(ffmpegBin || "ffmpeg", ["-hide_banner", "-encoders"], {
+      encoding: "utf8",
+      timeout: 12000,
+      windowsHide: true
+    });
+    if (listed.status !== 0) return "";
+    return String(listed.stdout || "");
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Probe real hardware H.264 encoders via actual 1-frame FFmpeg encode so listed-but-unusable
+ * encoders (e.g. `h264_qsv` / `h264_amf` compiled into FFmpeg without matching GPU) do not
+ * report false positives.
+ */
+export function probeH264Encoders(ffmpegBin = "ffmpeg", { hasNvidiaGpu = true, encoderList: preloaded = "" } = {}) {
+  const bin = ffmpegBin || "ffmpeg";
+  const encoderList = readListedEncoders(bin, preloaded);
+  if (!encoderList) {
+    return { hasNvenc: false, hasQsv: false, hasAmf: false };
+  }
+  const hasNvenc = hasNvidiaGpu && encoderList.includes("h264_nvenc")
+    ? testSingleFrameEncoder(bin, "h264_nvenc")
+    : false;
+  const hasQsv = encoderList.includes("h264_qsv")
+    ? testSingleFrameEncoder(bin, "h264_qsv")
+    : false;
+  const hasAmf = encoderList.includes("h264_amf")
+    ? testSingleFrameEncoder(bin, "h264_amf")
+    : false;
+  return { hasNvenc, hasQsv, hasAmf };
+}
+
 /**
  * Probe real hardware HEVC encoders via actual 1-frame FFmpeg encode so listed-but-unusable
  * encoders never produce false positives.
  */
-export function probeHevcEncoders(ffmpegBin = "ffmpeg") {
+export function probeHevcEncoders(ffmpegBin = "ffmpeg", { hasNvidiaGpu = true, encoderList: preloaded = "" } = {}) {
   const bin = ffmpegBin || "ffmpeg";
-  let encoderList = "";
-  try {
-    const listed = spawnSync(bin, ["-hide_banner", "-encoders"], {
-      encoding: "utf8",
-      timeout: 4000,
-      windowsHide: true
-    });
-    if (listed.status !== 0) {
-      return { hasHevcNvenc: false, hasHevcQsv: false, hasHevcAmf: false };
-    }
-    encoderList = String(listed.stdout || "");
-  } catch {
+  const encoderList = readListedEncoders(bin, preloaded);
+  if (!encoderList) {
     return { hasHevcNvenc: false, hasHevcQsv: false, hasHevcAmf: false };
   }
 
-  const hasHevcNvenc = encoderList.includes("hevc_nvenc")
+  const hasHevcNvenc = hasNvidiaGpu && encoderList.includes("hevc_nvenc")
     ? testSingleFrameEncoder(bin, "hevc_nvenc")
     : false;
   const hasHevcQsv = encoderList.includes("hevc_qsv")
@@ -750,89 +780,151 @@ function resolveGopFrames(fps = 30) {
   return String(Math.max(24, Math.min(240, Math.round(f * 2))));
 }
 
+function resolveCpuEncodeThreads(hwProfile, fallbackThreadsStr) {
+  const cores = Number(hwProfile?.cpuCores) || 0;
+  if (cores >= 4) {
+    return String(Math.max(4, Math.min(16, Math.ceil(cores * 0.85))));
+  }
+  return fallbackThreadsStr || "4";
+}
+
 function buildH264EncoderPlan(
   hwProfile,
-  { targetBv, targetMaxRate, targetBufSize, threadsStr, isHighRes = false, cq = 24, fps = 30 }
+  { targetBv, targetMaxRate, targetBufSize, threadsStr, isHighRes = false, cq = 24, fps = 30, presetKey = "recommended" }
 ) {
   const cqNum = Math.max(14, Math.min(32, Math.round(Number(cq) || 24)));
   const cqStr = String(cqNum);
   const gopStr = resolveGopFrames(fps);
   const effMaxRate = targetMaxRate || scaleBitrateSpec(targetBv, 1.5);
   const effBufSize = targetBufSize || scaleBitrateSpec(effMaxRate, 2.0);
-  const cpuArgs = [
-    "-c:v",
-    "libx264",
-    "-preset",
-    "fast",
-    "-profile:v",
-    "high",
-    "-crf",
-    cqStr,
-    "-maxrate",
-    effMaxRate,
-    "-bufsize",
-    effBufSize,
-    "-aq-mode",
-    "3",
-    "-aq-strength",
-    "0.9",
-    "-rc-lookahead",
-    "24",
-    "-bf",
-    "3",
-    "-g",
-    gopStr,
-    "-pix_fmt",
-    "yuv420p",
-    "-threads",
-    threadsStr
-  ];
-
-  if (hwProfile?.hasNvenc) {
-    return {
-      preferredArgs: [
+  const isQualityMode = presetKey === "higher";
+  const isFastMode = presetKey === "lower";
+  const cpuThreads = resolveCpuEncodeThreads(hwProfile, threadsStr);
+  const cpuArgs = isQualityMode
+    ? [
         "-c:v",
-        "h264_nvenc",
+        "libx264",
         "-preset",
-        isHighRes ? "p4" : "p5",
-        "-tune",
-        "hq",
+        "fast",
         "-profile:v",
         "high",
-        "-rc",
-        "vbr",
-        "-cq",
+        "-crf",
         cqStr,
-        "-b:v",
-        "0",
         "-maxrate",
         effMaxRate,
         "-bufsize",
         effBufSize,
-        "-multipass",
-        "qres",
-        "-spatial-aq",
-        "1",
-        "-temporal-aq",
-        "1",
+        "-aq-mode",
+        "3",
         "-aq-strength",
-        "8",
+        "0.9",
         "-rc-lookahead",
         "24",
         "-bf",
         "3",
-        "-b_ref_mode",
-        "middle",
         "-g",
         gopStr,
         "-pix_fmt",
-        "yuv420p"
-      ],
+        "yuv420p",
+        "-threads",
+        cpuThreads
+      ]
+    : [
+        "-c:v",
+        "libx264",
+        "-preset",
+        isFastMode ? "superfast" : "veryfast",
+        "-profile:v",
+        "high",
+        "-crf",
+        cqStr,
+        "-maxrate",
+        effMaxRate,
+        "-bufsize",
+        effBufSize,
+        "-bf",
+        "2",
+        "-g",
+        gopStr,
+        "-pix_fmt",
+        "yuv420p",
+        "-threads",
+        cpuThreads
+      ];
+
+  if (hwProfile?.hasNvenc) {
+    const nvPreset = isQualityMode ? (isHighRes ? "p4" : "p5") : isFastMode ? "p2" : (isHighRes ? "p3" : "p4");
+    const preferredArgs = isQualityMode
+      ? [
+          "-c:v",
+          "h264_nvenc",
+          "-preset",
+          nvPreset,
+          "-tune",
+          "hq",
+          "-profile:v",
+          "high",
+          "-rc",
+          "vbr",
+          "-cq",
+          cqStr,
+          "-b:v",
+          "0",
+          "-maxrate",
+          effMaxRate,
+          "-bufsize",
+          effBufSize,
+          "-multipass",
+          "qres",
+          "-spatial-aq",
+          "1",
+          "-temporal-aq",
+          "1",
+          "-aq-strength",
+          "8",
+          "-rc-lookahead",
+          "24",
+          "-bf",
+          "3",
+          "-b_ref_mode",
+          "middle",
+          "-g",
+          gopStr,
+          "-pix_fmt",
+          "yuv420p"
+        ]
+      : [
+          "-c:v",
+          "h264_nvenc",
+          "-preset",
+          nvPreset,
+          "-profile:v",
+          "high",
+          "-rc",
+          "vbr",
+          "-cq",
+          cqStr,
+          "-b:v",
+          "0",
+          "-maxrate",
+          effMaxRate,
+          "-bufsize",
+          effBufSize,
+          ...(isFastMode ? [] : ["-spatial-aq", "1"]),
+          "-bf",
+          "2",
+          "-g",
+          gopStr,
+          "-pix_fmt",
+          "yuv420p"
+        ];
+    return {
+      preferredArgs,
       safeHwArgs: [
         "-c:v",
         "h264_nvenc",
         "-preset",
-        "p4",
+        isHighRes ? "p3" : "p4",
         "-profile:v",
         "high",
         "-rc",
@@ -845,8 +937,6 @@ function buildH264EncoderPlan(
         effMaxRate,
         "-bufsize",
         effBufSize,
-        "-spatial-aq",
-        "1",
         "-g",
         gopStr,
         "-pix_fmt",
@@ -946,7 +1036,7 @@ function buildH264EncoderPlan(
 
 function buildHevcEncoderPlan(
   hwProfile,
-  { targetBv, targetMaxRate, targetBufSize, threadsStr, isHighRes = false, cq = 25, fps = 30 }
+  { targetBv, targetMaxRate, targetBufSize, threadsStr, isHighRes = false, cq = 25, fps = 30, presetKey = "recommended" }
 ) {
   const hevcBv = scaleBitrateSpec(targetBv, 0.72);
   const hevcMaxRate = scaleBitrateSpec(targetMaxRate || scaleBitrateSpec(targetBv, 1.5), 0.72);
@@ -956,68 +1046,101 @@ function buildHevcEncoderPlan(
   const cqNum = Math.max(16, Math.min(34, Math.round(Number(cq) || 25)));
   const cqStr = String(cqNum);
   const gopStr = resolveGopFrames(fps);
+  const isQualityMode = presetKey === "higher";
+  const isFastMode = presetKey === "lower";
+  const cpuThreads = resolveCpuEncodeThreads(hwProfile, threadsStr);
   const cpuArgs = [
     "-c:v",
     "libx265",
     "-preset",
-    "fast",
+    isQualityMode ? "fast" : isFastMode ? "superfast" : "veryfast",
     "-crf",
     String(Math.min(32, cqNum)),
     "-x265-params",
-    `log-level=error:aq-mode=3:rc-lookahead=24:bframes=3:keyint=${gopStr}`,
+    isQualityMode
+      ? `log-level=error:aq-mode=3:rc-lookahead=24:bframes=3:keyint=${gopStr}`
+      : `log-level=error:bframes=2:keyint=${gopStr}`,
     "-tag:v",
     "hvc1",
     "-pix_fmt",
     "yuv420p",
     "-threads",
-    threadsStr
+    cpuThreads
   ];
 
   if (hwProfile?.hasHevcNvenc) {
+    const nvPreset = isQualityMode ? (isHighRes ? "p4" : "p5") : isFastMode ? "p2" : (isHighRes ? "p3" : "p4");
+    const preferredArgs = isQualityMode
+      ? [
+          "-c:v",
+          "hevc_nvenc",
+          "-preset",
+          nvPreset,
+          "-tune",
+          "hq",
+          "-rc",
+          "vbr",
+          "-cq",
+          cqStr,
+          "-b:v",
+          "0",
+          "-maxrate",
+          hevcMaxRate,
+          "-bufsize",
+          hevcBufSize,
+          "-multipass",
+          "qres",
+          "-spatial-aq",
+          "1",
+          "-temporal-aq",
+          "1",
+          "-aq-strength",
+          "8",
+          "-rc-lookahead",
+          "24",
+          "-bf",
+          "3",
+          "-b_ref_mode",
+          "middle",
+          "-g",
+          gopStr,
+          "-tag:v",
+          "hvc1",
+          "-pix_fmt",
+          "yuv420p"
+        ]
+      : [
+          "-c:v",
+          "hevc_nvenc",
+          "-preset",
+          nvPreset,
+          "-rc",
+          "vbr",
+          "-cq",
+          cqStr,
+          "-b:v",
+          "0",
+          "-maxrate",
+          hevcMaxRate,
+          "-bufsize",
+          hevcBufSize,
+          ...(isFastMode ? [] : ["-spatial-aq", "1"]),
+          "-bf",
+          "2",
+          "-g",
+          gopStr,
+          "-tag:v",
+          "hvc1",
+          "-pix_fmt",
+          "yuv420p"
+        ];
     return {
-      preferredArgs: [
-        "-c:v",
-        "hevc_nvenc",
-        "-preset",
-        isHighRes ? "p4" : "p5",
-        "-tune",
-        "hq",
-        "-rc",
-        "vbr",
-        "-cq",
-        cqStr,
-        "-b:v",
-        "0",
-        "-maxrate",
-        hevcMaxRate,
-        "-bufsize",
-        hevcBufSize,
-        "-multipass",
-        "qres",
-        "-spatial-aq",
-        "1",
-        "-temporal-aq",
-        "1",
-        "-aq-strength",
-        "8",
-        "-rc-lookahead",
-        "24",
-        "-bf",
-        "3",
-        "-b_ref_mode",
-        "middle",
-        "-g",
-        gopStr,
-        "-tag:v",
-        "hvc1",
-        "-pix_fmt",
-        "yuv420p"
-      ],
+      preferredArgs,
       safeHwArgs: [
         "-c:v",
         "hevc_nvenc",
         "-preset",
-        "p4",
+        isHighRes ? "p3" : "p4",
         "-rc",
         "vbr",
         "-cq",
@@ -1028,8 +1151,6 @@ function buildHevcEncoderPlan(
         hevcMaxRate,
         "-bufsize",
         hevcBufSize,
-        "-spatial-aq",
-        "1",
         "-g",
         gopStr,
         "-tag:v",
@@ -1194,7 +1315,8 @@ export function buildProVideoSpec({
       threadsStr,
       isHighRes,
       cq: h264Cq,
-      fps: fpsNum
+      fps: fpsNum,
+      presetKey
     });
     return {
       formatMode: "chroma_mp4",
@@ -1366,7 +1488,8 @@ export function buildProVideoSpec({
         threadsStr,
         isHighRes,
         cq: hevcCq,
-        fps: fpsNum
+        fps: fpsNum,
+        presetKey
       })
     : buildH264EncoderPlan(hwProfile, {
         targetBv: effBv,
@@ -1375,7 +1498,8 @@ export function buildProVideoSpec({
         threadsStr,
         isHighRes,
         cq: h264Cq,
-        fps: fpsNum
+        fps: fpsNum,
+        presetKey
       });
 
   return {

@@ -330,6 +330,12 @@ function createServerApp(options) {
           return res.status(quota.statusCode || 402).json(quota.payload);
         }
       }
+      if (
+        typeof ctx.refreshHardwareProfile === "function" &&
+        (!ctx.hwProfile?.ffmpegAvailable || (ctx.hwProfile?.hasNvidiaGpu && !ctx.hwProfile?.hasNvenc))
+      ) {
+        ctx.refreshHardwareProfile(true);
+      }
       return next();
     } catch (err) {
       return next(err);

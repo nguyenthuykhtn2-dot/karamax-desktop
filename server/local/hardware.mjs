@@ -1,5 +1,5 @@
-import { probeHevcEncoders } from "#runtime/proExporter.mjs";
-import { execSync } from "child_process";
+import { probeH264Encoders, probeHevcEncoders } from "#runtime/proExporter.mjs";
+import { execSync, spawnSync } from "child_process";
 import fs2 from "fs";
 import os from "os";
 import path2 from "path";
@@ -23,6 +23,7 @@ function bootstrapBinPaths() {
   const candidateDirs = [
     path2.join(sharedRoot, "ffmpeg-btb", "bin"),
     path2.join(sharedRoot, "ffmpeg-btb"),
+    path2.join(sharedRoot, "ffmpeg-btb", "vendor", "ffmpeg-btb"),
     path2.join(sharedRoot, "bin"),
     path2.join(sharedRoot, "omnivoice", "torch", "lib"),
     path2.join(sharedRoot, "omnivoice", "torch", "bin"),
@@ -86,8 +87,40 @@ function buildPythonWorkerEnv(projectRoot) {
     PYTHONUTF8: "1"
   };
 }
+function resolveFfmpegBinary() {
+  const sharedRoot = getSharedModelsRoot();
+  const exeName = process.platform === "win32" ? "ffmpeg.exe" : "ffmpeg";
+  const localCandidates = [
+    path2.join(sharedRoot, "ffmpeg-btb", "bin", exeName),
+    path2.join(sharedRoot, "ffmpeg-btb", exeName),
+    path2.join(sharedRoot, "ffmpeg-btb", "vendor", "ffmpeg-btb", exeName),
+    path2.join(sharedRoot, "bin", exeName)
+  ];
+  for (const cand of localCandidates) {
+    try {
+      if (fs2.existsSync(cand) && fs2.statSync(cand).size > 1024) {
+        return cand;
+      }
+    } catch {
+    }
+  }
+  try {
+    const cmd = process.platform === "win32" ? "where.exe" : "which";
+    const found = spawnSync(cmd, [exeName], {
+      encoding: "utf8",
+      timeout: 3e3,
+      windowsHide: true
+    });
+    if (found.status === 0) {
+      const firstLine = String(found.stdout || "").split(/\r?\n/).map((s) => s.trim()).find(Boolean);
+      if (firstLine) return firstLine;
+    }
+  } catch {
+  }
+  return "";
+}
 function detectHardwareProfile(projectRoot, tempDir, forceRefresh = false) {
-  if (cachedProfile && !forceRefresh) {
+  if (cachedProfile && cachedProfile.ffmpegAvailable && !forceRefresh) {
     return cachedProfile;
   }
   bootstrapBinPaths();
@@ -97,16 +130,7 @@ function detectHardwareProfile(projectRoot, tempDir, forceRefresh = false) {
   const cpuCores = Math.max(1, cpus.length);
   const ramGb = Math.round(os.totalmem() / 1024 ** 3 * 10) / 10;
   const pythonBin = resolvePythonBinary(projectRoot);
-  if (!forceRefresh && fs2.existsSync(cachePath)) {
-    try {
-      const saved = JSON.parse(fs2.readFileSync(cachePath, "utf8"));
-      if (saved && saved.schemaVersion === 2 && saved.cpuModel === cpuModel && saved.cpuCores === cpuCores && saved.ramGb === ramGb && saved.pythonBin === pythonBin && typeof saved.hasHevcNvenc === "boolean") {
-        cachedProfile = saved;
-        return saved;
-      }
-    } catch {
-    }
-  }
+  const ffmpegBin = resolveFfmpegBinary();
   let hasNvidiaGpu = false;
   let gpuName = "CPU Multi-Core (Integrated)";
   let vramMb = 0;
@@ -128,6 +152,30 @@ function detectHardwareProfile(projectRoot, tempDir, forceRefresh = false) {
     }
   } catch {
   }
+  if (!forceRefresh && ffmpegBin && fs2.existsSync(cachePath)) {
+    try {
+      const saved = JSON.parse(fs2.readFileSync(cachePath, "utf8"));
+      if (
+        saved &&
+        saved.schemaVersion === 3 &&
+        saved.ffmpegAvailable === true &&
+        saved.ffmpegBin === ffmpegBin &&
+        saved.gpuName === gpuName &&
+        Boolean(saved.hasNvidiaGpu) === hasNvidiaGpu &&
+        saved.cpuModel === cpuModel &&
+        saved.cpuCores === cpuCores &&
+        saved.ramGb === ramGb &&
+        saved.pythonBin === pythonBin &&
+        typeof saved.hasNvenc === "boolean" &&
+        typeof saved.hasHevcNvenc === "boolean" &&
+        (!hasNvidiaGpu || saved.hasNvenc === true)
+      ) {
+        cachedProfile = saved;
+        return saved;
+      }
+    } catch {
+    }
+  }
   let ffmpegAvailable = false;
   let hasNvenc = false;
   let hasQsv = false;
@@ -136,31 +184,42 @@ function detectHardwareProfile(projectRoot, tempDir, forceRefresh = false) {
   let hasHevcQsv = false;
   let hasHevcAmf = false;
   let hasRubberband = false;
+  const effectiveFfmpeg = ffmpegBin || "ffmpeg";
   try {
-    const encoders = execSync("ffmpeg -hide_banner -encoders", {
+    const encRes = spawnSync(effectiveFfmpeg, ["-hide_banner", "-encoders"], {
       encoding: "utf8",
-      timeout: 3e3,
-      stdio: ["ignore", "pipe", "ignore"]
+      timeout: 12e3,
+      windowsHide: true
     });
-    ffmpegAvailable = true;
-    hasNvenc = encoders.includes("h264_nvenc");
-    hasQsv = encoders.includes("h264_qsv");
-    hasAmf = encoders.includes("h264_amf");
-    const hevc = probeHevcEncoders("ffmpeg");
-    hasHevcNvenc = Boolean(hevc.hasHevcNvenc);
-    hasHevcQsv = Boolean(hevc.hasHevcQsv);
-    hasHevcAmf = Boolean(hevc.hasHevcAmf);
+    if (encRes.status === 0) {
+      const encoders = String(encRes.stdout || "");
+      ffmpegAvailable = true;
+      const h264 = typeof probeH264Encoders === "function"
+        ? probeH264Encoders(effectiveFfmpeg, { hasNvidiaGpu, encoderList: encoders })
+        : {
+            hasNvenc: hasNvidiaGpu && encoders.includes("h264_nvenc"),
+            hasQsv: encoders.includes("h264_qsv"),
+            hasAmf: encoders.includes("h264_amf")
+          };
+      hasNvenc = Boolean(h264.hasNvenc);
+      hasQsv = Boolean(h264.hasQsv);
+      hasAmf = Boolean(h264.hasAmf);
+      const hevc = probeHevcEncoders(effectiveFfmpeg, { hasNvidiaGpu, encoderList: encoders });
+      hasHevcNvenc = Boolean(hevc.hasHevcNvenc);
+      hasHevcQsv = Boolean(hevc.hasHevcQsv);
+      hasHevcAmf = Boolean(hevc.hasHevcAmf);
+    }
   } catch {
     ffmpegAvailable = false;
   }
   if (ffmpegAvailable) {
     try {
-      const filters = execSync("ffmpeg -hide_banner -filters", {
+      const fltRes = spawnSync(effectiveFfmpeg, ["-hide_banner", "-filters"], {
         encoding: "utf8",
-        timeout: 3e3,
-        stdio: ["ignore", "pipe", "ignore"]
+        timeout: 8e3,
+        windowsHide: true
       });
-      hasRubberband = filters.includes("rubberband");
+      hasRubberband = fltRes.status === 0 && String(fltRes.stdout || "").includes("rubberband");
     } catch {
       hasRubberband = false;
     }
@@ -215,7 +274,7 @@ function detectHardwareProfile(projectRoot, tempDir, forceRefresh = false) {
   }
   const cpuThreadsPerWorker = Math.max(2, Math.floor(cpuCores / Math.max(1, recommendedConcurrency)));
   const profile = {
-    schemaVersion: 2,
+    schemaVersion: 3,
     cpuModel,
     cpuCores,
     ramGb,
@@ -240,13 +299,16 @@ function detectHardwareProfile(projectRoot, tempDir, forceRefresh = false) {
     cpuThreadsPerWorker,
     recommendationReason,
     pythonBin,
+    ffmpegBin,
     ffmpegAvailable
   };
   cachedProfile = profile;
-  try {
-    fs2.mkdirSync(tempDir, { recursive: true });
-    fs2.writeFileSync(cachePath, JSON.stringify(profile, null, 2), "utf8");
-  } catch {
+  if (ffmpegAvailable) {
+    try {
+      fs2.mkdirSync(tempDir, { recursive: true });
+      fs2.writeFileSync(cachePath, JSON.stringify(profile, null, 2), "utf8");
+    } catch {
+    }
   }
   return profile;
 }
@@ -269,5 +331,6 @@ export {
   detectHardwareProfile,
   getSharedModelsRoot,
   invalidateHardwareCache,
+  resolveFfmpegBinary,
   resolvePythonBinary
 };

@@ -3967,8 +3967,8 @@ async function verifyGeminiApiKey(apiKey, model = "gemini-flash-latest") {
 }
 
 // server/local/hardware.mjs
-import { probeHevcEncoders } from "./proExporter.mjs";
-import { execSync } from "child_process";
+import { probeH264Encoders, probeHevcEncoders } from "./proExporter.mjs";
+import { execSync, spawnSync } from "child_process";
 import fs22 from "fs";
 import os3 from "os";
 import path22 from "path";
@@ -3991,6 +3991,7 @@ function bootstrapBinPaths() {
   const candidateDirs = [
     path22.join(sharedRoot, "ffmpeg-btb", "bin"),
     path22.join(sharedRoot, "ffmpeg-btb"),
+    path22.join(sharedRoot, "ffmpeg-btb", "vendor", "ffmpeg-btb"),
     path22.join(sharedRoot, "bin"),
     path22.join(sharedRoot, "omnivoice", "torch", "lib"),
     path22.join(sharedRoot, "omnivoice", "torch", "bin"),
@@ -4054,8 +4055,40 @@ function buildPythonWorkerEnv(projectRoot) {
     PYTHONUTF8: "1"
   };
 }
+function resolveFfmpegBinary() {
+  const sharedRoot = getSharedModelsRoot();
+  const exeName = process.platform === "win32" ? "ffmpeg.exe" : "ffmpeg";
+  const localCandidates = [
+    path22.join(sharedRoot, "ffmpeg-btb", "bin", exeName),
+    path22.join(sharedRoot, "ffmpeg-btb", exeName),
+    path22.join(sharedRoot, "ffmpeg-btb", "vendor", "ffmpeg-btb", exeName),
+    path22.join(sharedRoot, "bin", exeName)
+  ];
+  for (const cand of localCandidates) {
+    try {
+      if (fs22.existsSync(cand) && fs22.statSync(cand).size > 1024) {
+        return cand;
+      }
+    } catch {
+    }
+  }
+  try {
+    const cmd = process.platform === "win32" ? "where.exe" : "which";
+    const found = spawnSync(cmd, [exeName], {
+      encoding: "utf8",
+      timeout: 3e3,
+      windowsHide: true
+    });
+    if (found.status === 0) {
+      const firstLine = String(found.stdout || "").split(/\r?\n/).map((s) => s.trim()).find(Boolean);
+      if (firstLine) return firstLine;
+    }
+  } catch {
+  }
+  return "";
+}
 function detectHardwareProfile(projectRoot, tempDir, forceRefresh = false) {
-  if (cachedProfile && !forceRefresh) {
+  if (cachedProfile && cachedProfile.ffmpegAvailable && !forceRefresh) {
     return cachedProfile;
   }
   bootstrapBinPaths();
@@ -4065,16 +4098,7 @@ function detectHardwareProfile(projectRoot, tempDir, forceRefresh = false) {
   const cpuCores = Math.max(1, cpus.length);
   const ramGb = Math.round(os3.totalmem() / 1024 ** 3 * 10) / 10;
   const pythonBin = resolvePythonBinary(projectRoot);
-  if (!forceRefresh && fs22.existsSync(cachePath)) {
-    try {
-      const saved = JSON.parse(fs22.readFileSync(cachePath, "utf8"));
-      if (saved && saved.schemaVersion === 2 && saved.cpuModel === cpuModel && saved.cpuCores === cpuCores && saved.ramGb === ramGb && saved.pythonBin === pythonBin && typeof saved.hasHevcNvenc === "boolean") {
-        cachedProfile = saved;
-        return saved;
-      }
-    } catch {
-    }
-  }
+  const ffmpegBin = resolveFfmpegBinary();
   let hasNvidiaGpu = false;
   let gpuName = "CPU Multi-Core (Integrated)";
   let vramMb = 0;
@@ -4096,6 +4120,16 @@ function detectHardwareProfile(projectRoot, tempDir, forceRefresh = false) {
     }
   } catch {
   }
+  if (!forceRefresh && ffmpegBin && fs22.existsSync(cachePath)) {
+    try {
+      const saved = JSON.parse(fs22.readFileSync(cachePath, "utf8"));
+      if (saved && saved.schemaVersion === 3 && saved.ffmpegAvailable === true && saved.ffmpegBin === ffmpegBin && saved.gpuName === gpuName && Boolean(saved.hasNvidiaGpu) === hasNvidiaGpu && saved.cpuModel === cpuModel && saved.cpuCores === cpuCores && saved.ramGb === ramGb && saved.pythonBin === pythonBin && typeof saved.hasNvenc === "boolean" && typeof saved.hasHevcNvenc === "boolean" && (!hasNvidiaGpu || saved.hasNvenc === true)) {
+        cachedProfile = saved;
+        return saved;
+      }
+    } catch {
+    }
+  }
   let ffmpegAvailable = false;
   let hasNvenc = false;
   let hasQsv = false;
@@ -4104,31 +4138,40 @@ function detectHardwareProfile(projectRoot, tempDir, forceRefresh = false) {
   let hasHevcQsv = false;
   let hasHevcAmf = false;
   let hasRubberband = false;
+  const effectiveFfmpeg = ffmpegBin || "ffmpeg";
   try {
-    const encoders = execSync("ffmpeg -hide_banner -encoders", {
+    const encRes = spawnSync(effectiveFfmpeg, ["-hide_banner", "-encoders"], {
       encoding: "utf8",
-      timeout: 3e3,
-      stdio: ["ignore", "pipe", "ignore"]
+      timeout: 12e3,
+      windowsHide: true
     });
-    ffmpegAvailable = true;
-    hasNvenc = encoders.includes("h264_nvenc");
-    hasQsv = encoders.includes("h264_qsv");
-    hasAmf = encoders.includes("h264_amf");
-    const hevc = probeHevcEncoders("ffmpeg");
-    hasHevcNvenc = Boolean(hevc.hasHevcNvenc);
-    hasHevcQsv = Boolean(hevc.hasHevcQsv);
-    hasHevcAmf = Boolean(hevc.hasHevcAmf);
+    if (encRes.status === 0) {
+      const encoders = String(encRes.stdout || "");
+      ffmpegAvailable = true;
+      const h264 = typeof probeH264Encoders === "function" ? probeH264Encoders(effectiveFfmpeg, { hasNvidiaGpu, encoderList: encoders }) : {
+        hasNvenc: hasNvidiaGpu && encoders.includes("h264_nvenc"),
+        hasQsv: encoders.includes("h264_qsv"),
+        hasAmf: encoders.includes("h264_amf")
+      };
+      hasNvenc = Boolean(h264.hasNvenc);
+      hasQsv = Boolean(h264.hasQsv);
+      hasAmf = Boolean(h264.hasAmf);
+      const hevc = probeHevcEncoders(effectiveFfmpeg, { hasNvidiaGpu, encoderList: encoders });
+      hasHevcNvenc = Boolean(hevc.hasHevcNvenc);
+      hasHevcQsv = Boolean(hevc.hasHevcQsv);
+      hasHevcAmf = Boolean(hevc.hasHevcAmf);
+    }
   } catch {
     ffmpegAvailable = false;
   }
   if (ffmpegAvailable) {
     try {
-      const filters = execSync("ffmpeg -hide_banner -filters", {
+      const fltRes = spawnSync(effectiveFfmpeg, ["-hide_banner", "-filters"], {
         encoding: "utf8",
-        timeout: 3e3,
-        stdio: ["ignore", "pipe", "ignore"]
+        timeout: 8e3,
+        windowsHide: true
       });
-      hasRubberband = filters.includes("rubberband");
+      hasRubberband = fltRes.status === 0 && String(fltRes.stdout || "").includes("rubberband");
     } catch {
       hasRubberband = false;
     }
@@ -4183,7 +4226,7 @@ function detectHardwareProfile(projectRoot, tempDir, forceRefresh = false) {
   }
   const cpuThreadsPerWorker = Math.max(2, Math.floor(cpuCores / Math.max(1, recommendedConcurrency)));
   const profile = {
-    schemaVersion: 2,
+    schemaVersion: 3,
     cpuModel,
     cpuCores,
     ramGb,
@@ -4208,13 +4251,16 @@ function detectHardwareProfile(projectRoot, tempDir, forceRefresh = false) {
     cpuThreadsPerWorker,
     recommendationReason,
     pythonBin,
+    ffmpegBin,
     ffmpegAvailable
   };
   cachedProfile = profile;
-  try {
-    fs22.mkdirSync(tempDir, { recursive: true });
-    fs22.writeFileSync(cachePath, JSON.stringify(profile, null, 2), "utf8");
-  } catch {
+  if (ffmpegAvailable) {
+    try {
+      fs22.mkdirSync(tempDir, { recursive: true });
+      fs22.writeFileSync(cachePath, JSON.stringify(profile, null, 2), "utf8");
+    } catch {
+    }
   }
   return profile;
 }
@@ -6762,6 +6808,17 @@ function createServerContext(options) {
   const licenseGuard = createLicenseGuard({ accountStore });
   const aiSemaphore = new AsyncSemaphore(hwProfile.aiConcurrency);
   const renderSemaphore = new AsyncSemaphore(hwProfile.renderConcurrency);
+  function refreshHardwareProfile(forceRefresh = true) {
+    bootstrapBinPaths();
+    if (forceRefresh) {
+      invalidateHardwareCache(tempDir);
+    }
+    const fresh = detectHardwareProfile(unpackedRoot, tempDir, forceRefresh);
+    Object.assign(hwProfile, fresh);
+    aiSemaphore.setMaxConcurrency(hwProfile.aiConcurrency);
+    renderSemaphore.setMaxConcurrency(hwProfile.renderConcurrency);
+    return hwProfile;
+  }
   const jobProgressMap = /* @__PURE__ */ new Map();
   let globalSeparate = { progress: 0, message: "" };
   let globalLyrics = { progress: 0, message: "" };
@@ -7107,6 +7164,7 @@ data: ${JSON.stringify(event)}
     loadConfig,
     saveConfig,
     hwProfile,
+    refreshHardwareProfile,
     fontLibrary,
     projectStore,
     templateStore,
@@ -7135,7 +7193,7 @@ data: ${JSON.stringify(event)}
 }
 
 // server/local/media.mjs
-import { execFileSync as execFileSync2, spawn as spawn2, spawnSync } from "child_process";
+import { execFileSync as execFileSync2, spawn as spawn2, spawnSync as spawnSync2 } from "child_process";
 import crypto22 from "crypto";
 import fs52 from "fs";
 import path62 from "path";
@@ -7484,7 +7542,7 @@ function computePeaksFromPcmBuffer(buf, dataOffset, dataSize, audioFormat, bitsP
 }
 function decodeAudioToMonoPcm16(filePath, sampleRate) {
   ensureFfmpegPath();
-  const res = spawnSync(
+  const res = spawnSync2(
     "ffmpeg",
     ["-v", "error", "-i", filePath, "-vn", "-ac", "1", "-ar", String(sampleRate), "-f", "s16le", "pipe:1"],
     { maxBuffer: 128 * 1024 * 1024, windowsHide: true }
@@ -8154,6 +8212,7 @@ function createAccountRouter(ctx) {
   const { accountStore, licenseGuard } = ctx;
   let cachedMeta = null;
   let cachedMetaAt = 0;
+  let lastActivationError = null;
   async function syncCloudMeta(force = false) {
     const now = Date.now();
     if (!force && cachedMeta && now - cachedMetaAt < 6e4) {
@@ -8187,20 +8246,32 @@ function createAccountRouter(ctx) {
       timeoutMs: 8e3
     });
     if (actRes.ok && actRes.data?.licenseToken) {
+      lastActivationError = null;
+      let syncedDevices = devices;
+      const curHash = accountStore.getDeviceHash();
+      if (!syncedDevices.some((d) => d.device_hash === curHash && !d.revoked)) {
+        const postMe = await fetchCloudJson(baseUrl, "/v1/auth/me", { token: accessToken, timeoutMs: 8e3 });
+        if (postMe.ok && Array.isArray(postMe.data?.devices)) {
+          syncedDevices = postMe.data.devices;
+        }
+      }
       accountStore.setSession({
         accessToken,
         user: latestUser,
-        devices,
+        devices: syncedDevices,
         licenseToken: actRes.data.licenseToken
       });
       return {
         ok: true,
         activated: true,
+        activationError: null,
         user: latestUser,
-        devices,
+        devices: syncedDevices,
         license: licenseGuard.verifyLocalLicense()
       };
     }
+    const actErr = actRes.data || { code: "ACTIVATE_FAILED", message: "Không thể kích hoạt thiết bị." };
+    lastActivationError = actErr;
     accountStore.setSession({
       accessToken,
       user: latestUser,
@@ -8210,7 +8281,7 @@ function createAccountRouter(ctx) {
     return {
       ok: true,
       activated: false,
-      activationError: actRes.data || { code: "ACTIVATE_FAILED", message: "Không thể kích hoạt thiết bị." },
+      activationError: actErr,
       user: latestUser,
       devices: accountStore.getDevices(),
       license: licenseGuard.verifyLocalLicense()
@@ -8234,6 +8305,14 @@ function createAccountRouter(ctx) {
       freeCleanExportDailyLimit: license.isPro ? null : freeCleanExportDailyLimit,
       freeHardExportDailyLimit: license.isPro ? null : freeHardExportDailyLimit
     } : null;
+    const resolvedPlans = Array.isArray(meta?.plans) ? meta.plans : [
+      { id: "free", name: "Miễn phí", maxDevices: 2, freeTrialDays: 3, freeAiDailyLimit: 7, freeCleanExportDailyLimit: 5, freeHardExportDailyLimit: 7, priceMonthVnd: 0 },
+      { id: "pro", name: "Karamax Pro", maxDevices: 2, unlimitedSongs: true, priceMonthVnd: 99e3, priceQuarterVnd: 249e3, priceYearVnd: 79e4 }
+    ];
+    const userPlanKey = String(license.isPro ? license.plan : user?.plan || "free").toLowerCase();
+    const matchedPlan = resolvedPlans.find((p) => p.id === userPlanKey) || resolvedPlans[0];
+    const maxDevices = Number(lastActivationError?.maxDevices ?? matchedPlan?.maxDevices ?? 2) || 2;
+    const activeDevices = accountStore.getDevices().filter((d) => !d.revoked);
     return {
       ok: true,
       isCommercialBuild: true ? Boolean(false) : false,
@@ -8242,7 +8321,10 @@ function createAccountRouter(ctx) {
       cloudReachable: Boolean(cloudReachable),
       authenticated,
       user: enrichedUser,
-      devices: accountStore.getDevices(),
+      devices: activeDevices,
+      maxDevices,
+      deviceLimitReached: Boolean(authenticated && !license.valid && lastActivationError?.code === "DEVICE_LIMIT_REACHED"),
+      activationError: authenticated && !license.valid ? lastActivationError : null,
       deviceHash: accountStore.getDeviceHash(),
       deviceName: accountStore.getDeviceName(),
       license,
@@ -8260,10 +8342,7 @@ function createAccountRouter(ctx) {
         accountName: "",
         qrTemplate: "compact2"
       },
-      plans: Array.isArray(meta?.plans) ? meta.plans : [
-        { id: "free", name: "Miễn phí", maxDevices: 1, freeTrialDays: 3, freeAiDailyLimit: 7, freeCleanExportDailyLimit: 5, freeHardExportDailyLimit: 7, priceMonthVnd: 0 },
-        { id: "pro", name: "Karamax Pro", maxDevices: 1, unlimitedSongs: true, priceMonthVnd: 99e3, priceQuarterVnd: 249e3, priceYearVnd: 79e4 }
-      ]
+      plans: resolvedPlans
     };
   }
   router.get("/api/account/status", async (req, res) => {
@@ -8398,6 +8477,7 @@ function createAccountRouter(ctx) {
       timeoutMs: 8e3
     });
     if (refRes.ok && refRes.data?.licenseToken) {
+      lastActivationError = null;
       accountStore.setSession({
         user: meRes.data.user,
         devices: meRes.data.devices || [],
@@ -8427,8 +8507,19 @@ function createAccountRouter(ctx) {
     if (!out.ok) {
       return res.status(out.status).json(out.data);
     }
+    const activateCurrent = Boolean(req.body?.activateCurrent);
     if (targetHash === accountStore.getDeviceHash()) {
       accountStore.setSession({ licenseToken: "" });
+    } else if (activateCurrent) {
+      const synced = await activateAndPersistSession({ accessToken: token, user: accountStore.getUser() });
+      return res.json({
+        ok: true,
+        revokedDeviceHash: targetHash,
+        activated: Boolean(synced.activated),
+        activationError: synced.activationError || null,
+        devices: synced.devices || accountStore.getDevices(),
+        status: buildStatusResponse({ cloudReachable: true, meta: cachedMeta })
+      });
     }
     const meRes = await fetchCloudJson(baseUrl, "/v1/auth/me", { token, timeoutMs: 8e3 });
     if (meRes.ok && meRes.data?.user) {
@@ -8441,6 +8532,7 @@ function createAccountRouter(ctx) {
     });
   });
   router.post("/api/account/logout", (_req, res) => {
+    lastActivationError = null;
     accountStore.clearSession();
     return res.json(buildStatusResponse({ cloudReachable: Boolean(cachedMeta), meta: cachedMeta }));
   });
@@ -8503,7 +8595,7 @@ import path15 from "path";
 import crypto4 from "crypto";
 import fs7 from "fs";
 import path8 from "path";
-import { spawn as spawn4, spawnSync as spawnSync2 } from "child_process";
+import { spawn as spawn4, spawnSync as spawnSync3 } from "child_process";
 var VC_REDIST_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe";
 var DEFAULT_CDN_BASE = "https://api.karamax.vn/releases/runtime/v1";
 function getFallbackRuntimeManifest() {
@@ -8752,10 +8844,19 @@ function copyTreeMerge(srcDir, dstDir) {
 function probeInstalledRuntime(ctx, { forceRefresh = false, modelsRootOverride = "" } = {}) {
   const modelsRoot = modelsRootOverride ? path8.resolve(modelsRootOverride) : getSharedModelsRoot();
   bootstrapBinPaths();
-  if (forceRefresh) {
-    invalidateHardwareCache(ctx.tempDir);
+  const needLiveRefresh = Boolean(forceRefresh || ctx.hwProfile && !ctx.hwProfile.ffmpegAvailable);
+  let hw;
+  if (needLiveRefresh && typeof ctx.refreshHardwareProfile === "function") {
+    hw = ctx.refreshHardwareProfile(forceRefresh);
+  } else {
+    if (forceRefresh) {
+      invalidateHardwareCache(ctx.tempDir);
+    }
+    hw = detectHardwareProfile(ctx.projectRoot, ctx.tempDir, forceRefresh);
+    if (ctx.hwProfile && typeof ctx.hwProfile === "object" && hw?.ffmpegAvailable && !ctx.hwProfile.ffmpegAvailable) {
+      Object.assign(ctx.hwProfile, hw);
+    }
   }
-  const hw = detectHardwareProfile(ctx.projectRoot, ctx.tempDir, forceRefresh);
   const ffmpegLocalCandidates = [
     path8.join(modelsRoot, "ffmpeg-btb", "bin", "ffmpeg.exe"),
     path8.join(modelsRoot, "ffmpeg-btb", "ffmpeg.exe"),
@@ -8768,7 +8869,7 @@ function probeInstalledRuntime(ctx, { forceRefresh = false, modelsRootOverride =
   let pythonReady = fileExistsWithMinSize(pyLocalPath, 1024);
   if (!pythonReady && !modelsRootOverride && pyBin) {
     try {
-      const check = spawnSync2(pyBin, ["--version"], { encoding: "utf8", timeout: 2500, windowsHide: true });
+      const check = spawnSync3(pyBin, ["--version"], { encoding: "utf8", timeout: 2500, windowsHide: true });
       pythonReady = check.status === 0;
     } catch {
       pythonReady = false;
@@ -9383,9 +9484,14 @@ function createRuntimeBootstrapManager(ctx) {
     const { files } = resolvePackFiles(manifest, packId);
     const pendingFiles = files.filter((f) => !isFileAlreadyInstalled(modelsRoot, f));
     if (pendingFiles.length === 0) {
-      bootstrapBinPaths();
-      invalidateHardwareCache(ctx.tempDir);
-      detectHardwareProfile(ctx.projectRoot, ctx.tempDir, true);
+      if (typeof ctx.refreshHardwareProfile === "function") {
+        ctx.refreshHardwareProfile(true);
+      } else {
+        bootstrapBinPaths();
+        invalidateHardwareCache(ctx.tempDir);
+        const fresh = detectHardwareProfile(ctx.projectRoot, ctx.tempDir, true);
+        if (ctx.hwProfile && typeof ctx.hwProfile === "object") Object.assign(ctx.hwProfile, fresh);
+      }
       patchState({
         state: "completed",
         packId,
@@ -9462,8 +9568,13 @@ function createRuntimeBootstrapManager(ctx) {
           completedBytes += Number(file.sizeBytes) || 0;
         }
         bootstrapBinPaths();
-        invalidateHardwareCache(ctx.tempDir);
-        detectHardwareProfile(ctx.projectRoot, ctx.tempDir, true);
+        if (typeof ctx.refreshHardwareProfile === "function") {
+          ctx.refreshHardwareProfile(true);
+        } else {
+          invalidateHardwareCache(ctx.tempDir);
+          const fresh = detectHardwareProfile(ctx.projectRoot, ctx.tempDir, true);
+          if (ctx.hwProfile && typeof ctx.hwProfile === "object") Object.assign(ctx.hwProfile, fresh);
+        }
         patchState({
           state: "completed",
           percent: 100,
@@ -13381,7 +13492,9 @@ function buildCpuVideoScaleFilter(srcW, srcH, targetW, targetH, videoScalePct = 
   stages.push("setsar=1");
   return stages.join(",");
 }
-function runFfmpegEncode(args, cwd, totalDurationSec, registerProcess, onProgress, jobId) {
+function runFfmpegEncode(args, cwd, totalDurationSec, registerProcess, onProgress, jobId, encoderLabel = "") {
+  const cleanEnc = String(encoderLabel || "").trim();
+  const encSuffix = cleanEnc ? ` [${/^(libx264|libx265|libvpx)/.test(cleanEnc) ? `${cleanEnc} CPU` : cleanEnc}]` : "";
   return new Promise((resolve, reject) => {
     const proc = registerProcess(spawn6("ffmpeg", args, { cwd, windowsHide: true }), jobId);
     let errTail = "";
@@ -13391,7 +13504,7 @@ function runFfmpegEncode(args, cwd, totalDurationSec, registerProcess, onProgres
       const t = parseFfmpegTimeToSec(str);
       if (t !== null && totalDurationSec > 0) {
         const pct = Math.min(98, Math.max(8, Math.round(t / totalDurationSec * 95)));
-        onProgress(pct, `Rendering video (${pct}%)...`);
+        onProgress(pct, `Rendering video${encSuffix} (${pct}%)...`);
       }
     });
     proc.on("error", reject);
@@ -13741,14 +13854,14 @@ async function renderKaraokeVideo(req, ctx) {
     if (!skiaPlan?.skipFfmpegWatermarkLogo && decor.watermarkImagePath && fs142.existsSync(decor.watermarkImagePath) && req.subtitleStyle?.watermarkPosition !== "none") {
       const logoIdx = nextInputIdx++;
       inputArgs.push("-i", decor.watermarkImagePath);
-      const logoH = Math.max(24, Math.round(targetH * 0.065 * ((decor.watermarkScalePct || 100) / 100)));
+      const logoH = Math.max(24, Math.round(targetH * 0.065 * ((decor.watermarkScalePct || 100) / 100) / 2) * 2);
       const wmAlpha = Math.max(0.1, Math.min(1, (req.subtitleStyle?.watermarkOpacity ?? 75) / 100)).toFixed(2);
       const pos = req.subtitleStyle?.watermarkPosition || "top-right";
       const padX = Math.round(targetW * 0.03);
       const padY = Math.round(targetH * 0.03);
       const ovPos = pos === "top-left" ? `${padX}:${padY}` : pos === "bottom-right" ? `W-w-${padX}:H-h-${padY}` : `W-w-${padX}:${padY}`;
-      const ovFormat = videoSpec.isAlpha ? "rgb" : "auto";
-      filterComplex += `;[${logoIdx}:v]scale=-1:${logoH},format=rgba,colorchannelmixer=aa=${wmAlpha}[wmlogo];${currentVideoLabel}[wmlogo]overlay=${ovPos}:format=${ovFormat}[vwm]`;
+      const ovFormat = videoSpec.isAlpha ? "rgb" : "yuv420";
+      filterComplex += `;[${logoIdx}:v]scale=-2:${logoH},format=rgba,colorchannelmixer=aa=${wmAlpha}${videoSpec.isAlpha ? "" : ",format=yuva420p"}[wmlogo];${currentVideoLabel}[wmlogo]overlay=${ovPos}:format=${ovFormat}[vwm]`;
       currentVideoLabel = "[vwm]";
     }
     if (decor.spectrumEnabled && !videoSpec.isAlpha && audioMap) {
@@ -13805,20 +13918,22 @@ async function renderKaraokeVideo(req, ctx) {
         outFilePath
       ];
     };
-    const runEncodeAttempt = (videoCodecArgs, overrideSpec = null) => skiaPlan ? skiaPlan.renderToFfmpeg({
+    const runEncodeAttempt = (videoCodecArgs, overrideSpec = null, encLabel = encoderUsed) => skiaPlan ? skiaPlan.renderToFfmpeg({
       ffmpegArgs: buildFullArgs(videoCodecArgs, overrideSpec),
       cwd: safeCwd,
       registerProcess: ctx.registerProcess,
       onProgress: ctx.onProgress,
       jobId: req.jobId,
-      graphSpec: overrideSpec || skiaPlan.primarySpec
+      graphSpec: overrideSpec || skiaPlan.primarySpec,
+      encoderLabel: encLabel
     }) : runFfmpegEncode(
       buildFullArgs(videoCodecArgs),
       safeCwd,
       totalDuration,
       ctx.registerProcess,
       ctx.onProgress,
-      req.jobId
+      req.jobId,
+      encLabel
     );
     ctx.onProgress(8, `Starting ${skiaPlan ? skiaPlan.cudaEnabled ? "WYSIWYG Skia CUDA" : "WYSIWYG Skia" : "FFmpeg"} render (${encoderUsed} · ${videoSpec.formatMode})...`);
     const attempts = [
@@ -13867,6 +13982,15 @@ async function renderKaraokeVideo(req, ctx) {
         });
       }
     } else {
+      if (skiaPlan?.hwDecodeEnabled && skiaPlan.cpuFallbackSpec) {
+        attempts.push({
+          codecArgs: videoSpec.preferredArgs,
+          spec: skiaPlan.cpuFallbackSpec,
+          encName: videoSpec.encoderUsed,
+          rendName: rendererUsed,
+          msg: `Hardware decode fallback -> software decode (${videoSpec.encoderUsed})...`
+        });
+      }
       if (videoSpec.safeHwArgs) {
         attempts.push({
           codecArgs: videoSpec.safeHwArgs,
@@ -13894,7 +14018,7 @@ async function renderKaraokeVideo(req, ctx) {
       encoderUsed = att.encName;
       rendererUsed = att.rendName;
       try {
-        await runEncodeAttempt(att.codecArgs, att.spec);
+        await runEncodeAttempt(att.codecArgs, att.spec, att.encName);
         lastEncodeErr = null;
         break;
       } catch (err) {
@@ -14285,6 +14409,9 @@ function createExportRouter(ctx) {
     await ctx.renderSemaphore.acquire(jobId || null, 5);
     try {
       const cfg = ctx.loadConfig();
+      if (typeof ctx.refreshHardwareProfile === "function" && (!ctx.hwProfile?.ffmpegAvailable || ctx.hwProfile?.hasNvidiaGpu && !ctx.hwProfile?.hasNvenc)) {
+        ctx.refreshHardwareProfile(true);
+      }
       const result = await renderKaraokeVideo(renderBody, {
         projectRoot: ctx.unpackedRoot || ctx.projectRoot,
         tempDir: ctx.tempDir,
@@ -26069,6 +26196,9 @@ function createServerApp(options) {
         if (!quota.allowed) {
           return res.status(quota.statusCode || 402).json(quota.payload);
         }
+      }
+      if (typeof ctx.refreshHardwareProfile === "function" && (!ctx.hwProfile?.ffmpegAvailable || ctx.hwProfile?.hasNvidiaGpu && !ctx.hwProfile?.hasNvenc)) {
+        ctx.refreshHardwareProfile(true);
       }
       return next();
     } catch (err) {

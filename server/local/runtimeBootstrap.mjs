@@ -223,9 +223,14 @@ export function createRuntimeBootstrapManager(ctx) {
 
     const pendingFiles = files.filter((f) => !isFileAlreadyInstalled(modelsRoot, f));
     if (pendingFiles.length === 0) {
-      bootstrapBinPaths();
-      invalidateHardwareCache(ctx.tempDir);
-      detectHardwareProfile(ctx.projectRoot, ctx.tempDir, true);
+      if (typeof ctx.refreshHardwareProfile === "function") {
+        ctx.refreshHardwareProfile(true);
+      } else {
+        bootstrapBinPaths();
+        invalidateHardwareCache(ctx.tempDir);
+        const fresh = detectHardwareProfile(ctx.projectRoot, ctx.tempDir, true);
+        if (ctx.hwProfile && typeof ctx.hwProfile === "object") Object.assign(ctx.hwProfile, fresh);
+      }
       patchState({
         state: "completed",
         packId,
@@ -307,8 +312,13 @@ export function createRuntimeBootstrapManager(ctx) {
         }
 
         bootstrapBinPaths();
-        invalidateHardwareCache(ctx.tempDir);
-        detectHardwareProfile(ctx.projectRoot, ctx.tempDir, true);
+        if (typeof ctx.refreshHardwareProfile === "function") {
+          ctx.refreshHardwareProfile(true);
+        } else {
+          invalidateHardwareCache(ctx.tempDir);
+          const fresh = detectHardwareProfile(ctx.projectRoot, ctx.tempDir, true);
+          if (ctx.hwProfile && typeof ctx.hwProfile === "object") Object.assign(ctx.hwProfile, fresh);
+        }
 
         patchState({
           state: "completed",

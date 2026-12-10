@@ -367,6 +367,12 @@ function createExportRouter(ctx) {
     await ctx.renderSemaphore.acquire(jobId || null, 5);
     try {
       const cfg = ctx.loadConfig();
+      if (
+        typeof ctx.refreshHardwareProfile === "function" &&
+        (!ctx.hwProfile?.ffmpegAvailable || (ctx.hwProfile?.hasNvidiaGpu && !ctx.hwProfile?.hasNvenc))
+      ) {
+        ctx.refreshHardwareProfile(true);
+      }
       const result = await renderKaraokeVideo(renderBody, {
         projectRoot: ctx.unpackedRoot || ctx.projectRoot,
         tempDir: ctx.tempDir,

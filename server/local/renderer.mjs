@@ -141,7 +141,11 @@ function buildCpuVideoScaleFilter(srcW, srcH, targetW, targetH, videoScalePct = 
   stages.push("setsar=1");
   return stages.join(",");
 }
-function runFfmpegEncode(args, cwd, totalDurationSec, registerProcess, onProgress, jobId) {
+function runFfmpegEncode(args, cwd, totalDurationSec, registerProcess, onProgress, jobId, encoderLabel = "") {
+  const cleanEnc = String(encoderLabel || "").trim();
+  const encSuffix = cleanEnc
+    ? ` [${/^(libx264|libx265|libvpx)/.test(cleanEnc) ? `${cleanEnc} CPU` : cleanEnc}]`
+    : "";
   return new Promise((resolve, reject) => {
     const proc = registerProcess(spawn6("ffmpeg", args, { cwd, windowsHide: true }), jobId);
     let errTail = "";
@@ -151,7 +155,7 @@ function runFfmpegEncode(args, cwd, totalDurationSec, registerProcess, onProgres
       const t = parseFfmpegTimeToSec(str);
       if (t !== null && totalDurationSec > 0) {
         const pct = Math.min(98, Math.max(8, Math.round(t / totalDurationSec * 95)));
-        onProgress(pct, `Rendering video (${pct}%)...`);
+        onProgress(pct, `Rendering video${encSuffix} (${pct}%)...`);
       }
     });
     proc.on("error", reject);
@@ -521,14 +525,14 @@ async function renderKaraokeVideo(req, ctx) {
     if (!skiaPlan?.skipFfmpegWatermarkLogo && decor.watermarkImagePath && fs14.existsSync(decor.watermarkImagePath) && req.subtitleStyle?.watermarkPosition !== "none") {
       const logoIdx = nextInputIdx++;
       inputArgs.push("-i", decor.watermarkImagePath);
-      const logoH = Math.max(24, Math.round(targetH * 0.065 * ((decor.watermarkScalePct || 100) / 100)));
+      const logoH = Math.max(24, Math.round(targetH * 0.065 * ((decor.watermarkScalePct || 100) / 100) / 2) * 2);
       const wmAlpha = Math.max(0.1, Math.min(1, (req.subtitleStyle?.watermarkOpacity ?? 75) / 100)).toFixed(2);
       const pos = req.subtitleStyle?.watermarkPosition || "top-right";
       const padX = Math.round(targetW * 0.03);
       const padY = Math.round(targetH * 0.03);
       const ovPos = pos === "top-left" ? `${padX}:${padY}` : pos === "bottom-right" ? `W-w-${padX}:H-h-${padY}` : `W-w-${padX}:${padY}`;
-      const ovFormat = videoSpec.isAlpha ? "rgb" : "auto";
-      filterComplex += `;[${logoIdx}:v]scale=-1:${logoH},format=rgba,colorchannelmixer=aa=${wmAlpha}[wmlogo];${currentVideoLabel}[wmlogo]overlay=${ovPos}:format=${ovFormat}[vwm]`;
+      const ovFormat = videoSpec.isAlpha ? "rgb" : "yuv420";
+      filterComplex += `;[${logoIdx}:v]scale=-2:${logoH},format=rgba,colorchannelmixer=aa=${wmAlpha}${videoSpec.isAlpha ? "" : ",format=yuva420p"}[wmlogo];${currentVideoLabel}[wmlogo]overlay=${ovPos}:format=${ovFormat}[vwm]`;
       currentVideoLabel = "[vwm]";
     }
     if (decor.spectrumEnabled && !videoSpec.isAlpha && audioMap) {
@@ -585,20 +589,22 @@ async function renderKaraokeVideo(req, ctx) {
         outFilePath
       ];
     };
-    const runEncodeAttempt = (videoCodecArgs, overrideSpec = null) => skiaPlan ? skiaPlan.renderToFfmpeg({
+    const runEncodeAttempt = (videoCodecArgs, overrideSpec = null, encLabel = encoderUsed) => skiaPlan ? skiaPlan.renderToFfmpeg({
       ffmpegArgs: buildFullArgs(videoCodecArgs, overrideSpec),
       cwd: safeCwd,
       registerProcess: ctx.registerProcess,
       onProgress: ctx.onProgress,
       jobId: req.jobId,
-      graphSpec: overrideSpec || skiaPlan.primarySpec
+      graphSpec: overrideSpec || skiaPlan.primarySpec,
+      encoderLabel: encLabel
     }) : runFfmpegEncode(
       buildFullArgs(videoCodecArgs),
       safeCwd,
       totalDuration,
       ctx.registerProcess,
       ctx.onProgress,
-      req.jobId
+      req.jobId,
+      encLabel
     );
     ctx.onProgress(8, `Starting ${skiaPlan ? skiaPlan.cudaEnabled ? "WYSIWYG Skia CUDA" : "WYSIWYG Skia" : "FFmpeg"} render (${encoderUsed} · ${videoSpec.formatMode})...`);
     const attempts = [
@@ -647,6 +653,15 @@ async function renderKaraokeVideo(req, ctx) {
         });
       }
     } else {
+      if (skiaPlan?.hwDecodeEnabled && skiaPlan.cpuFallbackSpec) {
+        attempts.push({
+          codecArgs: videoSpec.preferredArgs,
+          spec: skiaPlan.cpuFallbackSpec,
+          encName: videoSpec.encoderUsed,
+          rendName: rendererUsed,
+          msg: `Hardware decode fallback -> software decode (${videoSpec.encoderUsed})...`
+        });
+      }
       if (videoSpec.safeHwArgs) {
         attempts.push({
           codecArgs: videoSpec.safeHwArgs,
@@ -674,7 +689,7 @@ async function renderKaraokeVideo(req, ctx) {
       encoderUsed = att.encName;
       rendererUsed = att.rendName;
       try {
-        await runEncodeAttempt(att.codecArgs, att.spec);
+        await runEncodeAttempt(att.codecArgs, att.spec, att.encName);
         lastEncodeErr = null;
         break;
       } catch (err) {
