@@ -118,7 +118,7 @@ function registerStandardFontDirs(GlobalFonts, projectRoot) {
   }
 }
 
-async function getSkiaRuntime(projectRoot) {
+export async function getSkiaRuntime(projectRoot) {
   if (_skiaRuntimePromise) return _skiaRuntimePromise;
   _skiaRuntimePromise = (async () => {
     const napi = resolveNapiCanvas(projectRoot);
@@ -336,7 +336,7 @@ function isTimeActive(actInfo, tSec) {
   return false;
 }
 
-function computeSafeVerticalBand({
+export function computeSafeVerticalBand({
   runtime,
   width,
   height,

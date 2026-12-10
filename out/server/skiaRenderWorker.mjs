@@ -261,6 +261,37 @@ function writeRgbaToYuva420pSlot(rgba, isPremultiplied, width, height, out, empt
   }
 }
 
+function writeRgbaToArgbPremulSlot(rgba, isPremultiplied, width, height, out) {
+  const pixelCount = width * height;
+  const dst32 = new Uint32Array(out.buffer, out.byteOffset, pixelCount);
+  dst32.fill(0);
+  if (isPremultiplied) {
+    const src32 = new Uint32Array(rgba.buffer, rgba.byteOffset, pixelCount);
+    for (let i = 0; i < pixelCount; i++) {
+      const p = src32[i];
+      if (p !== 0) {
+        dst32[i] = (p << 8) | (p >>> 24);
+      }
+    }
+    return;
+  }
+  for (let i = 0, o = 0; i < pixelCount; i++, o += 4) {
+    const a = rgba[o + 3];
+    if (a === 0) continue;
+    if (a === 255) {
+      out[o] = 255;
+      out[o + 1] = rgba[o];
+      out[o + 2] = rgba[o + 1];
+      out[o + 3] = rgba[o + 2];
+    } else {
+      out[o] = a;
+      out[o + 1] = (rgba[o] * a + 127) / 255 | 0;
+      out[o + 2] = (rgba[o + 1] * a + 127) / 255 | 0;
+      out[o + 3] = (rgba[o + 2] * a + 127) / 255 | 0;
+    }
+  }
+}
+
 async function main() {
   const {
     projectRoot,
@@ -330,7 +361,10 @@ async function main() {
     tryLoadImg(signalCustomImagePath)
   ]);
 
-  const slotSchedule = scheduleCanvasSlots(timedLines, skiaStyle);
+  let curTimedLines = timedLines;
+  let curSkiaStyle = skiaStyle;
+  let curDurationSec = durationSec;
+  let slotSchedule = scheduleCanvasSlots(curTimedLines, curSkiaStyle);
   const canvas = createCanvas(width, bandH);
   const ctx2d = canvas.getContext("2d");
   const hasZeroCopyData = typeof canvas.data === "function";
@@ -344,20 +378,20 @@ async function main() {
     emptyYuvaTemplate.fill(128, planeSize, planeSize + uvSize * 2);
   }
 
-  const stateObj = {
-    lyricsLines: timedLines,
-    subtitleStyle: skiaStyle,
+  let stateObj = {
+    lyricsLines: curTimedLines,
+    subtitleStyle: curSkiaStyle,
     syncOffsetMs: 0,
-    duration: durationSec
+    duration: curDurationSec
   };
-  const drawOpts = {
+  let drawOpts = {
     noBg: true,
     alphaMode: true,
     transparent: true,
     isExport: true,
     fps,
     isVertical,
-    durationSec,
+    durationSec: curDurationSec,
     syncOffsetMs: 0,
     slotSchedule,
     watermarkImage,
@@ -369,6 +403,32 @@ async function main() {
     if (!msg) return;
     if (msg.type === "stop") {
       process.exit(0);
+    }
+    if (msg.type === "reconfigure") {
+      try {
+        curTimedLines = Array.isArray(msg.timedLines) ? msg.timedLines : [];
+        curSkiaStyle = msg.skiaStyle || curSkiaStyle;
+        curDurationSec = Number(msg.durationSec) || curDurationSec;
+        slotSchedule = scheduleCanvasSlots(curTimedLines, curSkiaStyle);
+        stateObj = {
+          lyricsLines: curTimedLines,
+          subtitleStyle: curSkiaStyle,
+          syncOffsetMs: 0,
+          duration: curDurationSec
+        };
+        drawOpts = {
+          ...drawOpts,
+          durationSec: curDurationSec,
+          slotSchedule
+        };
+        parentPort.postMessage({ type: "reconfigured" });
+      } catch (err) {
+        parentPort.postMessage({
+          type: "error",
+          error: err instanceof Error ? err.message : String(err)
+        });
+      }
+      return;
     }
     if (msg.type === "render") {
       const { frameIdx, tSec, slotIdx } = msg;
@@ -385,6 +445,13 @@ async function main() {
           } else {
             const img = ctx2d.getImageData(0, 0, width, bandH);
             writeRgbaToYuva420pSlot(img.data, false, width, bandH, slotView, emptyYuvaTemplate);
+          }
+        } else if (outputFormat === "argb_premul") {
+          if (hasZeroCopyData) {
+            writeRgbaToArgbPremulSlot(canvas.data(), true, width, bandH, slotView);
+          } else {
+            const img = ctx2d.getImageData(0, 0, width, bandH);
+            writeRgbaToArgbPremulSlot(img.data, false, width, bandH, slotView);
           }
         } else if (outputFormat === "rgba_premul") {
           if (hasZeroCopyData) {

@@ -1,3 +1,4 @@
+import { resolveEffectiveKaramaxStyle } from "../../../shared/karamaxStyleResolver.mjs";
 import { generateAssContent } from "../assGenerator.mjs";
 import { exportSeparatedAudio } from "../audioExporter.mjs";
 import { renderKaraokeVideo } from "../renderer.mjs";
@@ -465,7 +466,11 @@ function createExportRouter(ctx) {
     ctx.updateJobProgress(jobId, { renderProgress: 3, renderMsg: "Đang chờ hàng đợi xuất CapCut..." });
     await ctx.renderSemaphore.acquire(jobId || null, 5);
     try {
-      const result = await exportProjectToCapCut(req.body || {}, {
+      const rawCapCutBody = req.body || {};
+      const result = await exportProjectToCapCut({
+        ...rawCapCutBody,
+        resolvedStyle: rawCapCutBody.resolvedStyle || resolveEffectiveKaramaxStyle(rawCapCutBody.subtitleStyle || {})
+      }, {
         projectRoot: ctx.unpackedRoot || ctx.projectRoot,
         tempDir: ctx.tempDir,
         hwProfile: ctx.hwProfile,

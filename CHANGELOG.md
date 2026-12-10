@@ -4,6 +4,14 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.5.38] - 2026-12-11 (Tăng tốc xuất video MP4 2K/4K NVENC & xuất Alpha CapCut PC)
+
+- Sửa triệt để lỗi đóng băng thông tin phần cứng (`hwProfile`) sau khi tải FFmpeg qua Setup Wizard và lỗi timeout probe ngắn trên máy mới (nâng `schemaVersion: 3`, timeout `12s`, kiểm tra encode H.264 thật và tự cập nhật trực tiếp trước khi xuất).
+- Tăng tốc xuất video MP4 2K/4K 60fps lên ~2,8×–3× nhờ chuyển pipe lớp chữ sang `yuva420p` (`overlay=format=yuv420`, không rung giật chữ), tối ưu preset NVENC single-pass cho mức **Đề xuất** / **Thấp hơn** (giữ `hq + multipass` ở **Cao hơn**), mở đa luồng `libx264 veryfast` khi chạy CPU, bật giải mã phần cứng `d3d11va` kèm tự fallback decode mềm giữ nguyên GPU encoder, tách logo ảnh tĩnh về FFmpeg và hiển thị rõ nhãn `[encoder]` ngay trên thanh tiến trình.
+- Tăng tốc mạnh **Xuất sang CapCut** (`Alpha QTRLE` & `Alpha ProRes 4444`) bằng cách tự cắt dải chữ gọn theo từng đoạn kèm căn đúng `clip.transform.y` (giữ full khung đoạn 1 khi bật Intro Card), bỏ `-movflags +faststart` ghi thừa file cục bộ, xuất thẳng `argb_premul` cho `QTRLE`, tối ưu cờ `prores_ks`, nâng và tái dùng chung worker pool xuyên suốt các đoạn.
+
+---
+
 ## [1.5.37] - 2026-12-10 (Hỗ trợ 2 thiết bị cùng lúc & Bảng chọn đăng xuất khi đăng nhập máy thứ 3)
 
 - Hỗ trợ đăng nhập cùng lúc tối đa **2 thiết bị** trên tất cả các gói tài khoản.

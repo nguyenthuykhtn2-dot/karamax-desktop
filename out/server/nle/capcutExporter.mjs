@@ -21,6 +21,7 @@ import { spawn, spawnSync } from "child_process";
 import { Worker } from "worker_threads";
 import { fileURLToPath } from "url";
 import { buildProAudioGraph, measureAudioLead } from "../proExporter.mjs";
+import { computeSafeVerticalBand, getSkiaRuntime } from "../skiaVideoRenderer.mjs";
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_DIR = path.resolve(MODULE_DIR, "..");
@@ -424,7 +425,8 @@ function makeVideoMaterialAndSegment(dc, {
   volume = 1,
   hasAudio = true,
   renderIndex = 0,
-  trackRenderIndex = 0
+  trackRenderIndex = 0,
+  transformY = 0
 }) {
   const matId = uuidUpper();
   const speedId = uuidUpper();
@@ -505,7 +507,7 @@ function makeVideoMaterialAndSegment(dc, {
       scale: { x: 1, y: 1 },
       rotation: 0,
       rotation3d: [],
-      transform: { x: 0, y: 0 },
+      transform: { x: 0, y: Number.isFinite(Number(transformY)) ? Number(transformY) : 0 },
       flip: { vertical: false, horizontal: false },
       alpha: 1
     },
@@ -1073,15 +1075,171 @@ function shiftLyricsForSegment(lines, segStart, segEnd, leadPad) {
   return out;
 }
 
+function computeCapCutBandSize(width, height) {
+  const w = Math.max(2, Math.floor(Number(width) / 2) * 2);
+  const h = Math.max(2, Math.floor(Number(height) / 2) * 2);
+  return { w, h };
+}
+
+function resolveCapCutBandGeometry({
+  runtime,
+  width,
+  height,
+  isVertical,
+  skiaStyle,
+  resolvedStyle,
+  timedLines,
+  durationSec,
+  hasWatermarkImg
+}) {
+  const { w, h } = computeCapCutBandSize(width, height);
+  if (!runtime || !Array.isArray(timedLines) || timedLines.length === 0) {
+    return { bandY: 0, bandW: w, bandH: h, transformY: 0 };
+  }
+  try {
+    const slotSchedule = runtime.scheduleCanvasSlots(timedLines, skiaStyle);
+    const { bandY, bandH } = computeSafeVerticalBand({
+      runtime,
+      width: w,
+      height: h,
+      isVertical,
+      // Pass isAlpha:false so the tight vertical subtitle strip heuristic applies safely to CapCut alpha segments
+      // (still returns full frame automatically for Intro Card, watermarks, kinetic/top/rotated/curved text).
+      isAlpha: false,
+      style: skiaStyle,
+      resolvedStyle,
+      timedLines,
+      slotSchedule,
+      durationSec,
+      hasWatermarkImg,
+      skiaSpectrumEnabled: false
+    });
+    const safeY = Math.max(0, Math.min(h - 2, Math.floor(bandY / 2) * 2));
+    const safeH = Math.max(2, Math.min(h - safeY, Math.floor(bandH / 2) * 2));
+    if (safeH >= Math.round(h * 0.9)) {
+      return { bandY: 0, bandW: w, bandH: h, transformY: 0 };
+    }
+    const transformY = Number(((h - 2 * safeY - safeH) / h).toFixed(6));
+    return { bandY: safeY, bandW: w, bandH: safeH, transformY };
+  } catch {
+    return { bandY: 0, bandW: w, bandH: h, transformY: 0 };
+  }
+}
+
+async function createCapCutWorkerPool({ key, initPayload, numWorkers, slotBytes, slotCount, ringSab }) {
+  const slotBuffers = Array.from({ length: slotCount }, (_, idx) =>
+    Buffer.from(ringSab, idx * slotBytes, slotBytes)
+  );
+  const workers = [];
+  let activeHandlers = null;
+  let closed = false;
+
+  await Promise.all(
+    Array.from({ length: numWorkers }, () =>
+      new Promise((resolve, reject) => {
+        const w = new Worker(WORKER_SCRIPT, { workerData: initPayload });
+        workers.push(w);
+        let ready = false;
+        w.on("message", (msg) => {
+          if (!msg) return;
+          if (!ready && msg.type === "ready") {
+            ready = true;
+            resolve();
+            return;
+          }
+          if (!ready && msg.type === "init_error") {
+            reject(new Error(msg.error || "Skia worker init failed"));
+            return;
+          }
+          activeHandlers?.onMessage(w, msg);
+        });
+        w.on("error", (e) => {
+          if (!ready) reject(e);
+          else activeHandlers?.onError(e);
+        });
+        w.on("exit", (code) => {
+          if (!ready && code !== 0) {
+            reject(new Error(`Skia worker exited early with code ${code}`));
+          } else if (code !== 0 && !closed) {
+            activeHandlers?.onError(new Error(`Skia worker crashed (code ${code})`));
+          }
+        });
+      })
+    )
+  );
+
+  return {
+    key,
+    workers,
+    slotBuffers,
+    slotCount,
+    setHandlers(handlers) {
+      activeHandlers = handlers;
+    },
+    reconfigure({ timedLines, skiaStyle, durationSec }) {
+      return new Promise((resolve, reject) => {
+        let remaining = workers.length;
+        if (remaining === 0) return resolve();
+        activeHandlers = {
+          onMessage(_w, msg) {
+            if (msg.type === "reconfigured") {
+              remaining -= 1;
+              if (remaining <= 0) {
+                activeHandlers = null;
+                resolve();
+              }
+            } else if (msg.type === "error") {
+              activeHandlers = null;
+              reject(new Error(msg.error || "Skia worker reconfigure failed"));
+            }
+          },
+          onError(err) {
+            activeHandlers = null;
+            reject(err);
+          }
+        };
+        for (const w of workers) {
+          w.postMessage({ type: "reconfigure", timedLines, skiaStyle, durationSec });
+        }
+      });
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      activeHandlers = null;
+      for (const w of workers) {
+        try { w.postMessage({ type: "stop" }); } catch {}
+        try { w.terminate().catch(() => {}); } catch {}
+      }
+    }
+  };
+}
+
+function buildCapCutSkiaStyle(style, segIndex, cleanTitle) {
+  const skiaStyle = {
+    ...(style || {}),
+    showIntroCard: segIndex === 1 ? Boolean(style?.showIntroCard) : false,
+    ...(style?.showIntroCard && !String(style.introCardTitle || "").trim() && cleanTitle ? { introCardTitle: cleanTitle } : {})
+  };
+  if (skiaStyle.decoration && typeof skiaStyle.decoration === "object") {
+    skiaStyle.decoration = { ...skiaStyle.decoration, spectrumEnabled: false };
+  }
+  if (skiaStyle.karamax && typeof skiaStyle.karamax === "object") {
+    skiaStyle.karamax = { ...skiaStyle.karamax, decoration: { ...(skiaStyle.karamax.decoration || {}), spectrumEnabled: false } };
+  }
+  return skiaStyle;
+}
+
 async function renderSparseAlphaSegment({
   projectRoot,
   extraFontFiles,
   seg,
   segLines,
-  style,
-  cleanTitle,
+  skiaStyle,
   width,
   height,
+  bandY = 0,
+  bandH = height,
   fps,
   isVertical,
   codecMode, // "qtrle" | "prores"
@@ -1089,47 +1247,85 @@ async function renderSparseAlphaSegment({
   watermarkImagePath,
   introLogoImagePath,
   signalCustomImagePath,
+  poolState,
   registerProcess,
   jobId,
   onSegProgress
 }) {
   const totalFrames = seg.totalFrames;
-  const slotBytes = width * height * 4;
-  const cpuCount = os.cpus()?.length || 8;
-  const is4k = width * height >= 3840 * 2160 * 0.8;
-  const numWorkers = is4k
-    ? Math.min(6, Math.max(2, Math.floor(cpuCount / 3)))
-    : Math.min(8, Math.max(3, Math.floor(cpuCount / 2)));
-  const slotCount = numWorkers * 2 + 2;
-  const ringSab = new SharedArrayBuffer(slotCount * slotBytes);
-  const slotBuffers = Array.from({ length: slotCount }, (_, idx) =>
-    Buffer.from(ringSab, idx * slotBytes, slotBytes)
-  );
-  const freeSlots = Array.from({ length: slotCount }, (_, idx) => slotCount - 1 - idx);
+  const outputFormat = codecMode === "qtrle" ? "argb_premul" : "rgba_premul";
+  const pipePixFmt = codecMode === "qtrle" ? "argb" : "rgba";
+  const slotBytes = width * bandH * 4;
+  const poolKey = `${width}x${bandH}@${bandY}:${outputFormat}`;
 
+  let pool = poolState?.current || null;
+  if (!pool || pool.key !== poolKey) {
+    if (pool) {
+      pool.close();
+      if (poolState) poolState.current = null;
+    }
+    const cpuCount = os.cpus()?.length || 8;
+    const maxRingBytes = 512 * 1024 * 1024;
+    const numWorkersByCpu = Math.min(10, Math.max(2, Math.floor(cpuCount * 0.55)));
+    const maxWorkersByRam = Math.max(2, Math.floor((maxRingBytes / Math.max(1, slotBytes) - 2) / 2));
+    const numWorkers = Math.min(numWorkersByCpu, maxWorkersByRam);
+    const slotCount = numWorkers * 2 + 2;
+    const ringSab = new SharedArrayBuffer(slotCount * slotBytes);
+    // CapCut composites alpha overlays as PREMULTIPLIED RGB (`argb_premul` bypasses FFmpeg format=argb for QTRLE)
+    const initPayload = {
+      projectRoot: projectRoot || APP_ROOT_FALLBACK,
+      extraFontFiles: Array.isArray(extraFontFiles) ? extraFontFiles : [],
+      width,
+      height,
+      bandY,
+      bandH,
+      fps,
+      durationSec: seg.durSec,
+      isVertical,
+      outputFormat,
+      timedLines: segLines,
+      skiaStyle,
+      watermarkImagePath: watermarkImagePath || null,
+      introLogoImagePath: introLogoImagePath || null,
+      signalCustomImagePath: signalCustomImagePath || null,
+      ringSab,
+      slotBytes
+    };
+    pool = await createCapCutWorkerPool({ key: poolKey, initPayload, numWorkers, slotBytes, slotCount, ringSab });
+    if (poolState) poolState.current = pool;
+  } else {
+    await pool.reconfigure({ timedLines: segLines, skiaStyle, durationSec: seg.durSec });
+  }
+
+  const slotBuffers = pool.slotBuffers;
+  const slotCount = pool.slotCount;
+  const freeSlots = Array.from({ length: slotCount }, (_, idx) => slotCount - 1 - idx);
+  const idleWorkers = [...pool.workers];
+
+  // Omit `-movflags +faststart` for local CapCut `.mov` assets to avoid rewriting multi-GB files twice per segment
   const codecArgs =
     codecMode === "prores"
       ? [
-          "-vf", "scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int,format=yuva444p10le",
+          "-vf", "scale=out_color_matrix=bt709:out_range=tv:flags=fast_bilinear,format=yuva444p10le",
           "-c:v", "prores_ks",
           "-profile:v", "4",
-          "-qscale:v", "9",
+          "-qscale:v", "11",
           "-alpha_bits", "8",
-          "-mbs_per_slice", "8",
+          "-mbs_per_slice", "4",
+          "-threads", "0",
           "-vendor", "apl0",
           "-colorspace", "bt709",
           "-color_primaries", "bt709",
           "-color_trc", "bt709",
           "-color_range", "tv"
         ]
-      : ["-vf", "format=argb", "-c:v", "qtrle", "-pix_fmt", "argb"];
+      : ["-c:v", "qtrle", "-pix_fmt", "argb"];
 
   const ffmpegArgs = [
     "-y", "-hide_banner", "-v", "error",
-    "-f", "rawvideo", "-pix_fmt", "rgba", "-s", `${width}x${height}`, "-r", String(fps), "-i", "pipe:0",
+    "-f", "rawvideo", "-pix_fmt", pipePixFmt, "-s", `${width}x${bandH}`, "-r", String(fps), "-i", "pipe:0",
     ...codecArgs,
     "-r", String(fps),
-    "-movflags", "+faststart",
     outMovPath
   ];
 
@@ -1150,73 +1346,37 @@ async function renderSparseAlphaSegment({
   });
   exitPromise.catch(() => {});
 
-  const workers = [];
-  const idleWorkers = [];
   const completed = new Map();
   let nextDispatch = 0;
   let nextWrite = 0;
   let workerError = null;
   let wakeMain = null;
+  let finishedCleanly = false;
   const notifyMain = () => { const fn = wakeMain; wakeMain = null; if (fn) fn(); };
   const waitMain = () => new Promise((r) => { wakeMain = r; });
 
   proc.once("close", notifyMain);
   proc.stdin?.once("close", notifyMain);
 
-  const skiaStyle = {
-    ...(style || {}),
-    showIntroCard: seg.index === 1 ? Boolean(style?.showIntroCard) : false,
-    ...(style?.showIntroCard && !String(style.introCardTitle || "").trim() && cleanTitle ? { introCardTitle: cleanTitle } : {})
-  };
-  if (skiaStyle.decoration && typeof skiaStyle.decoration === "object") {
-    skiaStyle.decoration = { ...skiaStyle.decoration, spectrumEnabled: false };
-  }
-  if (skiaStyle.karamax && typeof skiaStyle.karamax === "object") {
-    skiaStyle.karamax = { ...skiaStyle.karamax, decoration: { ...(skiaStyle.karamax.decoration || {}), spectrumEnabled: false } };
-  }
-
-  const initPayload = {
-    projectRoot: projectRoot || APP_ROOT_FALLBACK,
-    extraFontFiles: Array.isArray(extraFontFiles) ? extraFontFiles : [],
-    width,
-    height,
-    bandY: 0,
-    bandH: height,
-    fps,
-    durationSec: seg.durSec,
-    isVertical,
-    // CapCut composites alpha overlays as PREMULTIPLIED RGBA: straight-alpha glow/shadow pixels
-    // (e.g. countdown star halos) would otherwise be blown out into thick bright rims.
-    outputFormat: "rgba_premul",
-    timedLines: segLines,
-    skiaStyle,
-    watermarkImagePath: watermarkImagePath || null,
-    introLogoImagePath: introLogoImagePath || null,
-    signalCustomImagePath: signalCustomImagePath || null,
-    ringSab,
-    slotBytes
-  };
+  pool.setHandlers({
+    onMessage(w, msg) {
+      if (msg.type === "frame") {
+        completed.set(msg.frameIdx, msg.slotIdx);
+        idleWorkers.push(w);
+        notifyMain();
+      } else if (msg.type === "error") {
+        workerError = new Error(msg.error || "Skia worker error");
+        notifyMain();
+      }
+    },
+    onError(err) {
+      workerError = err;
+      notifyMain();
+    }
+  });
 
   let lastReport = 0;
   try {
-    await Promise.all(
-      Array.from({ length: numWorkers }, () =>
-        new Promise((resolve, reject) => {
-          const w = new Worker(WORKER_SCRIPT, { workerData: initPayload });
-          workers.push(w);
-          let ready = false;
-          w.on("message", (msg) => {
-            if (!msg) return;
-            if (msg.type === "ready") { ready = true; idleWorkers.push(w); resolve(); return; }
-            if (msg.type === "init_error") { reject(new Error(msg.error || "Skia worker init failed")); return; }
-            if (msg.type === "frame") { completed.set(msg.frameIdx, msg.slotIdx); idleWorkers.push(w); notifyMain(); return; }
-            if (msg.type === "error") { workerError = new Error(msg.error || "Skia worker error"); notifyMain(); }
-          });
-          w.on("error", (e) => { if (!ready) reject(e); else { workerError = e; notifyMain(); } });
-        })
-      )
-    );
-
     const dispatch = () => {
       while (!exited && !workerError && nextDispatch < totalFrames && nextDispatch - nextWrite < slotCount + 2) {
         if (idleWorkers.length === 0 || freeSlots.length === 0) break;
@@ -1260,12 +1420,14 @@ async function renderSparseAlphaSegment({
         }
       }
     }
+    finishedCleanly = !workerError && nextWrite >= totalFrames;
   } finally {
-    for (const w of workers) {
-      try { w.postMessage({ type: "stop" }); } catch {}
-      try { w.terminate().catch(() => {}); } catch {}
-    }
+    pool.setHandlers(null);
     try { if (proc.stdin && !proc.stdin.destroyed && !proc.stdin.writableEnded) proc.stdin.end(); } catch {}
+    if (!finishedCleanly || !poolState) {
+      pool.close();
+      if (poolState && poolState.current === pool) poolState.current = null;
+    }
   }
 
   await exitPromise;
@@ -1520,40 +1682,84 @@ export async function exportProjectToCapCut(req = {}, ctx = {}) {
 
       let doneFramesAcc = 0;
       const allActiveFrames = Math.max(1, sparseSegs.reduce((acc, s) => acc + s.totalFrames, 0));
+      const effectiveWmPath = wmImg && fs.existsSync(wmImg) && style?.watermarkPosition !== "none" ? wmImg : null;
+      const effectiveIntroLogoPath = introLogoImg && fs.existsSync(introLogoImg) ? introLogoImg : null;
+      const effectiveSigImgPath = sigImg && fs.existsSync(sigImg) ? sigImg : null;
+      const resolvedStyle = req.resolvedStyle || {
+        basic: style?.karamax?.basic || {},
+        decoration: style?.karamax?.decoration || style?.decoration || {},
+        subtitle: style?.karamax?.subtitle || {},
+        effects: style?.karamax?.effects || {}
+      };
+      const skiaRuntime = await getSkiaRuntime(ctx.projectRoot || APP_ROOT_FALLBACK);
+      const sharedLyricBand = resolveCapCutBandGeometry({
+        runtime: skiaRuntime,
+        width: targetW,
+        height: targetH,
+        isVertical,
+        skiaStyle: buildCapCutSkiaStyle(style, 2, baseTitle),
+        resolvedStyle,
+        timedLines: timedLyrics,
+        durationSec: totalDuration,
+        hasWatermarkImg: Boolean(effectiveWmPath)
+      });
+      const poolState = { current: null };
 
-      for (const seg of sparseSegs) {
-        const fname = `karaoke_seg${String(seg.index).padStart(2, "0")}_${fmtMmSs(seg.startSec)}_${fmtMmSs(seg.endSec)}.mov`;
-        const outMov = path.join(resDir, fname);
-        const segLines = shiftLyricsForSegment(timedLyrics, seg.startSec, seg.endSec, leadPad);
-        const segSize = await renderSparseAlphaSegment({
-          projectRoot: ctx.projectRoot || APP_ROOT_FALLBACK,
-          extraFontFiles,
-          seg,
-          segLines,
-          style,
-          cleanTitle: baseTitle,
-          width: targetW,
-          height: targetH,
-          fps,
-          isVertical,
-          codecMode,
-          outMovPath: outMov,
-          watermarkImagePath: wmImg && fs.existsSync(wmImg) ? wmImg : null,
-          introLogoImagePath: introLogoImg && fs.existsSync(introLogoImg) ? introLogoImg : null,
-          signalCustomImagePath: sigImg && fs.existsSync(sigImg) ? sigImg : null,
-          registerProcess: ctx.registerProcess,
-          jobId: req.jobId,
-          onSegProgress: (frac) => {
-            const overall = (doneFramesAcc + frac * seg.totalFrames) / allActiveFrames;
-            const pct = Math.min(93, Math.max(12, Math.round(12 + overall * 80)));
-            ctx.onProgress?.(
-              pct,
-              `Đang xuất Alpha ${targetW >= 3800 ? "4K" : targetW >= 2500 ? "2K" : "1080p"} (đoạn ${seg.index}/${sparseSegs.length} · ${pct}%)...`
-            );
-          }
-        });
-        doneFramesAcc += seg.totalFrames;
-        renderedSegs.push({ ...seg, fileName: fname, filePath: outMov, sizeBytes: segSize });
+      try {
+        for (const seg of sparseSegs) {
+          const fname = `karaoke_seg${String(seg.index).padStart(2, "0")}_${fmtMmSs(seg.startSec)}_${fmtMmSs(seg.endSec)}.mov`;
+          const outMov = path.join(resDir, fname);
+          const segLines = shiftLyricsForSegment(timedLyrics, seg.startSec, seg.endSec, leadPad);
+          const skiaStyle = buildCapCutSkiaStyle(style, seg.index, baseTitle);
+          // Always keep segment 1 full-frame when Intro Card is toggled on so shifted intro timing can never clip;
+          // segments 2..N drop straight to the shared tight subtitle band and reuse one worker pool.
+          const segBand = seg.index === 1 && skiaStyle.showIntroCard
+            ? { bandY: 0, bandW: targetW, bandH: targetH, transformY: 0 }
+            : sharedLyricBand;
+          const segSize = await renderSparseAlphaSegment({
+            projectRoot: ctx.projectRoot || APP_ROOT_FALLBACK,
+            extraFontFiles,
+            seg,
+            segLines,
+            skiaStyle,
+            width: segBand.bandW,
+            height: targetH,
+            bandY: segBand.bandY,
+            bandH: segBand.bandH,
+            fps,
+            isVertical,
+            codecMode,
+            outMovPath: outMov,
+            watermarkImagePath: effectiveWmPath,
+            introLogoImagePath: effectiveIntroLogoPath,
+            signalCustomImagePath: effectiveSigImgPath,
+            poolState,
+            registerProcess: ctx.registerProcess,
+            jobId: req.jobId,
+            onSegProgress: (frac) => {
+              const overall = (doneFramesAcc + frac * seg.totalFrames) / allActiveFrames;
+              const pct = Math.min(93, Math.max(12, Math.round(12 + overall * 80)));
+              ctx.onProgress?.(
+                pct,
+                `Đang xuất Alpha ${targetW >= 3800 ? "4K" : targetW >= 2500 ? "2K" : "1080p"} (đoạn ${seg.index}/${sparseSegs.length} · ${pct}%)...`
+              );
+            }
+          });
+          doneFramesAcc += seg.totalFrames;
+          renderedSegs.push({
+            ...seg,
+            fileName: fname,
+            filePath: outMov,
+            sizeBytes: segSize,
+            bandW: segBand.bandW,
+            bandY: segBand.bandY,
+            bandH: segBand.bandH,
+            transformY: segBand.transformY
+          });
+        }
+      } finally {
+        poolState.current?.close();
+        poolState.current = null;
       }
     }
 
@@ -1606,15 +1812,16 @@ export async function exportProjectToCapCut(req = {}, ctx = {}) {
         makeVideoMaterialAndSegment(dc, {
           filePath: s.filePath,
           fileName: s.fileName,
-          width: targetW,
-          height: targetH,
+          width: s.bandW || targetW,
+          height: s.bandH || targetH,
           sourceDurUs: secToUs(s.durSec),
           targetStartUs: secToUs(s.startSec),
           targetDurUs: secToUs(s.durSec),
           volume: 0,
           hasAudio: false,
           renderIndex: isOverlay ? 1 : 0,
-          trackRenderIndex: isOverlay ? 1 : 0
+          trackRenderIndex: isOverlay ? 1 : 0,
+          transformY: s.transformY || 0
         })
       );
       dc.tracks.push({
@@ -1631,8 +1838,8 @@ export async function exportProjectToCapCut(req = {}, ctx = {}) {
           filePath: s.filePath,
           fileName: s.fileName,
           durUs: secToUs(s.durSec),
-          width: targetW,
-          height: targetH,
+          width: s.bandW || targetW,
+          height: s.bandH || targetH,
           metetype: "video"
         });
       }
@@ -1662,12 +1869,20 @@ export async function exportProjectToCapCut(req = {}, ctx = {}) {
         ? Math.min(totalDuration - 0.5, Math.max(0.5, (Number(timedLyrics[0].startTime) + Number(timedLyrics[0].endTime)) * 0.5))
         : Math.min(5, totalDuration * 0.3);
       if (hasVisualTrack && renderedSegs.length > 0 && sampleTimeSec >= renderedSegs[0].startSec && sampleTimeSec <= renderedSegs[0].endSec) {
-        const ovOff = Math.max(0, sampleTimeSec - renderedSegs[0].startSec);
+        const seg0 = renderedSegs[0];
+        const ovOff = Math.max(0, sampleTimeSec - seg0.startSec);
+        const fitScale = Math.min(1280 / targetW, 720 / targetH);
+        const canvasDrawW = Math.max(2, Math.round((targetW * fitScale) / 2) * 2);
+        const canvasDrawH = Math.max(2, Math.round((targetH * fitScale) / 2) * 2);
+        const canvasOffX = Math.round((1280 - canvasDrawW) / 2);
+        const canvasOffY = Math.round((720 - canvasDrawH) / 2);
+        const bandDrawH = Math.max(2, Math.round(((seg0.bandH || targetH) * fitScale) / 2) * 2);
+        const bandDrawY = canvasOffY + Math.round((seg0.bandY || 0) * fitScale);
         spawnSync("ffmpeg", [
           "-y", "-hide_banner", "-v", "error",
           "-ss", sampleTimeSec.toFixed(3), "-i", visualSourcePath,
-          "-ss", ovOff.toFixed(3), "-i", renderedSegs[0].filePath,
-          "-filter_complex", "[0:v]scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2[bg];[1:v]scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2:color=black@0[ov];[bg][ov]overlay=0:0:shortest=1[v]",
+          "-ss", ovOff.toFixed(3), "-i", seg0.filePath,
+          "-filter_complex", `[0:v]scale=${canvasDrawW}:${canvasDrawH}:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2[bg];[1:v]scale=${canvasDrawW}:${bandDrawH}:flags=fast_bilinear[ov];[bg][ov]overlay=${canvasOffX}:${bandDrawY}:shortest=1[v]`,
           "-map", "[v]", "-frames:v", "1", "-q:v", "3",
           coverPath
         ], { windowsHide: true, timeout: 10000 });
