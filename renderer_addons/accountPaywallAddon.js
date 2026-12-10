@@ -7,7 +7,7 @@
 
 import { u as useStudioStore } from "../index-BMfrwukX.js";
 import { detectUsedProFeatures, getGateDisplayLabel } from "./entitlementPolicy.mjs";
-import { createTitlebarAccountButton, renderAccountModal, renderAuthModal } from "./accountPaywallUi.js";
+import { createTitlebarAccountButton, renderAccountModal, renderAuthModal, renderDeviceLimitModal } from "./accountPaywallUi.js";
 import { renderPaywallModal, runStrippedFreeVideoExport } from "./accountPaywallModal.js";
 
 const API_BASE = "http://127.0.0.1:3008";
@@ -246,8 +246,16 @@ const accountActions = {
       if (pollRes.ok && pollRes.data?.status === "authenticated") {
         stop();
         await syncAccountStatus(false);
-        setBanner(`Đã đăng nhập Karamax (${accountStatus.user?.email || ""})`);
+        const limitErr = pollRes.data.activated === false && pollRes.data.activationError?.code === "DEVICE_LIMIT_REACHED"
+          ? pollRes.data.activationError
+          : null;
         onSuccess?.();
+        if (limitErr) {
+          setBanner(`Tài khoản đã đạt giới hạn ${limitErr.maxDevices || 2} thiết bị — vui lòng đăng xuất bớt 1 máy.`);
+          accountActions.openDeviceLimitModal(limitErr, pollRes.data.devices);
+        } else {
+          setBanner(`Đã đăng nhập Karamax (${accountStatus.user?.email || ""})`);
+        }
       } else if (pollRes.status === 410 || pollRes.status === 403) {
         stop();
         onError?.(pollRes.data?.message || "Phiên đăng nhập đã đóng hoặc bị từ chối.");
@@ -261,6 +269,13 @@ const accountActions = {
     const res = await apiJson(ep, { method: "POST", body: { email, password, displayName } });
     if (res.ok) {
       await syncAccountStatus(false);
+      const limitErr = res.data?.activated === false && res.data?.activationError?.code === "DEVICE_LIMIT_REACHED"
+        ? res.data.activationError
+        : null;
+      if (limitErr) {
+        setBanner(`Tài khoản đã đạt giới hạn ${limitErr.maxDevices || 2} thiết bị — vui lòng đăng xuất bớt 1 máy.`);
+        return { ok: true, deviceLimitInfo: limitErr, devices: res.data.devices };
+      }
       setBanner(`Đã đăng nhập Karamax (${accountStatus.user?.email || email})`);
       return { ok: true };
     }
@@ -277,13 +292,23 @@ const accountActions = {
     return accountStatus;
   },
 
-  async refreshAccount({ silent = false } = {}) {
+  async refreshAccount({ silent = false, quietBanner = false } = {}) {
     const wasPro = Boolean(accountStatus?.isPro);
     const prevExpiresAt = getPlanExpiryIso(accountStatus);
     const res = await apiJson("/api/account/refresh", { method: "POST", body: { silent: Boolean(silent) } });
     if (res.ok && res.data) {
       accountStatus = res.data;
       titlebarWidget?.update(accountStatus);
+      const limitErr = res.data.activated === false && res.data.activationError?.code === "DEVICE_LIMIT_REACHED"
+        ? res.data.activationError
+        : null;
+      if (limitErr) {
+        if (!silent) {
+          setBanner(`Tài khoản đã đạt giới hạn ${limitErr.maxDevices || 2} thiết bị — vui lòng đăng xuất bớt 1 máy.`);
+          accountActions.openDeviceLimitModal(limitErr, res.data.devices);
+        }
+        return accountStatus;
+      }
       const nowPro = Boolean(accountStatus.isPro);
       const nextExpiresAt = getPlanExpiryIso(accountStatus);
       const justUpgraded = !wasPro && nowPro;
@@ -294,7 +319,7 @@ const accountActions = {
       } else if (justRenewed) {
         stopPostQrUpgradeWatcher();
         setBanner("🎉 Đã nhận chuyển khoản VietQR — Gia hạn Karamax Pro thành công!");
-      } else if (!silent) {
+      } else if (!silent && !quietBanner) {
         setBanner(nowPro ? "Đã kích hoạt gói Karamax Pro!" : "Đã cập nhật trạng thái tài khoản.");
       }
       return accountStatus;
@@ -309,6 +334,35 @@ const accountActions = {
       titlebarWidget?.update(accountStatus);
     }
     return res.data || { ok: false };
+  },
+
+  async swapDevice(deviceHash, deviceLabel = "") {
+    const res = await apiJson("/api/account/reset-device", {
+      method: "POST",
+      body: { deviceHash, activateCurrent: true }
+    });
+    if (res.data?.status) {
+      accountStatus = res.data.status;
+      titlebarWidget?.update(accountStatus);
+    }
+    if (res.ok && res.data?.activated) {
+      const label = deviceLabel ? ` "${deviceLabel}"` : "";
+      setBanner(`Đã đăng xuất thiết bị${label} và kích hoạt máy này thành công!`);
+    }
+    return res.data || { ok: false, message: "Không thể chuyển đổi thiết bị." };
+  },
+
+  openDeviceLimitModal(limitInfo = null, devicesOverride = null) {
+    if (!accountStatus?.authenticated) return;
+    if (activeModalHandle?.isDeviceLimitModal && !devicesOverride) return;
+    const handle = renderDeviceLimitModal({
+      status: accountStatus,
+      limitInfo: limitInfo || accountStatus.activationError || { maxDevices: accountStatus.maxDevices || 2 },
+      devicesOverride,
+      onClose: closeActiveModal,
+      actions: accountActions
+    });
+    mountModal(handle);
   },
 
   async logout() {
@@ -488,9 +542,15 @@ function installNetworkPaywallInterceptor() {
 
     // Intercept Backend 402 PRO_REQUIRED / FREE_TRIAL_EXPIRED, 401 CLOUD_AUTH_REQUIRED, 429 FREE_DAILY_LIMIT_REACHED
     if (!res.ok && /\/api\//i.test(url) && !/\/api\/account\//i.test(url)) {
-      if (res.status === 402 || res.status === 401 || res.status === 429) {
+      if (res.status === 402 || res.status === 401 || res.status === 429 || res.status === 403) {
         res.clone().json().then((d) => {
-          if (res.status === 402 && d?.code === "PRO_REQUIRED") {
+          if (res.status === 403 && (d?.code === "DEVICE_LIMIT_REACHED" || d?.code === "DEVICE_LIMIT_EXCEEDED" || d?.code === "DEVICE_REVOKED")) {
+            void accountActions.refreshAccount({ silent: false, quietBanner: true }).then((st) => {
+              if (!activeModalHandle?.isDeviceLimitModal && d?.code !== "DEVICE_REVOKED") {
+                accountActions.openDeviceLimitModal(d, d.activeDevices || st?.devices);
+              }
+            });
+          } else if (res.status === 402 && d?.code === "PRO_REQUIRED") {
             void syncAccountStatus(false);
             openPaywallForGate(d);
           } else if (res.status === 402 && d?.code === "FREE_TRIAL_EXPIRED") {
@@ -623,10 +683,15 @@ function initAccountPaywallAddon() {
     refresh: () => syncAccountStatus(true),
     openAuth: (msg) => accountActions.openAuthModal(msg),
     openAccount: () => accountActions.openAccountModal(),
+    openDeviceLimit: (info, devs) => accountActions.openDeviceLimitModal(info, devs),
     openPaywall: (gate) => openPaywallForGate(gate)
   };
 
-  void syncAccountStatus(true);
+  void syncAccountStatus(true).then((st) => {
+    if (st?.authenticated && st?.cloudReachable) {
+      void accountActions.refreshAccount({ silent: false, quietBanner: true });
+    }
+  });
 }
 
 if (document.readyState === "loading") {

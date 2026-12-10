@@ -63,6 +63,7 @@ export function createAccountRouter(ctx) {
 
   let cachedMeta = null;
   let cachedMetaAt = 0;
+  let lastActivationError = null;
 
   async function syncCloudMeta(force = false) {
     const now = Date.now();
@@ -103,22 +104,34 @@ export function createAccountRouter(ctx) {
     });
 
     if (actRes.ok && actRes.data?.licenseToken) {
+      lastActivationError = null;
+      let syncedDevices = devices;
+      const curHash = accountStore.getDeviceHash();
+      if (!syncedDevices.some((d) => d.device_hash === curHash && !d.revoked)) {
+        const postMe = await fetchCloudJson(baseUrl, "/v1/auth/me", { token: accessToken, timeoutMs: 8000 });
+        if (postMe.ok && Array.isArray(postMe.data?.devices)) {
+          syncedDevices = postMe.data.devices;
+        }
+      }
       accountStore.setSession({
         accessToken,
         user: latestUser,
-        devices,
+        devices: syncedDevices,
         licenseToken: actRes.data.licenseToken
       });
       return {
         ok: true,
         activated: true,
+        activationError: null,
         user: latestUser,
-        devices,
+        devices: syncedDevices,
         license: licenseGuard.verifyLocalLicense()
       };
     }
 
     // Even if device limit reached, save accessToken + user so user can revoke old devices from UI
+    const actErr = actRes.data || { code: "ACTIVATE_FAILED", message: "Không thể kích hoạt thiết bị." };
+    lastActivationError = actErr;
     accountStore.setSession({
       accessToken,
       user: latestUser,
@@ -128,7 +141,7 @@ export function createAccountRouter(ctx) {
     return {
       ok: true,
       activated: false,
-      activationError: actRes.data || { code: "ACTIVATE_FAILED", message: "Không thể kích hoạt thiết bị." },
+      activationError: actErr,
       user: latestUser,
       devices: accountStore.getDevices(),
       license: licenseGuard.verifyLocalLicense()
@@ -157,6 +170,14 @@ export function createAccountRouter(ctx) {
           freeHardExportDailyLimit: license.isPro ? null : freeHardExportDailyLimit
         }
       : null;
+    const resolvedPlans = Array.isArray(meta?.plans) ? meta.plans : [
+      { id: "free", name: "Miễn phí", maxDevices: 2, freeTrialDays: 3, freeAiDailyLimit: 7, freeCleanExportDailyLimit: 5, freeHardExportDailyLimit: 7, priceMonthVnd: 0 },
+      { id: "pro", name: "Karamax Pro", maxDevices: 2, unlimitedSongs: true, priceMonthVnd: 99000, priceQuarterVnd: 249000, priceYearVnd: 790000 }
+    ];
+    const userPlanKey = String(license.isPro ? license.plan : user?.plan || "free").toLowerCase();
+    const matchedPlan = resolvedPlans.find((p) => p.id === userPlanKey) || resolvedPlans[0];
+    const maxDevices = Number(lastActivationError?.maxDevices ?? matchedPlan?.maxDevices ?? 2) || 2;
+    const activeDevices = accountStore.getDevices().filter((d) => !d.revoked);
     return {
       ok: true,
       isCommercialBuild: typeof __KARAMAX_COMMERCIAL__ !== "undefined" ? Boolean(__KARAMAX_COMMERCIAL__) : false,
@@ -165,7 +186,10 @@ export function createAccountRouter(ctx) {
       cloudReachable: Boolean(cloudReachable),
       authenticated,
       user: enrichedUser,
-      devices: accountStore.getDevices(),
+      devices: activeDevices,
+      maxDevices,
+      deviceLimitReached: Boolean(authenticated && !license.valid && lastActivationError?.code === "DEVICE_LIMIT_REACHED"),
+      activationError: authenticated && !license.valid ? lastActivationError : null,
       deviceHash: accountStore.getDeviceHash(),
       deviceName: accountStore.getDeviceName(),
       license,
@@ -183,10 +207,7 @@ export function createAccountRouter(ctx) {
         accountName: "",
         qrTemplate: "compact2"
       },
-      plans: Array.isArray(meta?.plans) ? meta.plans : [
-        { id: "free", name: "Miễn phí", maxDevices: 1, freeTrialDays: 3, freeAiDailyLimit: 7, freeCleanExportDailyLimit: 5, freeHardExportDailyLimit: 7, priceMonthVnd: 0 },
-        { id: "pro", name: "Karamax Pro", maxDevices: 1, unlimitedSongs: true, priceMonthVnd: 99000, priceQuarterVnd: 249000, priceYearVnd: 790000 }
-      ]
+      plans: resolvedPlans
     };
   }
 
@@ -334,6 +355,7 @@ export function createAccountRouter(ctx) {
       timeoutMs: 8000
     });
     if (refRes.ok && refRes.data?.licenseToken) {
+      lastActivationError = null;
       accountStore.setSession({
         user: meRes.data.user,
         devices: meRes.data.devices || [],
@@ -365,8 +387,19 @@ export function createAccountRouter(ctx) {
     if (!out.ok) {
       return res.status(out.status).json(out.data);
     }
+    const activateCurrent = Boolean(req.body?.activateCurrent);
     if (targetHash === accountStore.getDeviceHash()) {
       accountStore.setSession({ licenseToken: "" });
+    } else if (activateCurrent) {
+      const synced = await activateAndPersistSession({ accessToken: token, user: accountStore.getUser() });
+      return res.json({
+        ok: true,
+        revokedDeviceHash: targetHash,
+        activated: Boolean(synced.activated),
+        activationError: synced.activationError || null,
+        devices: synced.devices || accountStore.getDevices(),
+        status: buildStatusResponse({ cloudReachable: true, meta: cachedMeta })
+      });
     }
     const meRes = await fetchCloudJson(baseUrl, "/v1/auth/me", { token, timeoutMs: 8000 });
     if (meRes.ok && meRes.data?.user) {
@@ -380,6 +413,7 @@ export function createAccountRouter(ctx) {
   });
 
   router.post("/api/account/logout", (_req, res) => {
+    lastActivationError = null;
     accountStore.clearSession();
     return res.json(buildStatusResponse({ cloudReachable: Boolean(cachedMeta), meta: cachedMeta }));
   });

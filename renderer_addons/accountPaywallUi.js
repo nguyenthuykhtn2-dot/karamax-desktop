@@ -19,6 +19,19 @@ function formatDateVi(iso) {
   return d.toLocaleDateString("vi-VN");
 }
 
+function formatDateTimeVi(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return "";
+  return d.toLocaleString("vi-VN", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit"
+  });
+}
+
 function getInitials(name, email) {
   const src = String(name || "").trim();
   if (src) {
@@ -292,6 +305,9 @@ export function renderAuthModal({ status, reasonMsg = "", onClose, actions }) {
     submitBtn.disabled = false;
     if (out?.ok) {
       cleanupClose();
+      if (out.deviceLimitInfo) {
+        actions.openDeviceLimitModal?.(out.deviceLimitInfo, out.devices);
+      }
     } else {
       showFeedback(out?.message || out?.error || "Đăng nhập thất bại.", "err");
     }
@@ -482,12 +498,25 @@ export function renderAccountModal({ status, onClose, actions }) {
   }
 
   // 2) Active Devices Card
-  const devs = Array.isArray(status?.devices) ? status.devices : [];
+  const devs = Array.isArray(status?.devices) ? status.devices.filter((d) => !d.revoked) : [];
+  const maxDevices = Math.max(1, Number(status?.maxDevices) || 2);
+  const currentActive = devs.some((d) => d.device_hash === status?.deviceHash);
+  const needsSwapToActivate = !currentActive && devs.length >= maxDevices;
   const devSec = el("div", "kmx-ap-section");
   const devHead = el("div", "kmx-acc-sec-head");
   devHead.appendChild(el("span", "kmx-ap-section-title", "Thiết bị đang kích hoạt"));
-  devHead.appendChild(el("span", "kmx-acc-count-pill", `${devs.length} thiết bị`));
+  devHead.appendChild(el("span", "kmx-acc-count-pill", `${devs.length}/${maxDevices} thiết bị`));
   devSec.appendChild(devHead);
+
+  if (needsSwapToActivate) {
+    devSec.appendChild(
+      el(
+        "div",
+        "kmx-ap-alert is-err",
+        `Máy này chưa được kích hoạt vì tài khoản đang dùng đủ ${maxDevices}/${maxDevices} thiết bị. Bấm "Đăng xuất máy" ở 1 thiết bị bên dưới để dùng trên máy này.`
+      )
+    );
+  }
 
   if (devs.length === 0) {
     devSec.appendChild(el("div", "kmx-ap-sub", "Chưa có thiết bị nào được đồng bộ."));
@@ -509,19 +538,29 @@ export function renderAccountModal({ status, onClose, actions }) {
         nameRow.appendChild(el("span", "kmx-acc-this-pill", "Máy này"));
       }
       info.appendChild(nameRow);
-      info.appendChild(el("span", "kmx-acc-dev-meta", devInfo.platform));
+      const seenLabel = formatDateTimeVi(d.last_seen_at || d.created_at);
+      info.appendChild(el("span", "kmx-acc-dev-meta", seenLabel ? `${devInfo.platform} · ${seenLabel}` : devInfo.platform));
       left.appendChild(info);
 
-      const revBtn = el("button", "kmx-ap-btn kmx-ap-btn-sm kmx-ap-btn-ghost", "Gỡ máy");
+      const useSwap = needsSwapToActivate && !isCur && typeof actions.swapDevice === "function";
+      const revBtn = el(
+        "button",
+        `kmx-ap-btn kmx-ap-btn-sm ${useSwap ? "kmx-ap-btn-danger" : "kmx-ap-btn-ghost"}`,
+        useSwap ? "Đăng xuất máy" : "Gỡ máy"
+      );
       revBtn.type = "button";
       revBtn.addEventListener("click", async () => {
         revBtn.disabled = true;
-        const r = await actions.resetDevice(d.device_hash);
+        if (useSwap) revBtn.textContent = "Đang chuyển...";
+        const r = useSwap
+          ? await actions.swapDevice(d.device_hash, devInfo.name)
+          : await actions.resetDevice(d.device_hash);
         if (r?.ok) {
           onClose();
           actions.openAccountModal();
         } else {
           revBtn.disabled = false;
+          revBtn.textContent = useSwap ? "Đăng xuất máy" : "Gỡ máy";
           showMsg(r?.message || "Không thể gỡ thiết bị.", "err");
         }
       });
@@ -639,4 +678,145 @@ export function renderAccountModal({ status, onClose, actions }) {
   modal.appendChild(foot);
 
   return { backdrop, cleanup: onClose };
+}
+
+export function renderDeviceLimitModal({ status, limitInfo, devicesOverride, onClose, actions }) {
+  const user = status?.user || {};
+  const rawList = Array.isArray(devicesOverride) && devicesOverride.length > 0
+    ? devicesOverride
+    : Array.isArray(limitInfo?.activeDevices) && limitInfo.activeDevices.length > 0
+      ? limitInfo.activeDevices
+      : Array.isArray(status?.devices)
+        ? status.devices
+        : [];
+  const activeDevs = rawList.filter((d) => d && !d.revoked && d.device_hash !== status?.deviceHash);
+  const maxDevices = Math.max(1, Number(limitInfo?.maxDevices ?? status?.maxDevices) || 2);
+  const currentInfo = parseDeviceInfo({ device_name: status?.deviceName || "Máy này" });
+
+  const { backdrop, modal, body } = makeModalBackdrop(
+    `Đã đạt giới hạn ${maxDevices} thiết bị`,
+    "",
+    onClose,
+    true
+  );
+  modal.classList.add("is-account");
+  modal.setAttribute("data-karamax-device-limit-modal", "true");
+
+  const feedbackEl = el("div", "kmx-ap-alert");
+  feedbackEl.style.display = "none";
+  const showMsg = (txt, kind = "") => {
+    feedbackEl.textContent = txt;
+    feedbackEl.className = `kmx-ap-alert ${kind ? `is-${kind}` : ""}`;
+    feedbackEl.style.display = txt ? "block" : "none";
+  };
+
+  const who = user.email ? ` (${user.email})` : "";
+  body.appendChild(
+    el(
+      "div",
+      "kmx-ap-alert is-err",
+      `Tài khoản${who} đang đăng nhập trên ${Math.max(activeDevs.length, maxDevices)}/${maxDevices} thiết bị. Chọn đăng xuất bớt 1 thiết bị bên dưới để tiếp tục sử dụng trên máy này (${currentInfo.name}).`
+    )
+  );
+
+  const devSec = el("div", "kmx-ap-section");
+  const devHead = el("div", "kmx-acc-sec-head");
+  devHead.appendChild(el("span", "kmx-ap-section-title", "Chọn thiết bị cần đăng xuất"));
+  devHead.appendChild(el("span", "kmx-acc-count-pill", `${activeDevs.length}/${maxDevices} thiết bị`));
+  devSec.appendChild(devHead);
+
+  const swapButtons = [];
+  if (activeDevs.length === 0) {
+    devSec.appendChild(el("div", "kmx-ap-sub", "Không tải được danh sách thiết bị. Vui lòng bấm \"Tải lại\" hoặc thử lại sau."));
+  } else {
+    const devList = el("div", "kmx-acc-dev-list");
+    for (const d of activeDevs) {
+      const item = el("div", "kmx-acc-dev-item");
+      const left = el("div", "kmx-acc-dev-left");
+      left.appendChild(
+        makeInlineSvg('<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>', 14)
+      );
+      const devInfo = parseDeviceInfo(d);
+      const info = el("div", "kmx-acc-dev-info");
+      const nameRow = el("div", "kmx-acc-dev-name-row");
+      nameRow.appendChild(el("span", "kmx-acc-dev-name", devInfo.name));
+      info.appendChild(nameRow);
+      const seen = formatDateTimeVi(d.last_seen_at || d.created_at);
+      info.appendChild(el("span", "kmx-acc-dev-meta", seen ? `${devInfo.platform} · Hoạt động: ${seen}` : devInfo.platform));
+      left.appendChild(info);
+
+      const kickBtn = el("button", "kmx-ap-btn kmx-ap-btn-sm kmx-ap-btn-danger", "Đăng xuất máy này");
+      kickBtn.type = "button";
+      swapButtons.push(kickBtn);
+      kickBtn.addEventListener("click", async () => {
+        showMsg("", "");
+        for (const b of swapButtons) b.disabled = true;
+        kickBtn.textContent = "Đang chuyển...";
+        const r = await actions.swapDevice(d.device_hash, devInfo.name);
+        if (r?.ok && r?.activated) {
+          onClose();
+          return;
+        }
+        if (r?.ok && r?.activationError?.code === "DEVICE_LIMIT_REACHED") {
+          onClose();
+          actions.openDeviceLimitModal?.(r.activationError, r.devices);
+          return;
+        }
+        for (const b of swapButtons) b.disabled = false;
+        kickBtn.textContent = "Đăng xuất máy này";
+        showMsg(r?.message || r?.activationError?.message || "Không thể đăng xuất thiết bị này.", "err");
+      });
+
+      item.appendChild(left);
+      item.appendChild(kickBtn);
+      devList.appendChild(item);
+    }
+    devSec.appendChild(devList);
+  }
+
+  const maxResets = Number(limitInfo?.maxResets);
+  const resets30d = Number(limitInfo?.resets30d ?? 0);
+  if (Number.isFinite(maxResets) && maxResets > 0) {
+    const leftCount = Math.max(0, maxResets - resets30d);
+    devSec.appendChild(
+      el("div", "kmx-ap-sub", `Lượt đổi thiết bị trong 30 ngày: ${resets30d}/${maxResets} (còn ${leftCount} lượt).`)
+    );
+  }
+  body.appendChild(devSec);
+  body.appendChild(feedbackEl);
+
+  const foot = el("div", "kmx-ap-foot kmx-acc-foot");
+  const footLeft = el("div", "kmx-acc-foot-group");
+  const footRight = el("div", "kmx-acc-foot-group");
+
+  const signOutBtn = el("button", "kmx-ap-btn kmx-ap-btn-ghost", "Đăng xuất tài khoản");
+  signOutBtn.type = "button";
+  signOutBtn.addEventListener("click", async () => {
+    signOutBtn.disabled = true;
+    await actions.logout();
+    onClose();
+  });
+  footLeft.appendChild(signOutBtn);
+
+  if (activeDevs.length === 0) {
+    const retryBtn = el("button", "kmx-ap-btn kmx-ap-btn-primary", "Tải lại");
+    retryBtn.type = "button";
+    retryBtn.addEventListener("click", async () => {
+      retryBtn.disabled = true;
+      onClose();
+      await actions.refreshAccount({ silent: false });
+    });
+    footRight.appendChild(retryBtn);
+  }
+
+  const laterBtn = el("button", "kmx-ap-btn kmx-ap-btn-ghost", "Để sau");
+  laterBtn.type = "button";
+  laterBtn.addEventListener("click", onClose);
+  footRight.appendChild(laterBtn);
+
+  foot.appendChild(footLeft);
+  foot.appendChild(footRight);
+  modal.appendChild(foot);
+
+  return { backdrop, cleanup: onClose, isDeviceLimitModal: true };
 }

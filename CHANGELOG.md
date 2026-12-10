@@ -4,6 +4,14 @@ Mọi thay đổi quan trọng của **Karamax** được ghi nhận tại đây
 
 ---
 
+## [1.5.37] - 2026-12-10 (Hỗ trợ 2 thiết bị cùng lúc & Bảng chọn đăng xuất khi đăng nhập máy thứ 3)
+
+- Hỗ trợ đăng nhập cùng lúc tối đa **2 thiết bị** trên tất cả các gói tài khoản.
+- Tự động hiện bảng **Đã đạt giới hạn 2 thiết bị** khi đăng nhập trên thiết bị thứ 3 (qua Google/Web, Email hoặc khi mở lại app), cho phép chọn **Đăng xuất máy này** và kích hoạt ngay máy hiện tại.
+- Hiển thị số thiết bị `X/2` và thời gian hoạt động gần nhất trong mục **Tài khoản & Bản quyền**.
+
+---
+
 ## [1.5.30] - 2026-12-09 (Sóng Vocal Chuyên Nghiệp Chuẩn Flat-Dark Premiere Teal, RGB 3 Dải Tần, Đường Cao Độ Pitch F0 & Bắt Dính Onset ±15ms)
 
 ### Giao diện & Công cụ căn nhịp Timeline
