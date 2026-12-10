@@ -184,7 +184,7 @@ function createServerContext(options) {
       exportDir: defaultExportDir,
       whisperModel: "large-v3-turbo",
       ctcEngine: "wav2vec2_vi",
-      vocalEngine: "roformer",
+      vocalEngine: "spleeter",
       ktvLeadMs: 15,
       enableDryVocal: true,
       stemFormat: "flac",

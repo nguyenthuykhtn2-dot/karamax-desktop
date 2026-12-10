@@ -6696,7 +6696,7 @@ function createServerContext(options) {
       exportDir: defaultExportDir,
       whisperModel: "large-v3-turbo",
       ctcEngine: "wav2vec2_vi",
-      vocalEngine: "roformer",
+      vocalEngine: "spleeter",
       ktvLeadMs: 15,
       enableDryVocal: true,
       stemFormat: "flac",
@@ -14706,7 +14706,7 @@ function createAiLocalRouter(ctx) {
       const sessionDir = path82.join(ctx.tempDir, sessionId);
       fs73.mkdirSync(sessionDir, { recursive: true });
       const enableDryVocal = req.body?.enableDryVocal !== void 0 ? Boolean(req.body.enableDryVocal) : cfg.enableDryVocal !== false;
-      const effectiveVocalEngine = req.body?.vocalEngine || cfg.vocalEngine || "roformer";
+      const effectiveVocalEngine = req.body?.vocalEngine || cfg.vocalEngine || "spleeter";
       const effectiveStemFormat = ctx.normalizeStemFormat(req.body?.stemFormat ?? cfg.stemFormat);
       ctx.updateJobProgress(jobId, {
         separateProgress: 6,

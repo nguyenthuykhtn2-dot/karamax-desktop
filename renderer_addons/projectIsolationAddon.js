@@ -49,7 +49,7 @@ const AI_ISOLATED_KEYS = [
 const KARAMAX_DEFAULT_AI_CONFIG = {
   useGeminiAudio: false,
   useElevenLabsScribe: false,
-  vocalEngine: "roformer",
+  vocalEngine: "spleeter",
   enableDryVocal: true,
   stemFormat: "flac",
   whisperModel: "large-v3-turbo",
