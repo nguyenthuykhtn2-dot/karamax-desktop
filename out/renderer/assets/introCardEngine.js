@@ -1056,8 +1056,13 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
   const lineGap = cfg.lineGapPx * u;
   const growH = Math.max(0, lineGap);
   const signedGapH = lineGap;
-  const sizeExtraTitleH = Math.max(0, (titleScale - 1) * 22) * u;
-  const sizeExtraSubH = Math.max(0, (subScale - 1) * 16) * u;
+  const strokeAlphaGlobal = clamp(cfg.titleStrokeOpacityPct / 100, 0, 1);
+  const strokeOuterGlobal = cfg.titleStrokeEnabled && strokeAlphaGlobal > 0.005 && cfg.titleStrokeOuterWidth > 0.05 ? cfg.titleStrokeOuterWidth * u : 0;
+  const strokeExtraPadH = cfg.titleStrokeEnabled && strokeAlphaGlobal > 0.005
+    ? Math.max(0, ((cfg.titleStrokeWidthPx !== null ? cfg.titleStrokeWidthPx * u : 3.6 * u * strokeScale) * 0.5 + strokeOuterGlobal) - 2.0 * u) * 1.8
+    : 0;
+  const sizeExtraTitleH = Math.max(0, (titleScale - 1) * 46) * u + strokeExtraPadH;
+  const sizeExtraSubH = Math.max(0, (subScale - 1) * 24) * u;
   const sizeExtraH = sizeExtraTitleH + sizeExtraSubH;
   const hasExplicitLogo = Boolean(
     cfg.useWatermarkLogo && explicitIntroLogo && explicitIntroLogo.complete !== false && (explicitIntroLogo.width > 0 || explicitIntroLogo.naturalWidth > 0)
@@ -1089,6 +1094,37 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
     withScaleX(c, x, y, fitInfo?.scaleX ?? 1, (dx, dy) => {
       c.fillText(text, dx, dy);
     });
+  };
+  const getEffectiveTitleStrokePad = (baseStrokeW) => {
+    const strokeAlpha = clamp(cfg.titleStrokeOpacityPct / 100, 0, 1);
+    const effBaseW = cfg.titleStrokeWidthPx !== null
+      ? cfg.titleStrokeWidthPx * u
+      : baseStrokeW * strokeScale;
+    const hasStroke = cfg.titleStrokeEnabled && strokeAlpha > 0.005 && effBaseW > 0.05;
+    if (!hasStroke) return 0;
+    const outerW = cfg.titleStrokeOuterWidth > 0.05 ? cfg.titleStrokeOuterWidth * u : 0;
+    return effBaseW * 0.5 + outerW;
+  };
+  const placeTitleVertically = (c, text, desiredY, fitInfo, baseStrokeW, minTopY, maxBotY = Infinity) => {
+    const m = c.measureText(text || "Â");
+    const pad = getEffectiveTitleStrokePad(baseStrokeW);
+    const px = fitInfo?.px || 32 * u;
+    const ascent = (Number.isFinite(m.actualBoundingBoxAscent) && m.actualBoundingBoxAscent > 0
+      ? m.actualBoundingBoxAscent
+      : px * 0.78) + pad;
+    const descent = (Number.isFinite(m.actualBoundingBoxDescent) && m.actualBoundingBoxDescent > 0
+      ? m.actualBoundingBoxDescent
+      : px * 0.28) + pad;
+    let y = Math.max(desiredY, minTopY + ascent);
+    if (Number.isFinite(maxBotY)) {
+      const avail = maxBotY - minTopY;
+      if (ascent + descent >= avail) {
+        y = minTopY + ascent + (avail - (ascent + descent)) * 0.5;
+      } else {
+        y = Math.min(y, maxBotY - descent);
+      }
+    }
+    return { y, top: y - ascent, bottom: y + descent, ascent, descent };
   };
   const drawTitleWithStroke = (c, text, x, y, fitInfo, baseStrokeW, fillStyleOrFn, opts2 = {}) => {
     const strokeAlpha = clamp(cfg.titleStrokeOpacityPct / 100, 0, 1);
@@ -1174,7 +1210,7 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
     const skew = 22 * u;
     const totalW = Math.min(width * 0.94, 1020 * u);
     const baseX = (width - totalW) * 0.5;
-    const topH = Math.max(64 * u, 82 * u + sizeExtraH + signedGapH * 0.65);
+    const topH = Math.max(72 * u, 92 * u + sizeExtraH + signedGapH * 0.65);
     const botH = Math.max(36 * u, 44 * u + sizeExtraSubH * 0.35);
     const gapY = Math.max(2 * u, 10 * u + signedGapH * 0.35);
     const topY = anchorY - (topH + gapY + botH) * 0.5;
@@ -1296,9 +1332,18 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
     const dispTitle = fmtTitle(titleText);
     const fTitle = fitTitleFont(ctx, dispTitle, 800, false, 33 * u, 14 * u, textMaxW);
     const ogMidY = topY + topH * 0.52;
-    const ogHalfSep = Math.max(11 * u, (15 * u + sizeExtraH * 0.38) + signedGapH * 0.45);
-    const tY = secondLine ? ogMidY - ogHalfSep : ogMidY;
-    drawTitleWithStroke(ctx, dispTitle, textLeft, tY, fTitle, Math.max(1.5, 3.2 * u), cfg.titleColor, {
+    const ogHalfSep = Math.max(11 * u, (16 * u + sizeExtraH * 0.38) + signedGapH * 0.45);
+    const ogStrokeW = Math.max(1.5, 3.2 * u);
+    const ogPlaced = placeTitleVertically(
+      ctx,
+      dispTitle,
+      secondLine ? ogMidY - ogHalfSep : ogMidY,
+      fTitle,
+      ogStrokeW,
+      topY + 9 * u,
+      secondLine ? topY + topH - 29 * u : topY + topH - 8 * u
+    );
+    drawTitleWithStroke(ctx, dispTitle, textLeft, ogPlaced.y, fTitle, ogStrokeW, cfg.titleColor, {
       shadowColor: "rgba(0,0,0,0.85)",
       shadowBlur: 6 * u,
       shadowOffsetY: 2 * u
@@ -1311,7 +1356,8 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
       ctx.shadowBlur = 4 * u;
       ctx.shadowOffsetY = 1.5 * u;
       ctx.fillStyle = cfg.subColor;
-      drawFittedFill(ctx, dispSub, textLeft + 2 * u, ogMidY + ogHalfSep, fSub);
+      const ogSubY = Math.min(topY + topH - 13 * u, Math.max(ogMidY + ogHalfSep, ogPlaced.bottom + 11 * u));
+      drawFittedFill(ctx, dispSub, textLeft + 2 * u, ogSubY, fSub);
     }
     ctx.restore();
     ctx.restore();
@@ -1384,7 +1430,7 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
   else if (tplId === "crimson-broadcast") {
     const totalW = Math.min(width * 0.96, 1140 * u);
     const baseX = (width - totalW) * 0.5;
-    const topH = Math.max(66 * u, 88 * u + sizeExtraH + signedGapH * 0.65);
+    const topH = Math.max(82 * u, 106 * u + sizeExtraH + signedGapH * 0.65);
     const botH = Math.max(38 * u, 48 * u + sizeExtraSubH * 0.35);
     const gapY = Math.max(2 * u, 8 * u + signedGapH * 0.35);
     const topY = anchorY - (topH + gapY + botH) * 0.5;
@@ -1499,14 +1545,23 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
     ctx.save();
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    const tCx = rightX + rightW * 0.5;
-    const tMaxW = rightW - skew * 1.4 - 20 * u;
+    const tCx = rightX + rightW * 0.5 + skew * 0.12;
+    const tMaxW = rightW - skew * 1.9 - 24 * u;
     const dispTitle = fmtTitle(titleText, true);
     const fTitle = fitTitleFont(ctx, dispTitle, 900, false, 38 * u, 15 * u, tMaxW);
     const cbMidY = topY + topH * 0.52;
-    const cbHalfSep = Math.max(12 * u, (16 * u + sizeExtraH * 0.38) + signedGapH * 0.45);
-    const tY = secondLine ? cbMidY - cbHalfSep : cbMidY;
-    drawTitleWithStroke(ctx, dispTitle, tCx, tY, fTitle, Math.max(1.5, 3.6 * u), cfg.titleColor, {
+    const cbHalfSep = Math.max(12 * u, (17 * u + sizeExtraH * 0.38) + signedGapH * 0.45);
+    const cbStrokeW = Math.max(1.5, 3.6 * u);
+    const cbPlaced = placeTitleVertically(
+      ctx,
+      dispTitle,
+      secondLine ? cbMidY - cbHalfSep : cbMidY,
+      fTitle,
+      cbStrokeW,
+      topY + 13 * u,
+      secondLine ? topY + topH - 31 * u : topY + topH - 11 * u
+    );
+    drawTitleWithStroke(ctx, dispTitle, tCx, cbPlaced.y, fTitle, cbStrokeW, cfg.titleColor, {
       shadowColor: "rgba(0,0,0,0.82)",
       shadowBlur: 7 * u,
       shadowOffsetY: 2.5 * u
@@ -1519,7 +1574,8 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
       ctx.shadowBlur = 4 * u;
       ctx.shadowOffsetY = 1.5 * u;
       ctx.fillStyle = cfg.subColor;
-      drawFittedFill(ctx, dispSub, tCx, cbMidY + cbHalfSep, fSub);
+      const cbSubY = Math.min(topY + topH - 14 * u, Math.max(cbMidY + cbHalfSep, cbPlaced.bottom + 12 * u));
+      drawFittedFill(ctx, dispSub, tCx, cbSubY, fSub);
     }
     ctx.restore();
     ctx.restore();
@@ -1672,7 +1728,9 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
     ctx.textBaseline = "middle";
     const dispTitle = fmtTitle(titleText, true);
     const fTitle = fitTitleFont(ctx, dispTitle, 900, false, 32 * u, 14 * u, mW - 26 * u);
-    drawTitleWithStroke(ctx, dispTitle, mX + mW * 0.5 + skew * 0.4, topY + topH * 0.53, fTitle, Math.max(1.2, 2.6 * u), cfg.titleColor, {
+    const ssStrokeW = Math.max(1.2, 2.6 * u);
+    const ssPlaced = placeTitleVertically(ctx, dispTitle, topY + topH * 0.53, fTitle, ssStrokeW, topY + 7 * u, topY + topH - 7 * u);
+    drawTitleWithStroke(ctx, dispTitle, mX + mW * 0.5 + skew * 0.4, ssPlaced.y, fTitle, ssStrokeW, cfg.titleColor, {
       shadowColor: "rgba(0,0,0,0.85)",
       shadowBlur: 5 * u,
       shadowOffsetY: 2 * u
@@ -1776,7 +1834,7 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
   else if (tplId === "bolero-magenta") {
     const ribbonW = Math.min(width * 0.92, 780 * u);
     const hasBadgeKicker = Boolean(badgeTitle);
-    const topH = Math.max(76 * u, (hasBadgeKicker ? 106 : 98) * u + sizeExtraH + signedGapH * 0.7);
+    const topH = Math.max(88 * u, (hasBadgeKicker ? 124 : 108) * u + sizeExtraH + signedGapH * 0.7);
     const botH = Math.max(36 * u, 44 * u + sizeExtraSubH * 0.35);
     const gapBetween = Math.max(0, signedGapH * 0.25);
     const topY = anchorY - (topH + gapBetween + botH) * 0.5;
@@ -1853,10 +1911,20 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
 
     const dispTitle = fmtTitle(titleText);
     const fTitle = fitTitleFont(ctx, dispTitle, 900, false, 42 * u, 16 * u, maxW);
-    const bmMidY = topY + topH * (hasBadgeKicker ? 0.60 : 0.54);
+    const bmMidY = topY + topH * (hasBadgeKicker ? 0.62 : 0.54);
     const bmHalfSep = Math.max(13 * u, (18.5 * u + sizeExtraH * 0.38) + signedGapH * 0.45);
-    const tY = secondLine ? bmMidY - bmHalfSep : bmMidY;
-    drawTitleWithStroke(ctx, dispTitle, padX, tY, fTitle, Math.max(3, 7.5 * u), cfg.titleColor, {
+    const bmStrokeW = Math.max(3, 7.5 * u);
+    const bmMinTop = hasBadgeKicker ? topY + 29 * u : topY + 10 * u;
+    const bmPlaced = placeTitleVertically(
+      ctx,
+      dispTitle,
+      secondLine ? bmMidY - bmHalfSep : bmMidY,
+      fTitle,
+      bmStrokeW,
+      bmMinTop,
+      secondLine ? topY + topH - 34 * u : topY + topH - 10 * u
+    );
+    drawTitleWithStroke(ctx, dispTitle, padX, bmPlaced.y, fTitle, bmStrokeW, cfg.titleColor, {
       shadowColor: "rgba(0,0,0,0.42)",
       shadowBlur: 7 * u,
       shadowOffsetY: 2.5 * u
@@ -1868,7 +1936,8 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
       ctx.shadowColor = "rgba(0,0,0,0.55)";
       ctx.shadowBlur = 4 * u;
       ctx.fillStyle = cfg.subColor;
-      drawFittedFill(ctx, dispSub, padX + 2 * u, bmMidY + bmHalfSep, fSub);
+      const bmSubY = Math.min(topY + topH - 15 * u, Math.max(bmMidY + bmHalfSep, bmPlaced.bottom + 14 * u));
+      drawFittedFill(ctx, dispSub, padX + 2 * u, bmSubY, fSub);
     }
     ctx.restore();
     ctx.restore();
@@ -1916,7 +1985,7 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
     const totalW = Math.min(width * 0.95, 960 * u);
     const baseX = (width - totalW) * 0.5;
     const pillarW = hasExplicitLogo ? 56 * u : 44 * u;
-    const tier1H = Math.max(48 * u, 66 * u + sizeExtraTitleH + signedGapH * 0.45);
+    const tier1H = Math.max(58 * u, 78 * u + sizeExtraTitleH + signedGapH * 0.45);
     const tier2H = Math.max(44 * u, 62 * u + sizeExtraSubH + signedGapH * 0.75);
     const tier3H = Math.max(24 * u, 28 * u + sizeExtraSubH * 0.35);
     const tierGap = Math.max(0, signedGapH * 0.16);
@@ -2001,7 +2070,9 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
       ctx.textBaseline = "middle";
       const dispTitle = fmtTitle(titleText, true);
       const fTitle = fitTitleFont(ctx, dispTitle, 900, false, 44 * u, 16 * u, maxW);
-      drawTitleWithStroke(ctx, dispTitle, tx, ty + h * 0.54, fTitle, Math.max(3, 8.5 * u), cfg.titleColor, {
+      const emStrokeW = Math.max(3, 8.5 * u);
+      const emPlaced = placeTitleVertically(ctx, dispTitle, ty + h * 0.56, fTitle, emStrokeW, ty + 9 * u, ty + h - 8 * u);
+      drawTitleWithStroke(ctx, dispTitle, tx, emPlaced.y, fTitle, emStrokeW, cfg.titleColor, {
         shadowColor: "rgba(0,0,0,0.45)",
         shadowBlur: 6 * u,
         shadowOffsetY: 2.5 * u
@@ -2056,7 +2127,7 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
   else if (tplId === "glass-3d-ruby") {
     const totalW = Math.min(width * 0.96, 1120 * u);
     const baseX = (width - totalW) * 0.5;
-    const totalH = Math.max(122 * u, 148 * u + sizeExtraH + signedGapH * 0.8);
+    const totalH = Math.max(142 * u, 174 * u + sizeExtraH + signedGapH * 0.8);
     const topY = anchorY - totalH * 0.5;
     const botStripH = Math.max(30 * u, 38 * u + sizeExtraSubH * 0.3);
 
@@ -2146,14 +2217,24 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
     ctx.textBaseline = "middle";
     const dispTitle = fmtTitle(titleText, true);
     const fTitle = fitTitleFont(ctx, dispTitle, 900, false, 50 * u, 18 * u, textMaxW * 0.86);
-    const l1Y = topY + Math.max(26 * u, 36 * u + sizeExtraTitleH * 0.35);
+    const g3StrokeW = Math.max(3, 7 * u);
+    const g3Placed = placeTitleVertically(
+      ctx,
+      dispTitle,
+      topY + Math.max(36 * u, 46 * u + sizeExtraTitleH * 0.35),
+      fTitle,
+      g3StrokeW,
+      topY + 13 * u,
+      midY - (subText ? 39 * u : 11 * u)
+    );
+    const l1Y = g3Placed.y;
     drawTitleWithStroke(
       ctx,
       dispTitle,
       textLeft,
       l1Y,
       fTitle,
-      Math.max(3, 7 * u),
+      g3StrokeW,
       (dx, dy, px) => {
         const rubyGrad = ctx.createLinearGradient(dx, dy - px * 0.5, dx, dy + px * 0.5);
         rubyGrad.addColorStop(0, shadeHex(cfg.titleColor, 55));
@@ -2175,7 +2256,7 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
       ctx.globalAlpha *= easeOutCubic(pLine2);
       const dispSub = fmtSub(subText);
       const fSub = fitSubFont(ctx, dispSub, 900, false, 28 * u, 12 * u, textMaxW);
-      const l2Y = Math.min(midY - 14 * u, Math.max(l1Y + 22 * u, topY + 84 * u + sizeExtraH * 0.48 + signedGapH * 0.65));
+      const l2Y = Math.min(midY - 16 * u, Math.max(g3Placed.bottom + 18 * u, topY + 98 * u + sizeExtraH * 0.48 + signedGapH * 0.65));
       withScaleX(ctx, textLeft, l2Y, fSub.scaleX, (dx, dy) => {
         ctx.lineJoin = "round";
         ctx.lineWidth = Math.max(2.5, 5.0 * u);
@@ -2221,7 +2302,7 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
   // =========================================================================
   else if (tplId === "modern-glass") {
     const totalW = Math.min(width * 0.92, 860 * u);
-    const totalH = Math.max(106 * u, 128 * u + sizeExtraH + signedGapH * 0.75);
+    const totalH = Math.max(114 * u, 138 * u + sizeExtraH + signedGapH * 0.75);
     const baseX = Math.max(width * 0.04, (width - totalW) * 0.34);
     const topY = anchorY - totalH * 0.5;
     const p1 = getTierProgress(phaseInfo, 0);
@@ -2355,8 +2436,18 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
     const secondLine = [subText, authorText].filter(Boolean).join("  ·  ");
     const dispTitle = fmtTitle(titleText, false);
     const fTitle = fitTitleFont(ctx, dispTitle, 800, false, 37 * u, 15 * u, textMaxW);
-    const tY = secondLine ? topY + 62 * u + sizeExtraTitleH * 0.35 : topY + totalH * 0.58;
-    drawTitleWithStroke(ctx, dispTitle, textX, tY, fTitle, Math.max(1, 2.2 * u), cfg.titleColor, {
+    const mgStrokeW = Math.max(1, 2.2 * u);
+    const mgPlaced = placeTitleVertically(
+      ctx,
+      dispTitle,
+      secondLine ? topY + 69 * u + sizeExtraTitleH * 0.35 : topY + totalH * 0.60,
+      fTitle,
+      mgStrokeW,
+      topY + 41 * u,
+      topY + totalH - (secondLine ? 30 * u : 10 * u)
+    );
+    const tY = mgPlaced.y;
+    drawTitleWithStroke(ctx, dispTitle, textX, tY, fTitle, mgStrokeW, cfg.titleColor, {
       shadowColor: "rgba(0,0,0,0.65)",
       shadowBlur: 8 * u,
       shadowOffsetY: 2 * u
@@ -2369,7 +2460,7 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
       ctx.shadowColor = "rgba(0,0,0,0.65)";
       ctx.shadowBlur = 4 * u;
       ctx.fillStyle = cfg.subColor;
-      const subY = Math.max(tY + 20 * u, topY + 100 * u + sizeExtraH * 0.65 + signedGapH * 0.75);
+      const subY = Math.min(topY + totalH - 14 * u, Math.max(mgPlaced.bottom + 13 * u, topY + 109 * u + sizeExtraH * 0.65 + signedGapH * 0.75));
       drawFittedFill(ctx, dispSub, textX, subY, fSub);
     }
     ctx.restore();
@@ -2382,7 +2473,7 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
   // =========================================================================
   else if (tplId === "basic-minimal") {
     const totalW = Math.min(width * 0.92, 880 * u);
-    const totalH = Math.max(102 * u, 124 * u + sizeExtraH + signedGapH * 0.75);
+    const totalH = Math.max(112 * u, 136 * u + sizeExtraH + signedGapH * 0.75);
     const baseX = Math.max(width * 0.05, (width - totalW) * 0.25);
     const topY = anchorY - totalH * 0.5;
     const p1 = getTierProgress(phaseInfo, 0);
@@ -2444,20 +2535,31 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
     ctx.textBaseline = "middle";
 
     // Clean tracked micro-kicker above title
+    const kickerY = topY + Math.max(13 * u, 18 * u - signedGapH * 0.15);
     if (metaTop) {
       const dispTop = fmtSub(metaTop);
       const fTop = fitSubFont(ctx, dispTop, 600, false, 13.5 * u, 9 * u, textMaxW);
       ctx.shadowColor = "rgba(0,0,0,0.85)";
       ctx.shadowBlur = 6 * u;
       ctx.fillStyle = cfg.channelColor;
-      drawFittedFill(ctx, dispTop, textX, topY + Math.max(13 * u, 18 * u - signedGapH * 0.15), fTop);
+      drawFittedFill(ctx, dispTop, textX, kickerY, fTop);
     }
 
     // Ultra-crisp Main Title
     const dispTitle = fmtTitle(titleText, false);
     const fTitle = fitTitleFont(ctx, dispTitle, 700, false, 44 * u, 16 * u, textMaxW);
-    const tY = topY + 55 * u + sizeExtraTitleH * 0.35;
-    drawTitleWithStroke(ctx, dispTitle, textX, tY, fTitle, Math.max(0.8, 1.8 * u), cfg.titleColor, {
+    const bmMinStrokeW = Math.max(0.8, 1.8 * u);
+    const bmMinPlaced = placeTitleVertically(
+      ctx,
+      dispTitle,
+      topY + 63 * u + sizeExtraTitleH * 0.35,
+      fTitle,
+      bmMinStrokeW,
+      metaTop ? kickerY + 14 * u : topY + 10 * u,
+      topY + totalH - (metaBot ? 42 * u : 16 * u)
+    );
+    const tY = bmMinPlaced.y;
+    drawTitleWithStroke(ctx, dispTitle, textX, tY, fTitle, bmMinStrokeW, cfg.titleColor, {
       shadowColor: "rgba(0,0,0,0.82)",
       shadowBlur: 10 * u,
       shadowOffsetY: 2.5 * u
@@ -2466,7 +2568,7 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
     // Expanding horizontal hairline rule under title
     const ruleProg = isIn ? easeOutCubic(clamp((p1 - 0.12) / 0.88, 0, 1)) : isOut ? easeInOutQuad(p1) : 1;
     const ruleW = Math.min(textMaxW * 0.72, 420 * u) * ruleProg;
-    const ruleY = Math.max(tY + 18 * u, topY + 84 * u + sizeExtraH * 0.48 + signedGapH * 0.55);
+    const ruleY = Math.max(bmMinPlaced.bottom + 9 * u, topY + 95 * u + sizeExtraH * 0.48 + signedGapH * 0.55);
     if (ruleW > 4) {
       const rGrad = ctx.createLinearGradient(textX, ruleY, textX + ruleW, ruleY);
       rGrad.addColorStop(0, cfg.accentColor2);
@@ -2667,7 +2769,7 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
   else if (tplId === "live-stage-led") {
     const totalW = Math.min(width * 0.95, 1020 * u);
     const baseX = (width - totalW) * 0.5;
-    const topH = Math.max(74 * u, 94 * u + sizeExtraH + signedGapH * 0.65);
+    const topH = Math.max(82 * u, 104 * u + sizeExtraH + signedGapH * 0.65);
     const botH = Math.max(32 * u, 38 * u + sizeExtraSubH * 0.35);
     const gapY = Math.max(2 * u, 8 * u + signedGapH * 0.35);
     const topY = anchorY - (topH + gapY + botH) * 0.5;
@@ -2799,9 +2901,18 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
     const dispTitle = fmtTitle(titleText, true);
     const fTitle = fitTitleFont(ctx, dispTitle, 900, false, 37 * u, 15 * u, rMaxW);
     const lsMidY = topY + topH * 0.52;
-    const lsHalfSep = Math.max(12 * u, (17 * u + sizeExtraH * 0.38) + signedGapH * 0.45);
-    const tY = secondLine ? lsMidY - lsHalfSep : lsMidY;
-    drawTitleWithStroke(ctx, dispTitle, rLeft, tY, fTitle, Math.max(1.8, 3.8 * u), cfg.titleColor, {
+    const lsHalfSep = Math.max(12 * u, (17.5 * u + sizeExtraH * 0.38) + signedGapH * 0.45);
+    const lsStrokeW = Math.max(1.8, 3.8 * u);
+    const lsPlaced = placeTitleVertically(
+      ctx,
+      dispTitle,
+      secondLine ? lsMidY - lsHalfSep : lsMidY,
+      fTitle,
+      lsStrokeW,
+      topY + 11 * u,
+      secondLine ? topY + topH - 30 * u : topY + topH - 10 * u
+    );
+    drawTitleWithStroke(ctx, dispTitle, rLeft, lsPlaced.y, fTitle, lsStrokeW, cfg.titleColor, {
       shadowColor: "rgba(0,0,0,0.88)",
       shadowBlur: 7 * u,
       shadowOffsetY: 2.5 * u
@@ -2813,7 +2924,8 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
       ctx.shadowColor = "rgba(0,0,0,0.88)";
       ctx.shadowBlur = 4 * u;
       ctx.fillStyle = cfg.subColor;
-      drawFittedFill(ctx, dispSub, rLeft, lsMidY + lsHalfSep, fSub);
+      const lsSubY = Math.min(topY + topH - 14 * u, Math.max(lsMidY + lsHalfSep, lsPlaced.bottom + 12 * u));
+      drawFittedFill(ctx, dispSub, rLeft, lsSubY, fSub);
     }
     ctx.restore();
     ctx.restore();
@@ -2858,7 +2970,7 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
   // =========================================================================
   else if (tplId === "remix-cyber-neon") {
     const totalW = Math.min(width * 0.95, 980 * u);
-    const totalH = Math.max(114 * u, 136 * u + sizeExtraH + signedGapH * 0.85);
+    const totalH = Math.max(124 * u, 148 * u + sizeExtraH + signedGapH * 0.85);
     const baseX = (width - totalW) * 0.5;
     const topY = anchorY - totalH * 0.5;
     const cut = 24 * u;
@@ -2987,7 +3099,17 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
 
     const dispTitle = fmtTitle(titleText, true);
     const fTitle = fitTitleFont(ctx, dispTitle, 900, false, 44 * u, 16 * u, textMaxW);
-    const tY = subRow ? topY + 42 * u + sizeExtraTitleH * 0.32 : topY + totalH * 0.45;
+    const rcStrokeW = Math.max(1.5, 3.6 * u);
+    const rcPlaced = placeTitleVertically(
+      ctx,
+      dispTitle,
+      subRow ? topY + 48 * u + sizeExtraTitleH * 0.32 : topY + totalH * 0.48,
+      fTitle,
+      rcStrokeW,
+      topY + 11 * u,
+      topY + totalH - (subRow ? (channelText ? 66 * u : 46 * u) : 16 * u)
+    );
+    const tY = rcPlaced.y;
     const glitchDx = ((isIn || isOut) ? (1 - (isIn ? pIn : pOut)) * 12 + 2.5 : 2.2 + bassPulse * 1.6) * u;
 
     // Chromatic magenta + cyan echo layers (aligned 1:1 with condensed scaleX!)
@@ -3008,7 +3130,7 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
 
     // Neon subtitle pill
     if (subRow) {
-      const subY = Math.min(topY + totalH - (channelText ? 34 * u : 20 * u), Math.max(tY + 26 * u, topY + 88 * u + sizeExtraH * 0.58 + signedGapH * 0.72));
+      const subY = Math.min(topY + totalH - (channelText ? 34 * u : 20 * u), Math.max(rcPlaced.bottom + 20 * u, topY + 96 * u + sizeExtraH * 0.58 + signedGapH * 0.72));
       const dispSubRow = fmtSub(subRow.toUpperCase());
       const fSub = fitSubFont(ctx, dispSubRow, 800, true, 17.5 * u, 10 * u, textMaxW - 18 * u);
       const pillW = Math.min(textMaxW, fSub.tw * fSub.scaleX + 24 * u);
@@ -3088,16 +3210,19 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
     // Top badge kicker
     const kicker = fmtSub(`✦  ${(badgeTitle || "KARAOKE STUDIO").toUpperCase()}  ✦`);
     const fKicker = fitSubFont(ctx, kicker, 700, false, 20 * u, 10 * u, maxW);
+    const ccKickerY = anchorY - Math.max(32 * u, 46 * u + signedGapH * 0.38 + sizeExtraTitleH * 0.25);
     ctx.shadowColor = "rgba(0,0,0,0.9)";
     ctx.shadowBlur = 8 * u;
     ctx.fillStyle = cfg.subColor;
-    drawFittedFill(ctx, kicker, cx, anchorY - Math.max(28 * u, 42 * u + signedGapH * 0.38 + sizeExtraTitleH * 0.25), fKicker);
+    drawFittedFill(ctx, kicker, cx, ccKickerY, fKicker);
 
     // Main Title
     const dispTitle = fmtTitle(titleText, true);
     const fTitle = fitTitleFont(ctx, dispTitle, 900, false, 48 * u, 16 * u, maxW);
-    const tY = anchorY + 2 * u;
-    drawTitleWithStroke(ctx, dispTitle, cx, tY, fTitle, Math.max(2, 5 * u), cfg.titleColor, {
+    const ccStrokeW = Math.max(2, 5 * u);
+    const ccPlaced = placeTitleVertically(ctx, dispTitle, anchorY + 4 * u, fTitle, ccStrokeW, ccKickerY + 15 * u);
+    const tY = ccPlaced.y;
+    drawTitleWithStroke(ctx, dispTitle, cx, tY, fTitle, ccStrokeW, cfg.titleColor, {
       shadowColor: cfg.accentColor,
       shadowBlur: 14 * u,
       shadowOffsetY: 0,
@@ -3106,7 +3231,7 @@ export function drawIntroCardBanner(ctx, width, height, tSec, style, resolved, t
     });
 
     // Dual-tone accent ornamental hairline under title (accentColor -> accentColor2)
-    const divY = anchorY + Math.max(24 * u, 32 * u + sizeExtraTitleH * 0.42 + signedGapH * 0.45);
+    const divY = Math.max(ccPlaced.bottom + 10 * u, anchorY + Math.max(24 * u, 34 * u + sizeExtraTitleH * 0.42 + signedGapH * 0.45));
     const divW = Math.min(maxW * 0.55, 360 * u);
     const dGrad = ctx.createLinearGradient(cx - divW * 0.5, divY, cx + divW * 0.5, divY);
     dGrad.addColorStop(0, hexToRgba(cfg.accentColor, 0));
